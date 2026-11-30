@@ -393,14 +393,14 @@ const KIND_RULE = `- "label": the box's SHIPPING LABEL — a carrier or shipping
 const CLASSIFY = n => `These ${n} photos are all of ONE package at a package warehouse, in any order: its shipping label and what was inside it.
 For each image decide:
 ${KIND_RULE}
-For a label also give the last 4 characters of its main tracking number if you can read them (else "") and "box": the label's bounding box as fractions [left, top, right, bottom] of that image.
-Reply with ONLY a JSON array with one entry per image, in order: [{"n":1,"kind":"label","trk4":"2658","box":[0.1,0.2,0.8,0.9]},{"n":2,"kind":"inside","trk4":"","box":null}]`;
+For a label also give "trk5": the last 5 characters of its main tracking number if you can read them (else "") and "box": the label's bounding box as fractions [left, top, right, bottom] of that image.
+Reply with ONLY a JSON array with one entry per image, in order: [{"n":1,"kind":"label","trk5":"12658","box":[0.1,0.2,0.8,0.9]},{"n":2,"kind":"inside","trk5":"","box":null}]`;
 // One photo, sorted the moment it's taken (Haiku, about a second), so the box is ready to read when you tap NEXT BOX.
 const SORT_ONE = `This photo was taken while logging ONE package at a package warehouse: either its shipping label or something from inside the box.
 Decide "kind":
 ${KIND_RULE}
-For a label also give "trk4" (the last 4 characters of its main tracking number, or "") and "box": the label's bounding box as fractions [left, top, right, bottom] of the image.
-Reply with ONLY JSON: {"kind":"label","trk4":"","box":[0.1,0.2,0.8,0.9]}`;
+For a label also give "trk5" (the last 5 characters of its main tracking number, or "") and "box": the label's bounding box as fractions [left, top, right, bottom] of the image.
+Reply with ONLY JSON: {"kind":"label","trk5":"","box":[0.1,0.2,0.8,0.9]}`;
 
 // The long, unchanging part of every reading request. It goes in a cached system block (fast after the first box).
 const SYS = `You read photos of packages received at the 700 Islands warehouse (Opa Locka, FL; it forwards packages to the Bahamas) and fill in the intake sheet.\n\n` + RULES;
@@ -1109,6 +1109,9 @@ $('#pickAll').addEventListener('change', async e => {
 
 /* ================= sorting into boxes ================= */
 const okBox = b => Array.isArray(b) && b.length === 4 && b.every(x => isFinite(+x)) && +b[2] > +b[0] && +b[3] > +b[1] ? b.map(Number) : null;
+/* Two label photos are the same label when the END of the tracking number matches: the last 5 characters (30 NOV 2026:
+   two different packages ended in the same 4 and went into one box). A photo sorted before that kept 4: then 4 are compared. */
+const sameTail = (a, b) => { const n = Math.min(a.length, b.length); return n >= 4 && a.slice(-n) === b.slice(-n); };
 async function classify(blobs) {
   const out = [];
   for (let i = 0; i < blobs.length; i += 20) {
@@ -1118,7 +1121,7 @@ async function classify(blobs) {
     chunk.forEach((_, j) => {
       const e = arr.find(x => x && +x.n === j + 1) || arr[j] || {};
       const lab = /label/i.test(e.kind || '');
-      out.push({ kind: lab ? 'label' : 'item', trk4: alnum(e.trk4 || '').slice(-4), box: lab ? okBox(e.box) : null });
+      out.push({ kind: lab ? 'label' : 'item', trk4: alnum(e.trk5 || e.trk4 || '').slice(-5), box: lab ? okBox(e.box) : null });
     });
   }
   return out;
@@ -1133,7 +1136,7 @@ function preSort(p) {
       const r = await claude({ prompt: SORT_ONE, images: [{ blob: p.blob, max: SIZE.sort }], effort: 'low', fast: true });
       if (p.kind || !S.photos.has(p.id)) return;
       const lab = /label/i.test((r && r.kind) || '');
-      p.kind = lab ? 'label' : 'item'; p.trk4 = alnum((r && r.trk4) || '').slice(-4); p.lbox = lab ? okBox(r && r.box) : null;
+      p.kind = lab ? 'label' : 'item'; p.trk4 = alnum((r && (r.trk5 || r.trk4)) || '').slice(-5); p.lbox = lab ? okBox(r && r.box) : null;
       await putPhoto(p); render(); prepare(p);
       preRead(p);                                            // start reading it now, while the operator keeps shooting
     } catch (e) { /* the read sorts it instead */ }
@@ -1184,7 +1187,7 @@ async function sortPhotos(list) {
       if (p.split || !g) {
         g = { photos: [], hasLabel: false, hasItems: false, trks: [] }; groups.push(g);
       } else if (p.kind === 'label') {
-        const same = p.trk4 && g.trks.includes(p.trk4);
+        const same = p.trk4 && g.trks.some(t => sameTail(t, p.trk4));
         const relabel = g.hasLabel && !g.hasItems && (!p.trk4 || !g.trks.length);
         const empty = !g.hasLabel && !g.hasItems;
         if (!(same || relabel || empty)) { g = { photos: [], hasLabel: false, hasItems: false, trks: [] }; groups.push(g); }
