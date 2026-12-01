@@ -1,5 +1,13 @@
 /**
- * 700 Islands Intake — backend v8 (Google Apps Script web app).
+ * 700 Islands Intake — backend v9 + tabs (Google Apps Script web app).
+ *
+ * Tabs (v9 + tabs): each linked device logs into its own tab of the sheet. The phone that links a new
+ * device picks the tab (for example MARC); devices set up with the main access code, and devices linked
+ * before this, log into TAB (MAIN LOG (MBS)) as before. Each tab keeps its own end-of-log bookmark
+ * (NEXT_ROW / LAST_SEP for the main tab, NEXT_ROW:<tab> / LAST_SEP:<tab> for the others). The watch
+ * list always comes from the main tab. Only the main tab stops above the watch list block (WATCH_START);
+ * another tab gets 500 empty rows added at its bottom by itself when the log gets near the end.
+ * A device on another tab can link new devices only to its own tab, and unlink only devices on its tab.
  *
  * v8: same boxes on every device: dayRows also gives each row's photo files, photoGet hands one over
  * (only from the intake photo folder), so another device can open and re-read the box.
@@ -53,6 +61,11 @@ const PROPS = PropertiesService.getScriptProperties();
 const prop = k => PROPS.getProperty(k) || DEFAULTS[k] || '';
 const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const VERSION = 9;
+let TAB_NOW = '';                                       // the tab of the device making this request (set in doPost)
+const mainTab_ = () => prop('TAB');
+const tab_ = () => TAB_NOW || mainTab_();
+const isMain_ = () => tab_() === mainTab_();
+const tabKey_ = k => isMain_() ? k : k + ':' + tab_();  // NEXT_ROW → NEXT_ROW:MARC on another tab
 
 function doGet() { return out({ ok: true, app: '700 Islands Intake backend', v: VERSION }); }
 
@@ -68,11 +81,14 @@ function doPost(e) {
     if (req.op === 'pairPoll') return out(pairPoll_(req));
     const who = authed_(req.token, token);
     if (!who) return out({ error: 'Wrong access code.' });
+    TAB_NOW = who.tab || '';
     switch (req.op) {
       case 'pairApprove': return out(pairApprove_(req, who));
-      case 'devices': return out({ devices: devices_(), self: who.id });
+      case 'devices': return out({ devices: devices_().filter(d => isMain_() || d.tab === tab_()), self: who.id, tab: tab_(), mainTab: mainTab_() });
+      case 'tabs': return out({ tabs: tabsFor_(), tab: tab_(), mainTab: mainTab_() });
+      case 'setTab': return out(setTab_(req));
       case 'unlink': return out(unlink_(req));
-      case 'ping': return out({ ok: true, v: VERSION, model: model_(), fastModel: fastModel_(), tab: prop('TAB'), nextRow: +prop('NEXT_ROW'), hasKey: !!PROPS.getProperty('ANTHROPIC_API_KEY') });
+      case 'ping': return out({ ok: true, v: VERSION, model: model_(), fastModel: fastModel_(), tab: tab_(), mainTab: mainTab_(), tabs: true, nextRow: +prop(tabKey_('NEXT_ROW')) || 0, hasKey: !!PROPS.getProperty('ANTHROPIC_API_KEY') });
       case 'claude': return out(callClaude_(req));
       case 'warm': return out(warm_(req));
       case 'watch': return out({ names: watchList_() });
@@ -113,7 +129,8 @@ function authed_(given, token) {
   if (!m) return null;
   const rec = PROPS.getProperty('DEV_' + m[1]);
   if (!rec) return null;
-  return JSON.parse(rec).h === sha_(m[2]) ? { id: m[1] } : null;
+  const r = JSON.parse(rec);
+  return r.h === sha_(m[2]) ? { id: m[1], tab: r.tab || '' } : null;
 }
 
 function withLock_(fn) {
@@ -158,13 +175,15 @@ function pairPoll_(req) {
     if (!p || p.id !== id || p.state !== 'ok') return { state: 'gone' };
     c.removeAll(['pair:' + code, 'pairId:' + id]);                       // single use
     const devId = rand_().slice(0, 12), secret = rand_() + rand_();
-    PROPS.setProperty('DEV_' + devId, JSON.stringify({ h: sha_(secret), name: p.name, at: nowText_(), by: p.by }));
-    return { state: 'ok', token: 'dev_' + devId + '_' + secret, name: p.name };
+    PROPS.setProperty('DEV_' + devId, JSON.stringify(Object.assign({ h: sha_(secret), name: p.name, at: nowText_(), by: p.by }, p.tab && p.tab !== mainTab_() ? { tab: p.tab } : {})));
+    return { state: 'ok', token: 'dev_' + devId + '_' + secret, name: p.name, tab: p.tab || mainTab_() };
   });
 }
 
 /** Linked device: approve the number shown on the new device. */
 function pairApprove_(req, who) {
+  const tab = isMain_() ? (String(req.tab || '').trim() || mainTab_()) : tab_();   // a device on another tab links only to its tab
+  if (tab !== mainTab_() && !tabExists_(tab)) throw new Error('There is no tab "' + tab + '" in the sheet.');
   return withLock_(() => {
     const c = cache_(), bad = +(c.get('pairBad') || 0);
     if (bad >= PAIR_BAD) throw new Error('Too many wrong numbers. Linking is locked for 15 minutes.');
@@ -175,11 +194,11 @@ function pairApprove_(req, who) {
       throw new Error(bad + 1 >= PAIR_BAD ? 'Wrong number. Linking is now locked for 15 minutes.'
         : 'That number isn’t waiting to be linked (wrong, already used or expired). ' + (PAIR_BAD - bad - 1) + ' tries left.');
     }
-    p.state = 'ok'; p.by = who.id || 'main';
+    p.state = 'ok'; p.by = who.id || 'main'; p.tab = tab;
     const left = Math.max(120, Math.round((p.exp - Date.now()) / 1000));   // time for the new device to pick it up
     c.put('pair:' + code, JSON.stringify(p), left);
     c.put('pairId:' + p.id, code, left);
-    return { ok: true, name: p.name };
+    return { ok: true, name: p.name, tab };
   });
 }
 
@@ -243,14 +262,40 @@ function devices_() {
   const all = PROPS.getProperties();
   return Object.keys(all).filter(k => /^DEV_[0-9a-f]{12}$/.test(k)).map(k => {
     const r = JSON.parse(all[k]);
-    return { id: k.slice(4), name: r.name, at: r.at };
+    return { id: k.slice(4), name: r.name, at: r.at, tab: r.tab || mainTab_() };
   });
+}
+function devRec_(id) {
+  if (!/^[0-9a-f]{12}$/.test(id)) throw new Error('Unknown device.');
+  const rec = PROPS.getProperty('DEV_' + id);
+  if (!rec) throw new Error('That device is no longer linked.');
+  return JSON.parse(rec);
 }
 function unlink_(req) {
   const id = String(req.id || '');
+  if (!isMain_() && (devRec_(id).tab || mainTab_()) !== tab_()) throw new Error('This device can only unlink devices that log into ' + tab_() + '.');
   if (!/^[0-9a-f]{12}$/.test(id)) throw new Error('Unknown device.');
   PROPS.deleteProperty('DEV_' + id);
   return { ok: true };
+}
+/** Main-tab device: move a linked device to another tab (it uses it from its next request). */
+function setTab_(req) {
+  if (!isMain_()) throw new Error('Only a device on ' + mainTab_() + ' can change which tab a device logs into.');
+  const id = String(req.id || ''), tab = String(req.tab || '').trim() || mainTab_();
+  if (tab !== mainTab_() && !tabExists_(tab)) throw new Error('There is no tab "' + tab + '" in the sheet.');
+  return withLock_(() => {
+    const r = devRec_(id);
+    if (tab === mainTab_()) delete r.tab; else r.tab = tab;
+    PROPS.setProperty('DEV_' + id, JSON.stringify(r));
+    return { ok: true, tab };
+  });
+}
+function tabExists_(tab) { return !!SpreadsheetApp.openById(prop('SHEET_ID')).getSheetByName(tab); }
+/** Tabs a device can be linked to: the main tab first, then the others in sheet order (main-tab devices only). */
+function tabsFor_() {
+  if (!isMain_()) return [tab_()];
+  const names = SpreadsheetApp.openById(prop('SHEET_ID')).getSheets().map(s => s.getName());
+  return [mainTab_()].concat(names.filter(n => n !== mainTab_()));
 }
 
 /* ---------------- Claude ---------------- */
@@ -316,9 +361,10 @@ function warm_(req) {
 }
 
 /* ---------------- Sheet ---------------- */
-function sheet_() {
-  const sh = SpreadsheetApp.openById(prop('SHEET_ID')).getSheetByName(prop('TAB'));
-  if (!sh) throw new Error('Tab "' + prop('TAB') + '" not found in the sheet.');
+function sheet_(tab) {
+  tab = tab || tab_();
+  const sh = SpreadsheetApp.openById(prop('SHEET_ID')).getSheetByName(tab);
+  if (!sh) throw new Error('Tab "' + tab + '" not found in the sheet.');
   return sh;
 }
 const alnum_ = s => String(s == null ? '' : s).toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -330,12 +376,24 @@ function dayOf_(s) {
   return i < 0 ? null : m[3] + '-' + ('0' + (i + 1)).slice(-2) + '-' + ('0' + m[1]).slice(-2);
 }
 function dateOf_(day) { const p = day.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2], 12); }
-function watchStop_() { return (+prop('WATCH_START') || 999999) - 1; }
+/** Last row the log may use: above the watch list block on the main tab, the last row of the grid on another tab. */
+function watchStop_(sh) {
+  if (!isMain_()) return (sh || sheet_()).getMaxRows();
+  return (+prop('WATCH_START') || 999999) - 1;
+}
+/** Another tab: keep at least 300 empty rows below the end of the log (adds 500 at the bottom when needed). */
+function roomFor_(sh, L, n) {
+  if (isMain_()) return;
+  const max = sh.getMaxRows();
+  if (L + n + 300 > max) sh.insertRowsAfter(max, 500);
+}
 
 /** Last row with something in column B (above the watch-list block), plus the column values read on the way. */
 function findEnd_(sh) {
-  const stop = watchStop_();
-  let from = Math.max(2, (+prop('NEXT_ROW') || 3) - 1);
+  const stop = watchStop_(sh);
+  const known = +prop(tabKey_('NEXT_ROW'));
+  if (!known && !isMain_()) return findEndBack_(sh, sh.getLastRow());    // a tab this backend hasn't written to yet
+  let from = Math.max(2, (known || 3) - 1);
   for (let hop = 0; hop < 60; hop++) {
     const to = Math.min(from + 300, stop);
     if (to < from) break;
@@ -346,13 +404,20 @@ function findEnd_(sh) {
     if (last === vals.length - 1 && to < stop) { from = to + 1; continue; }
     return { L: from + last, vals: vals.slice(0, last + 1), from };
   }
-  let hi = Math.max(2, (+prop('NEXT_ROW') || 3) - 2);
-  for (let i = 0; i < 100 && hi >= 2; i++) {
-    const lo = Math.max(2, hi - 59);
+  return findEndBack_(sh, Math.max(2, (known || 3) - 2));
+}
+/** Last row with something in column B at or above `hi`, searching upwards. */
+function findEndBack_(sh, hi) {
+  hi = Math.max(2, Math.min(hi, watchStop_(sh)));
+  for (let i = 0; i < 200 && hi >= 2; i++) {
+    const lo = Math.max(2, hi - 299);
     const vals = sh.getRange('B' + lo + ':B' + hi).getDisplayValues();
     let last = -1;
     vals.forEach((r, k) => { if (String(r[0]).trim() !== '') last = k; });
-    if (last >= 0) return { L: lo + last, vals: vals.slice(0, last + 1), from: lo };
+    if (last >= 0) {
+      const L = lo + last, from = Math.max(2, L - 299);       // the 300 rows up to the end, so the day's separator is in reach
+      return { L, vals: sh.getRange('B' + from + ':B' + L).getDisplayValues(), from };
+    }
     hi = lo - 1;
   }
   throw new Error('Couldn’t find the end of the log.');
@@ -370,7 +435,8 @@ function nextFree_(sh, row, n, stop) {
     if (hit < 0) return row;
     row += hit + 1;
   }
-  throw new Error('Not enough empty rows above the watch list block (row ' + (stop + 1) + '). Insert rows in the sheet first.');
+  throw new Error(isMain_() ? 'Not enough empty rows above the watch list block (row ' + (stop + 1) + '). Insert rows in the sheet first.'
+    : 'Not enough empty rows at the bottom of the ' + tab_() + ' tab. Add rows at the bottom of the tab first.');
 }
 
 /** Every row logged on one day, from any device or typed by hand (read-only; looks back 500 rows). */
@@ -378,7 +444,7 @@ function dayRows_(req) {
   const day = String(req.day || '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('Bad day.');
   const sh = sheet_(), end = findEnd_(sh), from = Math.max(2, end.L - 500);
-  const to = Math.min(end.L + 50, watchStop_());                         // a few past the end: rows typed without a tracking number
+  const to = Math.min(end.L + 50, watchStop_(sh));                         // a few past the end: rows typed without a tracking number
   const rows = [], links = sh.getRange(from, +prop('PHOTO_COL'), to - from + 1, 15).getFormulas();
   sh.getRange(from, 1, to - from + 1, 8).getDisplayValues().forEach((r, i) => {
     if (dayOf_(r[7]) !== day) return;
@@ -407,7 +473,7 @@ function photoGet_(req) {
 }
 
 function watchList_() {
-  return sheet_().getRange(prop('WATCH_RANGE')).getDisplayValues().map(r => String(r[0]).trim()).filter(Boolean);
+  return sheet_(mainTab_()).getRange(prop('WATCH_RANGE')).getDisplayValues().map(r => String(r[0]).trim()).filter(Boolean);
 }
 
 function dupesIn_(sh, L, trackings) {
@@ -431,14 +497,16 @@ function appendRows_(rows, checkDupes) {
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
-    const sh = sheet_(), stop = watchStop_();
+    const sh = sheet_();
     const end = findEnd_(sh);
+    roomFor_(sh, end.L, rows.length * 2 + 2);
+    const stop = watchStop_(sh);
     if (checkDupes) {
       const hits = dupesIn_(sh, end.L, rows.map(r => String(r.cells[1] || '')));
       if (Object.keys(hits).length) return { dupes: hits, placed: [] };
     }
     let L = end.L;
-    let sep = lastSep_(end.vals, end.from) || JSON.parse(prop('LAST_SEP') || 'null');
+    let sep = lastSep_(end.vals, end.from) || JSON.parse(prop(tabKey_('LAST_SEP')) || 'null');
     const days = Array.from(new Set(rows.map(r => r.day))).sort();
     const placed = [];
     for (const day of days) {
@@ -469,8 +537,8 @@ function appendRows_(rows, checkDupes) {
       });
       L += k;
     }
-    PROPS.setProperty('NEXT_ROW', String(L + 1));
-    PROPS.setProperty('LAST_SEP', JSON.stringify(sep));
+    PROPS.setProperty(tabKey_('NEXT_ROW'), String(L + 1));
+    PROPS.setProperty(tabKey_('LAST_SEP'), JSON.stringify(sep));
     return { placed, nextRow: L + 1 };
   } finally {
     lock.releaseLock();

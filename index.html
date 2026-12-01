@@ -171,6 +171,9 @@ button{cursor:pointer}
 .link-box{border:1px solid var(--line);border-radius:10px;background:var(--card);padding:12px;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
 .pair-code{font:700 56px/1 var(--f-mono);letter-spacing:.1em;padding:6px 0}
 .sheet input.pair-in{font:700 22px/1 var(--f-mono);letter-spacing:.15em;width:8.5em;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--bg)}
+.brand .tab-on{color:var(--ink,inherit);font-weight:700}
+.dev-row select,.tab-pick select{font:inherit;font-size:14px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:inherit;max-width:100%}
+.tab-pick{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:14px}
 .dev-row{display:flex;gap:8px;align-items:center;justify-content:space-between;width:100%;border-top:1px dashed var(--line2);padding-top:6px;font-size:14px}
 /* camera */
 .cam{position:fixed;inset:0;z-index:40;background:#000;display:flex;flex-direction:column;color:#fff;touch-action:manipulation;user-select:none;-webkit-user-select:none}
@@ -206,7 +209,7 @@ button{cursor:pointer}
 <body>
 <div class="wrap">
   <header class="top">
-    <div class="brand">700 Islands <span>Intake</span></div>
+    <div class="brand">700 Islands <span id="brandTab">Intake</span></div>
     <div class="today" id="todayChip">—</div>
     <button class="gear" id="gearBtn" type="button" aria-label="Settings">Settings</button>
     <button class="pace" id="paceBtn" type="button" aria-haspopup="dialog" aria-label="My work today"><span class="pace-1" id="paceL1"><span><b>—</b> ENTRIES</span></span><span class="pace-2" id="paceL2">today · this device</span></button>
@@ -276,6 +279,7 @@ button{cursor:pointer}
     <div class="link-box" id="linkOther" hidden>
       <b>Link another device</b>
       <span class="muted">On the new laptop or phone open the app → Settings → <b>Link this device</b>, then type the 6-digit number it shows:</span>
+      <label class="tab-pick" id="pairTabRow" hidden>Logs into tab <select id="pairTab" aria-label="Sheet tab the new device logs into"></select></label>
       <div class="row-actions"><input class="pair-in" type="text" inputmode="numeric" maxlength="7" id="pairInput" placeholder="000000" autocomplete="off" aria-label="Number shown on the new device"><button class="btn primary" id="pairApproveBtn" type="button">Link</button></div>
       <div class="muted" id="pairApproveMsg"></div>
       <button class="btn small" id="devListBtn" type="button">Linked devices</button>
@@ -2198,6 +2202,7 @@ $('#lbDel').addEventListener('click', async () => {
 function openSettings() {
   $('#setUrl').value = S.cfg.url; $('#setToken').value = S.cfg.token;
   $('#linkOther').hidden = !S.cfg.token; $('#devList').textContent = '';
+  if (S.cfg.token) loadTabs();
   $('#linkedOk').hidden = !S.cfg.token; $('#linkNew').hidden = !!S.cfg.token;   // connected: no "Link this device" to trip over
   $('#setSharp').checked = S.sharp; $('#setAutoSort').checked = S.autoSort;
   $('#setAutoSend').checked = S.autoSend; $('#setHigh').checked = S.alwaysHigh; $('#setAutoPrint').checked = S.autoPrint; $('#setTotals').checked = !S.noTotals; apShow();
@@ -2227,6 +2232,7 @@ async function saveCfg(url, token, first) {
   try {
     const j = await api('ping');
     S.bv = j.v || 1; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv));
+    tabSeen(j);
     st.textContent = first + `Connected. Model: ${j.model}` + (j.fastModel ? `, sorting with ${j.fastModel}` : ' (old backend: update Code.gs for full speed)') +
       `. Sheet tab: ${j.tab}, next row about ${j.nextRow}.` + (j.hasKey ? '' : ' The Anthropic API key is NOT set in the backend yet.');
     loadWatch().catch(() => {});
@@ -2289,11 +2295,35 @@ $('#pairApproveBtn').addEventListener('click', async () => {
   if (code.length !== 6) { m.textContent = 'Type the 6 digits shown on the new device.'; return; }
   m.textContent = 'Linking…';
   try {
-    const j = await api('pairApprove', { code });
-    $('#pairInput').value = ''; m.textContent = `Linked: ${j.name}. It sets itself up within a few seconds.`;
+    const tab = $('#pairTabRow').hidden ? '' : $('#pairTab').value;
+    const j = await api('pairApprove', tab ? { code, tab } : { code });
+    $('#pairInput').value = ''; m.textContent = `Linked: ${j.name}` + (j.tab ? ` (logs into ${j.tab})` : '') + '. It sets itself up within a few seconds.';
   } catch (e) { m.textContent = e.message; }
 });
 $('#pairInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('#pairApproveBtn').click(); });
+/* Tabs: each linked device logs into its own tab of the sheet (backend "tabs"). A phone on the main tab picks
+   the tab when it links a new device, and can move a linked device in Linked devices. */
+const TABS = { list: [], main: '' };
+function tabSeen(j) {                                     // ping/tabs answer → the header says which tab this device logs into
+  if (!j || !j.tabs && !j.mainTab) return;
+  ls.set('sheetTab:' + S.cfg.url, j.tab && j.tab !== j.mainTab ? j.tab : '');
+  tabShow();
+}
+function tabShow() {
+  const t = S.cfg.url ? ls.get('sheetTab:' + S.cfg.url) || '' : '', el = $('#brandTab');
+  el.textContent = t || 'Intake'; el.classList.toggle('tab-on', !!t);
+}
+async function loadTabs() {
+  try {
+    const j = await api('tabs');
+    TABS.list = j.tabs || []; TABS.main = j.mainTab || '';
+    tabSeen(Object.assign({ tabs: true }, j));
+    const sel = $('#pairTab'); sel.textContent = '';
+    for (const n of TABS.list) { const o = document.createElement('option'); o.value = o.textContent = n; sel.append(o); }
+    sel.value = j.tab || TABS.main;
+    $('#pairTabRow').hidden = TABS.list.length < 2;       // a device on another tab links only to its own tab
+  } catch (e) { $('#pairTabRow').hidden = true; }         // older backend: no tabs, links as before
+}
 async function showDevices() {
   const box = $('#devList'); box.textContent = 'Loading…';
   try {
@@ -2302,14 +2332,26 @@ async function showDevices() {
     for (const d of j.devices) {
       const row = document.createElement('div'), t = document.createElement('span'), b = document.createElement('button');
       row.className = 'dev-row'; b.className = 'btn small danger'; b.type = 'button';
-      t.textContent = `${d.name} · linked ${d.at}` + (d.id === j.self ? ' · THIS DEVICE' : '');
+      t.textContent = `${d.name} · linked ${d.at}` + (d.tab ? ` · logs into ${d.tab}` : '') + (d.id === j.self ? ' · THIS DEVICE' : '');
       b.textContent = 'Unlink';
+      if (d.tab && j.tab === j.mainTab && TABS.list.length > 1) {          // a phone on the main tab can move a device to another tab
+        const sel = document.createElement('select');
+        sel.setAttribute('aria-label', `Tab ${d.name} logs into`);
+        for (const n of TABS.list) { const o = document.createElement('option'); o.value = o.textContent = n; sel.append(o); }
+        if (!TABS.list.includes(d.tab)) { const o = document.createElement('option'); o.value = o.textContent = d.tab; sel.append(o); }
+        sel.value = d.tab;
+        sel.addEventListener('change', async () => {
+          sel.disabled = true;
+          try { await api('setTab', { id: d.id, tab: sel.value }); showDevices(); } catch (e) { box.textContent = e.message; }
+        });
+        row.append(t, sel);
+      } else row.append(t);
       b.addEventListener('click', async () => {
         if (b.textContent === 'Unlink') { b.textContent = 'Tap again to unlink'; return; }
         b.disabled = true;
         try { await api('unlink', { id: d.id }); showDevices(); } catch (e) { box.textContent = e.message; }
       });
-      row.append(t, b); box.append(row);
+      row.append(b); box.append(row);
     }
   } catch (e) { box.textContent = e.message; }
 }
@@ -2336,7 +2378,9 @@ $('#purgeBtn').addEventListener('click', async () => {
   try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
   render();
   paceBoot();                                          // work meter strip under the header
+  tabShow();
   if (S.cfg.url && S.cfg.token) {
+    api('ping').then(tabSeen, () => {});               // which tab this device logs into (it can be changed from another phone)
     loadWatch().catch(() => {});
     // Reads cut off when the app was closed pick up again by themselves, in box order.
     for (const b of (S.resume || []).filter(x => !x.sheetRow && x.photos.length).sort((a, c) => (a.createdAt || 0) - (c.createdAt || 0))) queueRead(b.id);
