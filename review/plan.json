@@ -1,0 +1,749 @@
+{
+ "headline": "The app works, but a few gaps can lose photos or write the wrong rows to the sheet, and those should come first. The biggest risks: \"Delete old photos\" can wipe photos past the 15th that never reached Drive, a photo can end up in no box, and the repeat check only looks at the newest 3,000 rows of each log. Auto-send can also get stuck on a box that is already in the other person's log. All of these fixes are small. After them, the clear wins are making the app open fast on bad signal, saving card edits as you type, and moving or confirming a few risky buttons.",
+ "groups": [
+  {
+   "name": "Stop losing photos",
+   "why": "Each of these can leave a box with missing photos, or delete photos for good, without the worker knowing.",
+   "items": [
+    {
+     "ids": [
+      "RELIAB-1"
+     ],
+     "title": "Photos can fail to save on older iPhones",
+     "severity": "high",
+     "effort": "S",
+     "what_happens_now": "Every photo is resized with one browser feature. If that feature fails on a phone, every photo fails and the worker only sees \"That photo couldn't be saved\".",
+     "change": "In bitmap(), if that feature is missing or fails, load the photo a second way and draw it from there. Resizing, label crops and the copies sent to Claude all use this one function, so one fix covers all of them. It is not proven that older iPhones are the cause, but the backup is worth having either way."
+    },
+    {
+     "ids": [
+      "V38-1",
+      "RELIAB-8",
+      "PERF-3"
+     ],
+     "title": "A photo can be saved but belong to no box",
+     "severity": "high",
+     "effort": "M",
+     "what_happens_now": "A photo is saved first and its box is updated in a second step. If the app closes or the phone fills up between the two, the photo stays on the phone but is never shown, read or sent. Nothing at startup looks for these photos. Each photo is also written to storage twice.",
+     "change": "Save the photo and the box's photo list in one step, as v38 does, and use the same in loadPics. This also removes the double write. At startup, add any photo its box doesn't list back to that box, or mark it unsorted if the box is gone."
+    },
+    {
+     "ids": [
+      "RELIAB-11",
+      "RELIAB-M4",
+      "V38-3",
+      "V38-M2"
+     ],
+     "title": "Photos after the 15th never reach Drive, and \"Delete old photos\" wipes them",
+     "severity": "high",
+     "effort": "M",
+     "what_happens_now": "Only the first 15 photos of a box go to Drive, yet the box is marked \"photos saved\". After 7 days, the Delete photos button removes every photo of that box from the phone, including photo 16 and up, which exist nowhere else.",
+     "change": "First, the quick fix: have Delete photos remove only the photos that were uploaded, and show \"N photos not saved to Drive\" on the card. Better: upload every photo (15 links in the sheet, the rest in the same Drive folder) and mark the box saved only when all are up."
+    },
+    {
+     "ids": [
+      "V38-2"
+     ],
+     "title": "A box left open past midnight is never read",
+     "severity": "medium",
+     "effort": "S",
+     "what_happens_now": "If a box is still open at midnight, the next photo starts a new box. The old box is never queued for reading and sits as \"Not read\" on yesterday's list.",
+     "change": "When the day changes, finish the old box (queue it for reading) and tell the worker, as v38 does."
+    },
+    {
+     "ids": [
+      "RELIAB-4"
+     ],
+     "title": "Tapping the camera right after opening can start a second box",
+     "severity": "medium",
+     "effort": "S",
+     "what_happens_now": "The screen appears before saved boxes finish loading. A quick tap on QUICK CAM or PHONE CAMERA starts a new box, and the photos go there instead of the box in progress.",
+     "change": "Make the camera, Finish and Send buttons wait until loading is done, and show \"Loading…\" on them until then."
+    },
+    {
+     "ids": [
+      "RELIAB-5",
+      "RELIAB-M2"
+     ],
+     "title": "QUICK CAM can save grainy or black frames",
+     "severity": "medium",
+     "effort": "S",
+     "what_happens_now": "On iPhone, QUICK CAM always saves a frame from the live preview. iPhone also stops the camera when you leave the app, and the app doesn't notice, so the preview freezes or goes black and black frames are saved as photos.",
+     "change": "Mark QUICK CAM as \"preview quality\" on iPhone, or point to PHONE CAMERA. Refuse almost-black frames or frames from a stopped camera. When the camera stops, restart it or show \"Camera paused, tap to restart\"."
+    },
+    {
+     "ids": [
+      "RELIAB-3",
+      "V38-7"
+     ],
+     "title": "A failed photo save disappears without a message",
+     "severity": "medium",
+     "effort": "M",
+     "what_happens_now": "If a QUICK CAM photo fails to save (for example, the phone is full), its thumbnail just vanishes and the count drops by one. The app never checks whether Safari agreed to protect its storage. Tapping Close while the camera is still starting can leave the camera on in the background.",
+     "change": "Show a red \"Photo NOT saved, take it again\" message with a buzz, plus a separate \"phone storage full\" message. Show a warning in Settings when storage protection was refused, and suggest adding the app to the Home Screen. Stop the camera if Close was tapped while it was starting."
+    },
+    {
+     "ids": [
+      "BACKEND-5",
+      "V38-M4"
+     ],
+     "title": "Retrying a photo save leaves extra copies in Drive",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "Each retry uploads all of the photos again. If Google saved the files but the reply was lost, earlier copies stay unused in the Drive folder. Nothing is lost; it only clutters Drive.",
+     "change": "Name each file by box id plus photo label, and reuse a file with that name if it is already in the folder."
+    }
+   ]
+  },
+  {
+   "name": "Stop doubled or wrong sheet rows",
+   "why": "Rule one is that no row is written twice and nothing is overwritten by mistake. These items break that rule or block sending.",
+   "items": [
+    {
+     "ids": [
+      "BACKEND-2"
+     ],
+     "title": "Repeat check only looks at the newest 3,000 rows",
+     "severity": "high",
+     "effort": "S",
+     "what_happens_now": "The main log ends near row 8,480, so about rows 2 to 5,480 are never checked. A tracking number logged months ago is treated as new and written again.",
+     "change": "In dupesAll_, read column B from row 2 to the end of each log. That is still one read per log, which takes a few hundred milliseconds. No index is needed."
+    },
+    {
+     "ids": [
+      "BACKEND-3",
+      "BACKEND-M4",
+      "CLEAN-M1",
+      "CLEAN-M2"
+     ],
+     "title": "Auto-send gets stuck on a box already in the other person's log",
+     "severity": "high",
+     "effort": "S",
+     "what_happens_now": "The app never sends its version number, so when a box is already in the other log the backend returns an error instead of a repeat list. The whole send fails, including the clean boxes. The box is not held, so auto-send picks it again and again and the boxes behind it never go out. A failure counter exists but nothing reads it. This matches the iPhone audit's \"ALREADY LOGGED blocks later auto-sends\".",
+     "change": "When an automatic send fails, put that box on hold and show the error on its card. Pause auto-send with a message after 3 failures in a row. Send the version number only after the next item (the tab check) is in place."
+    },
+    {
+     "ids": [
+      "V38-5",
+      "V38-M1"
+     ],
+     "title": "Phone may claim another person's row as its own",
+     "severity": "medium",
+     "effort": "S",
+     "what_happens_now": "When a send finds a tracking number already logged, the phone may decide it was its own lost send by looking at the row number alone. It ignores which tab the match is in, so a match in Marc's tab can mark Michael's box as sent on an unrelated row.",
+     "change": "In planSend, adopt a row only when the backend says the match is in this device's tab. Keep the live backend's repeat check and don't merge v38's version of it."
+    },
+    {
+     "ids": [
+      "CLEAN-3",
+      "FEATURES-M2",
+      "CLEAN-M4"
+     ],
+     "title": "An update can overwrite hand edits in the sheet",
+     "severity": "medium",
+     "effort": "S",
+     "what_happens_now": "Before updating a sent row, the app reads the sheet so it keeps cells typed by hand. If that read fails, or the row isn't in that day's list (for example, its date was changed), the app writes its whole copy of the row anyway and silently replaces the hand edits.",
+     "change": "If the sheet can't be read or the row isn't found, don't write. Keep the box marked changed and show \"Couldn't check the sheet, try again\"."
+    },
+    {
+     "ids": [
+      "FEATURES-M1"
+     ],
+     "title": "One card's \"Update sheet row\" updates every changed box",
+     "severity": "medium",
+     "effort": "S",
+     "what_happens_now": "Tapping Update on one card writes every changed box of that day to the sheet, including edits on other cards that weren't ready.",
+     "change": "Have the card button update only its own box. Keep the bottom bar button for updating all changed boxes."
+    },
+    {
+     "ids": [
+      "BACKEND-1"
+     ],
+     "title": "Two boxes with the same tracking number can both be written",
+     "severity": "medium",
+     "effort": "S",
+     "what_happens_now": "The app warns when two cards share a tracking number. If the worker taps \"Looks good\" on both anyway, one Send writes both rows, because the server only checks against the sheet.",
+     "change": "In appendRows_, refuse a send where two boxes share a tracking number, and name both boxes so the worker can keep one."
+    },
+    {
+     "ids": [
+      "RELIAB-2"
+     ],
+     "title": "Cancelling the \"already in the sheet\" question doesn't restart auto-send",
+     "severity": "medium",
+     "effort": "S",
+     "what_happens_now": "Only a manual Send that finds a repeat opens the question box, and auto-send waits while it is open. Tapping Cancel, or marking the last repeat as sent, does not start auto-send again.",
+     "change": "Restart auto-send after Cancel and after the last \"mark as sent\". Optionally, hold repeats from a manual send the same way auto-send does."
+    },
+    {
+     "ids": [
+      "RELIAB-M1"
+     ],
+     "title": "\"Send all anyway\" always fails",
+     "severity": "medium",
+     "effort": "S",
+     "what_happens_now": "The backend never writes a repeat, so this button always fails and sends nothing, not even the clean boxes.",
+     "change": "Remove the button, or make it work like Skip."
+    },
+    {
+     "ids": [
+      "V38-6",
+      "V38-M5"
+     ],
+     "title": "Watch-list customers can be auto-sent when the list didn't load",
+     "severity": "medium",
+     "effort": "S",
+     "what_happens_now": "If the watch list fails to load, nothing matches and boxes are auto-sent, with no message. The list loads once and is never refreshed, so names added during the day don't reach a phone left open.",
+     "change": "Block auto-send and show a red \"Watch list not loaded\" message until the list loads. Reload the list every few minutes and whenever the app comes back on screen."
+    },
+    {
+     "ids": [
+      "V38-M3"
+     ],
+     "title": "The watch list doesn't follow inserted rows",
+     "severity": "medium",
+     "effort": "M",
+     "what_happens_now": "The backend reads the watch list from fixed cells (B9070:B9110). When the log fills up, the error tells the owner to insert rows. That moves the real list, but the backend keeps reading the old cells, so the list comes back empty and every name gets auto-sent.",
+     "change": "Use a named range for the watch list, as v38's backend does, and work out where the log ends from it."
+    },
+    {
+     "ids": [
+      "BACKEND-6"
+     ],
+     "title": "Photo links could land on the wrong row",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "The server checks the row's tracking number, spends a few seconds uploading, then writes links without checking again. Someone would have to move that exact row by hand in those seconds.",
+     "change": "Check the tracking number again just before writing the links, and stop if it changed. Don't hold the shared lock during the upload, because sends would time out."
+    }
+   ]
+  },
+  {
+   "name": "Faster and safer on bad signal",
+   "why": "Warehouse signal is weak. These stop blank screens, lost typing and manual retapping.",
+   "items": [
+    {
+     "ids": [
+      "RELIAB-7"
+     ],
+     "title": "Card edits are not saved until you leave the field",
+     "severity": "medium",
+     "effort": "S",
+     "what_happens_now": "Edits to customer, tracking, weight, contents or note are saved only when the field loses focus. If the phone locks or Safari reloads mid-typing, the edit is lost.",
+     "change": "Save as you type, after a short pause (about 0.7 s), the way the \"Tell Claude\" box already does. Also save on leaving the page."
+    },
+    {
+     "ids": [
+      "RELIAB-9"
+     ],
+     "title": "Failed reads don't retry when signal returns",
+     "severity": "medium",
+     "effort": "S",
+     "what_happens_now": "A read that failed for lack of signal stays as an error. The worker has to tap Read again on each card.",
+     "change": "When signal returns or the app comes back on screen, retry reads that failed with \"No connection\", a few times each."
+    },
+    {
+     "ids": [
+      "PERF-7"
+     ],
+     "title": "The app waits for the internet before opening",
+     "severity": "medium",
+     "effort": "S",
+     "what_happens_now": "Each open tries to download a fresh copy first. On a connection that hangs instead of failing, the screen can stay blank for a long time.",
+     "change": "Wait about 3 seconds for the download, then show the saved copy and let the update finish in the background."
+    },
+    {
+     "ids": [
+      "PERF-2",
+      "PERF-M2"
+     ],
+     "title": "Google Fonts can hold up the first screen",
+     "severity": "medium",
+     "effort": "S",
+     "what_happens_now": "The page waits for Google's font list before drawing anything, and the fonts are never saved for offline use.",
+     "change": "Load the fonts without blocking the page, and keep the font files next to the app so they are saved for offline use."
+    },
+    {
+     "ids": [
+      "RELIAB-6"
+     ],
+     "title": "The screen can dim after switching apps",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "The keep-screen-on request is made only when the camera opens and is lost when the worker leaves the app.",
+     "change": "When the app comes back on screen with the camera open, ask again."
+    },
+    {
+     "ids": [
+      "RELIAB-12"
+     ],
+     "title": "The offline cache can keep error pages",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "The offline helper saves every response, including errors, and serves the main page for any missing file.",
+     "change": "Save only good responses, and fall back to the main page only for page loads."
+    }
+   ]
+  },
+  {
+   "name": "Screen layout",
+   "why": "Gloved, one-handed use: risky buttons need a second tap and the main buttons need to be easy to reach.",
+   "items": [
+    {
+     "ids": [
+      "LAYOUT-6"
+     ],
+     "title": "\"Remove photo\" deletes at once with no undo",
+     "severity": "medium",
+     "effort": "S",
+     "what_happens_now": "In the photo viewer, Remove photo sits next to Move and \"Make it inside\". One tap deletes the photo for good.",
+     "change": "Move it away from the other buttons and ask \"Tap again to remove\", like Unlink does."
+    },
+    {
+     "ids": [
+      "LAYOUT-M2"
+     ],
+     "title": "The bottom bar can cover the last card",
+     "severity": "medium",
+     "effort": "S",
+     "what_happens_now": "When the duplicate panel or the \"Copy rows\" box opens in the bottom bar, the bar grows and hides the last card's Send and Delete buttons.",
+     "change": "Size the bottom gap to the bar's real height, or let the extra panels scroll inside a capped height."
+    },
+    {
+     "ids": [
+      "LAYOUT-1"
+     ],
+     "title": "Camera buttons are only at the top",
+     "severity": "medium",
+     "effort": "M",
+     "what_happens_now": "After scrolling down the list, the worker has to scroll back up to take the next photo or tap Finish.",
+     "change": "Optionally add a small PHONE CAMERA button (and + NEXT PHOTO / Finish while a box is open) to the bottom bar. Mind the bar-height issue above."
+    },
+    {
+     "ids": [
+      "LAYOUT-3"
+     ],
+     "title": "Too many small buttons on an open card",
+     "severity": "medium",
+     "effort": "M",
+     "what_happens_now": "An open card has up to 7 small buttons in one row, and the main action is lost in the middle, next to Delete.",
+     "change": "Put the main action (Send / Looks good / Update) on its own full-width line, then + Camera and Print label. Move the rest to a \"More\" row, put Delete apart at the end, and make buttons at least 44px tall."
+    },
+    {
+     "ids": [
+      "LAYOUT-M1"
+     ],
+     "title": "\"Delete photos\" in Settings has no confirmation",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "One tap deletes them straight away.",
+     "change": "Ask \"Tap again to delete N photos\". This matters more until the photo-15 fix is in."
+    },
+    {
+     "ids": [
+      "LAYOUT-M3"
+     ],
+     "title": "iPhone zooms in on some drop-downs",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "The tab pickers in Settings and \"Move to\" in the photo viewer use small text, so Safari zooms in when they are tapped.",
+     "change": "Give those drop-downs 16px text."
+    },
+    {
+     "ids": [
+      "LAYOUT-M4"
+     ],
+     "title": "Small Settings and photo-viewer buttons",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "The Settings button, the photo viewer buttons and the small card buttons are about 32-36px tall.",
+     "change": "Make them at least 44px tall."
+    },
+    {
+     "ids": [
+      "LAYOUT-2"
+     ],
+     "title": "Camera screen tweaks",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "The layout is already good. The side buttons are about 45px tall, and camera errors float over the picture.",
+     "change": "At most, make the side buttons 48px tall and show errors in a solid banner above the photo strip."
+    },
+    {
+     "ids": [
+      "LAYOUT-4"
+     ],
+     "title": "Settings opens with setup fields",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "Even on a connected phone, Settings starts with linking, the backend address and the access code.",
+     "change": "On connected phones, fold those under \"Advanced\" and show the everyday switches first."
+    },
+    {
+     "ids": [
+      "LAYOUT-5"
+     ],
+     "title": "Extra \"Print 1/N…\" card button",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "The print pop-up is already well laid out. The card has both Print label and Print 1/N…",
+     "change": "Optionally remove Print 1/N…, since \"Number them\" in the pop-up does the same, at the cost of one extra tap."
+    }
+   ]
+  },
+  {
+   "name": "New buttons and small features",
+   "why": "These are quality-of-life gains. None of them is urgent.",
+   "items": [
+    {
+     "ids": [
+      "FEATURES-8",
+      "FEATURES-M3"
+     ],
+     "title": "Day header misses unread, waiting and 'Not in sheet' boxes",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "The header counts only ready, check, in-sheet, changed and error, so a day can look finished when it isn't.",
+     "change": "Add those counts, and make each count tappable to show only those cards. No separate checklist screen is needed."
+    },
+    {
+     "ids": [
+      "FEATURES-M4"
+     ],
+     "title": "Waiting-photo count and thumbnails disagree past 30",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "The header can say 45 waiting while only 30 thumbnails show.",
+     "change": "Add a \"+15 more\" marker."
+    },
+    {
+     "ids": [
+      "FEATURES-7"
+     ],
+     "title": "Search box for the day's cards",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "Finding one box means scrolling the whole day.",
+     "change": "Add a search field next to the day picker that filters by customer, tracking (including the last 4 digits) or shipper, for that day only."
+    },
+    {
+     "ids": [
+      "FEATURES-9"
+     ],
+     "title": "Tap a waiting photo to see it full size",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "Waiting thumbnails can't be tapped.",
+     "change": "Make them open the existing zoom view. Leave \"start a new box from this photo\" for later."
+    },
+    {
+     "ids": [
+      "FEATURES-1"
+     ],
+     "title": "Type a count instead of tapping + many times",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "Changing 4 to 24 takes 20 taps.",
+     "change": "Make the count on each contents line tappable to type a number. Only when totals are shown."
+    },
+    {
+     "ids": [
+      "FEATURES-5"
+     ],
+     "title": "Remember the last label total",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "Reprinting part of a numbered set means typing the total again.",
+     "change": "Fill in the box's last total N when Print 1/N… opens. No new button."
+    },
+    {
+     "ids": [
+      "FEATURES-6"
+     ],
+     "title": "Undo a sheet-row update",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "Old values are overwritten. Fixing a mistake means retyping them.",
+     "change": "Keep the old values before an update and offer Undo for a minute, through the normal Update path. No backend change."
+    },
+    {
+     "ids": [
+      "FEATURES-2"
+     ],
+     "title": "\"Same customer as #N\" button",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "Workers rarely type names, because Claude reads them from the label.",
+     "change": "Optional. Show it only when the name is empty or unreadable, because copying the wrong name affects the watch-list check."
+    },
+    {
+     "ids": [
+      "FEATURES-3"
+     ],
+     "title": "Ready-made note phrases",
+     "severity": "low",
+     "effort": "M",
+     "what_happens_now": "Notes are typed or spoken.",
+     "change": "Low priority. If wanted, add 3-5 phrases you can edit in Settings, shown as chips under \"Tell Claude\"."
+    }
+   ]
+  },
+  {
+   "name": "Speed and memory on the phone",
+   "why": "These keep older iPhones from slowing down or reloading on busy days.",
+   "items": [
+    {
+     "ids": [
+      "PERF-M1"
+     ],
+     "title": "Deleted photos are never freed from memory",
+     "severity": "medium",
+     "effort": "S",
+     "what_happens_now": "Thumbnail picture links are never released, so deleted photos stay in memory until the app is closed.",
+     "change": "Release a photo's link whenever it is deleted or purged."
+    },
+    {
+     "ids": [
+      "RELIAB-M3",
+      "PERF-1"
+     ],
+     "title": "Opening the app loads every stored photo record",
+     "severity": "low",
+     "effort": "M",
+     "what_happens_now": "Startup reads every photo record. The memory cost is smaller than first claimed, but it grows as old photos pile up.",
+     "change": "Keep old photos cleared, using the 7-day cleanup once the photo-15 fix makes it safe. Split the photo details from the pictures only if startup is measurably slow."
+    },
+    {
+     "ids": [
+      "PERF-5"
+     ],
+     "title": "Many photos resized at once after a restart",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "After a reload, saving or reading a box can resize up to 15 full photos at once, which can make Safari reload on older iPhones.",
+     "change": "Resize at most 2-3 photos at a time. Don't split the upload into batches."
+    },
+    {
+     "ids": [
+      "PERF-6"
+     ],
+     "title": "Open phones check the sheet every 30 seconds",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "About 120 checks an hour, even when idle. This is well within limits.",
+     "change": "Check every 2 minutes when idle and every 30 seconds for a few minutes after a send or edit. Downside: hand edits in the sheet show up more slowly."
+    },
+    {
+     "ids": [
+      "PERF-M3"
+     ],
+     "title": "Each photo is decoded 3-4 times",
+     "severity": "low",
+     "effort": "M",
+     "what_happens_now": "The same photo is decoded again for saving, sorting, reading and cropping.",
+     "change": "When saving, also make the small sorting-size version and keep it."
+    },
+    {
+     "ids": [
+      "PERF-M4"
+     ],
+     "title": "Every screen update rebuilds every card",
+     "severity": "low",
+     "effort": "M",
+     "what_happens_now": "On days with 80+ boxes, scrolling and typing can stutter while photos are sorted.",
+     "change": "Rebuild only the cards that changed, and at most once per screen frame."
+    },
+    {
+     "ids": [
+      "PERF-4"
+     ],
+     "title": "Each photo gets its own sorting request",
+     "severity": "low",
+     "effort": "M",
+     "what_happens_now": "This is deliberate, so the app can start reading early.",
+     "change": "Leave it. If server limits ever bite, group only photos already waiting, with no added delay."
+    }
+   ]
+  },
+  {
+   "name": "Backend and cost",
+   "why": "Small backend fixes and Claude spending choices.",
+   "items": [
+    {
+     "ids": [
+      "BACKEND-M1"
+     ],
+     "title": "Any Claude error turns off fast mode for an hour",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "A temporary overload or a bad photo turns fast mode off for every phone for an hour.",
+     "change": "Turn it off only when the error says fast mode isn't available. For other errors, retry once at normal speed and leave it on."
+    },
+    {
+     "ids": [
+      "FEATURES-4",
+      "FEATURES-M5"
+     ],
+     "title": "One \"Read again\" makes every later read of that box expensive",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "\"Read again\" switches the box to careful mode for good, so every later re-read costs the most.",
+     "change": "Use careful mode only for the read the worker asked for. Don't add a second button."
+    },
+    {
+     "ids": [
+      "CLEAN-M3"
+     ],
+     "title": "A failed connection check counts as a very old backend",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "On a never-connected phone, one failed check makes the app use the slower, more expensive old paths.",
+     "change": "Retry or show the error instead of assuming version 1."
+    },
+    {
+     "ids": [
+      "BACKEND-M2"
+     ],
+     "title": "Anyone with the web address can make the printer look online",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "printPeek needs no code and refreshes \"printer last seen\", so the phone can say labels were sent while the laptop helper is off.",
+     "change": "Check the access code for printPeek, or stop it refreshing \"last seen\"."
+    },
+    {
+     "ids": [
+      "BACKEND-M5"
+     ],
+     "title": "Each printer wait holds one of Google's 30 parallel slots for 25 seconds",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "It checks every 0.4 seconds all day.",
+     "change": "Check every 1-1.5 seconds and stop after about 20 seconds."
+    },
+    {
+     "ids": [
+      "V38-4"
+     ],
+     "title": "Older days show only the last 500 sheet rows",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "Rows further back don't appear when you pick an older day.",
+     "change": "Copy v38's approach: go back 500 rows at a time only until that day is found, up to 3,000. Don't simply raise the 30-second read."
+    },
+    {
+     "ids": [
+      "BACKEND-M3"
+     ],
+     "title": "Outsiders can block linking new devices",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "Ten link requests per 10 minutes are shared by everyone, so outsiders can use them up.",
+     "change": "Accept it, or add a per-caller limit and show waiting requests to the owner."
+    },
+    {
+     "ids": [
+      "BACKEND-7"
+     ],
+     "title": "Fast (double-price) reads are on by default",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "This is a deliberate choice, documented in the code.",
+     "change": "Owner's call. Optionally use fast mode only for reads the worker is waiting on."
+    }
+   ]
+  },
+  {
+   "name": "Code cleanup and the v38 branch",
+   "why": "No change the worker can see. Do these after the v38 branch is merged or dropped, because they touch the same code.",
+   "items": [
+    {
+     "ids": [
+      "V38-9"
+     ],
+     "title": "The v38 deploy guide is out of date",
+     "severity": "low",
+     "effort": "S",
+     "what_happens_now": "Following it would replace the live tab-aware backend.",
+     "change": "Don't merge it. Write a short new guide if backend fixes are ported."
+    },
+    {
+     "ids": [
+      "V38-8"
+     ],
+     "title": "The v38 tests don't run on this computer",
+     "severity": "low",
+     "effort": "M",
+     "what_happens_now": "Windows line endings break the test helper, and the fake backend is out of date.",
+     "change": "Accept both line-ending styles, update the fake backend for tabs and v10, and run the tests with Node directly."
+    },
+    {
+     "ids": [
+      "CLEAN-1"
+     ],
+     "title": "Old-backend fallbacks still in the app",
+     "severity": "low",
+     "effort": "M",
+     "what_happens_now": "These paths almost never run.",
+     "change": "Remove them after the v38 decision and after the auto-send/tab fixes. Show one clear message if the backend is too old."
+    },
+    {
+     "ids": [
+      "CLEAN-4"
+     ],
+     "title": "Split the biggest functions",
+     "severity": "low",
+     "effort": "M",
+     "what_happens_now": "Long functions make future changes harder.",
+     "change": "Only after the v38 decision, and with tests in place."
+    },
+    {
+     "ids": [
+      "CLEAN-5"
+     ],
+     "title": "Move styles and code out of index.html",
+     "severity": "low",
+     "effort": "M",
+     "what_happens_now": "Works fine as one file, and one file can never load half old, half new.",
+     "change": "Optional and low value. If done, update the offline cache list and test offline on Marc's iPhone."
+    }
+   ]
+  }
+ ],
+ "v40_order": [
+  "1. Stop deleting unsaved photos: \"Photos after the 15th never reach Drive, and Delete old photos wipes them\" (do the quick fix first) plus the \"Delete photos\" confirmation.",
+  "2. Fix the repeat check: \"Repeat check only looks at the newest 3,000 rows\" and \"Two boxes with the same tracking number can both be written\".",
+  "3. Unstick auto-send safely: \"Phone may claim another person's row as its own\" first, then \"Auto-send gets stuck on a box already in the other person's log\", \"Cancelling the 'already in the sheet' question doesn't restart auto-send\" and \"'Send all anyway' always fails\".",
+  "4. Protect the sheet on updates: \"An update can overwrite hand edits in the sheet\" and \"One card's 'Update sheet row' updates every changed box\".",
+  "5. Watch list: \"Watch-list customers can be auto-sent when the list didn't load\", then \"The watch list doesn't follow inserted rows\".",
+  "6. Photo safety: \"A photo can be saved but belong to no box\", \"Photos can fail to save on older iPhones\", \"A failed photo save disappears without a message\", \"QUICK CAM can save grainy or black frames\", \"A box left open past midnight is never read\", \"Tapping the camera right after opening can start a second box\".",
+  "7. Bad-signal wins: \"Card edits are not saved until you leave the field\", \"The app waits for the internet before opening\", \"Google Fonts can hold up the first screen\", \"Failed reads don't retry when signal returns\".",
+  "8. Risky and blocked buttons: \"'Remove photo' deletes at once with no undo\", \"The bottom bar can cover the last card\", \"iPhone zooms in on some drop-downs\", \"Small Settings and photo-viewer buttons\".",
+  "9. Cheap visible extras: \"Day header misses unread, waiting and 'Not in sheet' boxes\", \"Search box for the day's cards\", \"Tap a waiting photo to see it full size\", \"One 'Read again' makes every later read of that box expensive\", \"Any Claude error turns off fast mode for an hour\", \"Deleted photos are never freed from memory\".",
+  "10. Later: the bigger layout changes (card button rows, bottom camera button), the remaining features, speed tweaks, backend tidy-ups, then code cleanup after the v38 decision."
+ ],
+ "rejected": [
+  {
+   "id": "RELIAB-10",
+   "reason": "The backend already runs the repeat check and the write inside one lock, and remembers box ids, so two phones sending the same tracking number at once is already handled."
+  },
+  {
+   "id": "BACKEND-4",
+   "reason": "Misread code. printTake, printWait and printDone already require the access code. Only printPeek is open, and it returns just a count. The real printPeek issue is kept as BACKEND-M2."
+  },
+  {
+   "id": "CLEAN-2",
+   "reason": "There are no repeated connection checks on a normal startup, because the backend version is remembered on the phone."
+  }
+ ],
+ "open_questions": [
+  "Photos past 15: is it enough to have Delete photos skip them, or should every photo be uploaded to Drive?",
+  "Should \"Send all anyway\" be removed, or turned into Skip?",
+  "The v38 branch: merge it or drop it? Code cleanup and several fixes depend on that choice.",
+  "Fast mode: keep double-price fast reads on by default, or use them only for reads the worker is waiting on?",
+  "Should old photos be cleared automatically after 7 days (only after the photo-15 fix), or by hand?",
+  "Is it OK for the sheet check to drop from every 30 seconds to every 2 minutes when the phone is idle, even though hand edits would show up more slowly?",
+  "Is the shared limit on link requests (outsiders could block linking a new phone) acceptable as it is?",
+  "Remove the \"Print 1/N…\" card button (one extra tap for numbered labels), or keep it?",
+  "Do you want the \"Same customer as #N\" button, given the risk of logging the wrong name?"
+ ]
+}

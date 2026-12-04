@@ -1,0 +1,497 @@
+<title>Intake v40 Plan</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column; a sticky group index; each finding is a shipping-label-like slip with severity tape on its edge. */
+:root {
+  --bg: #eef1f3; --surface: #ffffff; --ink: #1b2329; --muted: #5a6872; --line: #d3dade;
+  --tape: #f2c230; --tape-ink: #2a2100;
+  --high: #c2412d; --med: #b7791f; --low: #4b7a5e;
+  --display: "Barlow Condensed", "Arial Narrow", sans-serif; --body: "Barlow", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #14191d; --surface: #1d252b; --ink: #e6ebee; --muted: #9aa8b1; --line: #2f3a42;
+  --tape: #e5b822; --tape-ink: #1e1800; --high: #ef7a63; --med: #e0a54a; --low: #7fb894; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #14191d; --surface: #1d252b; --ink: #e6ebee; --muted: #9aa8b1; --line: #2f3a42;
+  --tape: #e5b822; --tape-ink: #1e1800; --high: #ef7a63; --med: #e0a54a; --low: #7fb894; color-scheme: dark }
+body { background: var(--bg); color: var(--ink); font: 16px/1.5 var(--body); }
+.wrap { max-width: 46rem; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 28px 56px; display: grid; gap: 28px; }
+header { display: grid; gap: 10px; }
+.eyebrow { font: 600 .8rem/1 var(--body); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+h1 { font: 700 clamp(2.2rem, 8vw, 3.2rem)/1 var(--display); margin: 0; text-wrap: balance; }
+h1 mark { background: var(--tape); color: var(--tape-ink); padding: 0 .18em; }
+.lede { margin: 0; max-width: 65ch; }
+.stats { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.stats li { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font-size: .9rem; color: var(--muted); }
+.stats b { color: var(--ink); font-variant-numeric: tabular-nums; }
+h2 { font: 700 1.6rem/1.1 var(--display); margin: 0; letter-spacing: .01em; text-wrap: balance; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; display: grid; gap: 10px; }
+.panel.ask { border-left: 6px solid var(--tape); }
+.panel ol, .panel ul { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; }
+nav.toc { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--bg); padding-block: 8px; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line); }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
+nav.toc a { flex: none; text-decoration: none; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; font-size: .88rem; font-weight: 500; }
+nav.toc a span { color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 4px; }
+nav.toc a:focus-visible, a:focus-visible { outline: 2px solid var(--tape); outline-offset: 2px; }
+.group { display: grid; gap: 10px; scroll-margin-top: 64px; }
+.count { font: 500 .9rem var(--mono); color: var(--muted); vertical-align: middle; }
+.why { margin: 0; color: var(--muted); max-width: 65ch; }
+.items { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.item { background: var(--surface); border: 1px solid var(--line); border-left: 6px solid var(--c); border-radius: 6px; padding: 12px 14px; display: grid; gap: 6px; min-width: 0; }
+.item.sev-high { --c: var(--high); } .item.sev-medium { --c: var(--med); } .item.sev-low { --c: var(--low); }
+.item-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; }
+.item h3 { flex-basis: 100%; margin: 2px 0 0; font: 600 1.08rem/1.3 var(--body); text-wrap: balance; }
+.item p { margin: 0; }
+.tag { font: 600 .72rem/1 var(--body); letter-spacing: .08em; text-transform: uppercase; padding: 4px 7px; border-radius: 4px; }
+.tag.sev { background: var(--c); color: var(--surface); }
+.tag.eff { border: 1px solid var(--line); color: var(--muted); }
+.ids, .mono { font: .78rem var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+footer { color: var(--muted); font-size: .9rem; display: grid; gap: 8px; }
+footer ul { margin: 0; padding-left: 1.2em; display: grid; gap: 6px; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+</style>
+<div class="wrap">
+<header>
+  <span class="eyebrow">700 Islands Intake · phone app v39 + backend v10 · 4 Dec 2026</span>
+  <h1>What to improve for <mark>v40</mark></h1>
+  <p class="lede">The app works, but a few gaps can lose photos or write the wrong rows to the sheet, and those should come first. The biggest risks: &quot;Delete old photos&quot; can wipe photos past the 15th that never reached Drive, a photo can end up in no box, and the repeat check only looks at the newest 3,000 rows of each log. Auto-send can also get stuck on a box that is already in the other person&#x27;s log. All of these fixes are small. After them, the clear wins are making the app open fast on bad signal, saving card edits as you type, and moving or confirming a few risky buttons.</p>
+  <ul class="stats">
+    <li><b>64</b> improvements</li><li><b>5</b> high</li><li><b>21</b> medium</li><li><b>38</b> low</li>
+    <li>Astra found <b>55</b>, Claude confirmed <b>19</b>, corrected <b>33</b>, threw out <b>3</b>, added <b>31</b></li>
+  </ul>
+</header>
+<section class="panel ask"><h2>Your decisions</h2><ul><li>Photos past 15: is it enough to have Delete photos skip them, or should every photo be uploaded to Drive?</li><li>Should &quot;Send all anyway&quot; be removed, or turned into Skip?</li><li>The v38 branch: merge it or drop it? Code cleanup and several fixes depend on that choice.</li><li>Fast mode: keep double-price fast reads on by default, or use them only for reads the worker is waiting on?</li><li>Should old photos be cleared automatically after 7 days (only after the photo-15 fix), or by hand?</li><li>Is it OK for the sheet check to drop from every 30 seconds to every 2 minutes when the phone is idle, even though hand edits would show up more slowly?</li><li>Is the shared limit on link requests (outsiders could block linking a new phone) acceptable as it is?</li><li>Remove the &quot;Print 1/N…&quot; card button (one extra tap for numbered labels), or keep it?</li><li>Do you want the &quot;Same customer as #N&quot; button, given the risk of logging the wrong name?</li></ul></section>
+<section class="panel"><h2>Build order for v40</h2><ol><li>Stop deleting unsaved photos: &quot;Photos after the 15th never reach Drive, and Delete old photos wipes them&quot; (do the quick fix first) plus the &quot;Delete photos&quot; confirmation.</li><li>Fix the repeat check: &quot;Repeat check only looks at the newest 3,000 rows&quot; and &quot;Two boxes with the same tracking number can both be written&quot;.</li><li>Unstick auto-send safely: &quot;Phone may claim another person&#x27;s row as its own&quot; first, then &quot;Auto-send gets stuck on a box already in the other person&#x27;s log&quot;, &quot;Cancelling the &#x27;already in the sheet&#x27; question doesn&#x27;t restart auto-send&quot; and &quot;&#x27;Send all anyway&#x27; always fails&quot;.</li><li>Protect the sheet on updates: &quot;An update can overwrite hand edits in the sheet&quot; and &quot;One card&#x27;s &#x27;Update sheet row&#x27; updates every changed box&quot;.</li><li>Watch list: &quot;Watch-list customers can be auto-sent when the list didn&#x27;t load&quot;, then &quot;The watch list doesn&#x27;t follow inserted rows&quot;.</li><li>Photo safety: &quot;A photo can be saved but belong to no box&quot;, &quot;Photos can fail to save on older iPhones&quot;, &quot;A failed photo save disappears without a message&quot;, &quot;QUICK CAM can save grainy or black frames&quot;, &quot;A box left open past midnight is never read&quot;, &quot;Tapping the camera right after opening can start a second box&quot;.</li><li>Bad-signal wins: &quot;Card edits are not saved until you leave the field&quot;, &quot;The app waits for the internet before opening&quot;, &quot;Google Fonts can hold up the first screen&quot;, &quot;Failed reads don&#x27;t retry when signal returns&quot;.</li><li>Risky and blocked buttons: &quot;&#x27;Remove photo&#x27; deletes at once with no undo&quot;, &quot;The bottom bar can cover the last card&quot;, &quot;iPhone zooms in on some drop-downs&quot;, &quot;Small Settings and photo-viewer buttons&quot;.</li><li>Cheap visible extras: &quot;Day header misses unread, waiting and &#x27;Not in sheet&#x27; boxes&quot;, &quot;Search box for the day&#x27;s cards&quot;, &quot;Tap a waiting photo to see it full size&quot;, &quot;One &#x27;Read again&#x27; makes every later read of that box expensive&quot;, &quot;Any Claude error turns off fast mode for an hour&quot;, &quot;Deleted photos are never freed from memory&quot;.</li><li>Later: the bigger layout changes (card button rows, bottom camera button), the remaining features, speed tweaks, backend tidy-ups, then code cleanup after the v38 decision.</li></ol></section>
+<nav class="toc" aria-label="Groups"><a href="#g1">Stop losing photos <span>8</span></a><a href="#g2">Stop doubled or wrong sheet rows <span>11</span></a><a href="#g3">Faster and safer on bad signal <span>6</span></a><a href="#g4">Screen layout <span>10</span></a><a href="#g5">New buttons and small features <span>9</span></a><a href="#g6">Speed and memory on the phone <span>7</span></a><a href="#g7">Backend and cost <span>8</span></a><a href="#g8">Code cleanup and the v38 branch <span>5</span></a></nav>
+<section class="group" id="g1">
+  <h2>Stop losing photos <span class="count">8</span></h2>
+  <p class="why">Each of these can leave a box with missing photos, or delete photos for good, without the worker knowing.</p>
+  <ul class="items"><li class="item sev-high">
+  <div class="item-head"><span class="tag sev">High</span><span class="tag eff">Small job</span>
+  <h3>Photos can fail to save on older iPhones</h3></div>
+  <p><b>Now:</b> Every photo is resized with one browser feature. If that feature fails on a phone, every photo fails and the worker only sees &quot;That photo couldn&#x27;t be saved&quot;.</p>
+  <p><b>Change:</b> In bitmap(), if that feature is missing or fails, load the photo a second way and draw it from there. Resizing, label crops and the copies sent to Claude all use this one function, so one fix covers all of them. It is not proven that older iPhones are the cause, but the backup is worth having either way.</p>
+  <p class="ids">RELIAB-1</p>
+</li><li class="item sev-high">
+  <div class="item-head"><span class="tag sev">High</span><span class="tag eff">Medium job</span>
+  <h3>A photo can be saved but belong to no box</h3></div>
+  <p><b>Now:</b> A photo is saved first and its box is updated in a second step. If the app closes or the phone fills up between the two, the photo stays on the phone but is never shown, read or sent. Nothing at startup looks for these photos. Each photo is also written to storage twice.</p>
+  <p><b>Change:</b> Save the photo and the box&#x27;s photo list in one step, as v38 does, and use the same in loadPics. This also removes the double write. At startup, add any photo its box doesn&#x27;t list back to that box, or mark it unsorted if the box is gone.</p>
+  <p class="ids">V38-1 · RELIAB-8 · PERF-3</p>
+</li><li class="item sev-high">
+  <div class="item-head"><span class="tag sev">High</span><span class="tag eff">Medium job</span>
+  <h3>Photos after the 15th never reach Drive, and &quot;Delete old photos&quot; wipes them</h3></div>
+  <p><b>Now:</b> Only the first 15 photos of a box go to Drive, yet the box is marked &quot;photos saved&quot;. After 7 days, the Delete photos button removes every photo of that box from the phone, including photo 16 and up, which exist nowhere else.</p>
+  <p><b>Change:</b> First, the quick fix: have Delete photos remove only the photos that were uploaded, and show &quot;N photos not saved to Drive&quot; on the card. Better: upload every photo (15 links in the sheet, the rest in the same Drive folder) and mark the box saved only when all are up.</p>
+  <p class="ids">RELIAB-11 · RELIAB-M4 · V38-3 · V38-M2</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Small job</span>
+  <h3>A box left open past midnight is never read</h3></div>
+  <p><b>Now:</b> If a box is still open at midnight, the next photo starts a new box. The old box is never queued for reading and sits as &quot;Not read&quot; on yesterday&#x27;s list.</p>
+  <p><b>Change:</b> When the day changes, finish the old box (queue it for reading) and tell the worker, as v38 does.</p>
+  <p class="ids">V38-2</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Small job</span>
+  <h3>Tapping the camera right after opening can start a second box</h3></div>
+  <p><b>Now:</b> The screen appears before saved boxes finish loading. A quick tap on QUICK CAM or PHONE CAMERA starts a new box, and the photos go there instead of the box in progress.</p>
+  <p><b>Change:</b> Make the camera, Finish and Send buttons wait until loading is done, and show &quot;Loading…&quot; on them until then.</p>
+  <p class="ids">RELIAB-4</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Small job</span>
+  <h3>QUICK CAM can save grainy or black frames</h3></div>
+  <p><b>Now:</b> On iPhone, QUICK CAM always saves a frame from the live preview. iPhone also stops the camera when you leave the app, and the app doesn&#x27;t notice, so the preview freezes or goes black and black frames are saved as photos.</p>
+  <p><b>Change:</b> Mark QUICK CAM as &quot;preview quality&quot; on iPhone, or point to PHONE CAMERA. Refuse almost-black frames or frames from a stopped camera. When the camera stops, restart it or show &quot;Camera paused, tap to restart&quot;.</p>
+  <p class="ids">RELIAB-5 · RELIAB-M2</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Medium job</span>
+  <h3>A failed photo save disappears without a message</h3></div>
+  <p><b>Now:</b> If a QUICK CAM photo fails to save (for example, the phone is full), its thumbnail just vanishes and the count drops by one. The app never checks whether Safari agreed to protect its storage. Tapping Close while the camera is still starting can leave the camera on in the background.</p>
+  <p><b>Change:</b> Show a red &quot;Photo NOT saved, take it again&quot; message with a buzz, plus a separate &quot;phone storage full&quot; message. Show a warning in Settings when storage protection was refused, and suggest adding the app to the Home Screen. Stop the camera if Close was tapped while it was starting.</p>
+  <p class="ids">RELIAB-3 · V38-7</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Retrying a photo save leaves extra copies in Drive</h3></div>
+  <p><b>Now:</b> Each retry uploads all of the photos again. If Google saved the files but the reply was lost, earlier copies stay unused in the Drive folder. Nothing is lost; it only clutters Drive.</p>
+  <p><b>Change:</b> Name each file by box id plus photo label, and reuse a file with that name if it is already in the folder.</p>
+  <p class="ids">BACKEND-5 · V38-M4</p>
+</li></ul>
+</section>
+<section class="group" id="g2">
+  <h2>Stop doubled or wrong sheet rows <span class="count">11</span></h2>
+  <p class="why">Rule one is that no row is written twice and nothing is overwritten by mistake. These items break that rule or block sending.</p>
+  <ul class="items"><li class="item sev-high">
+  <div class="item-head"><span class="tag sev">High</span><span class="tag eff">Small job</span>
+  <h3>Repeat check only looks at the newest 3,000 rows</h3></div>
+  <p><b>Now:</b> The main log ends near row 8,480, so about rows 2 to 5,480 are never checked. A tracking number logged months ago is treated as new and written again.</p>
+  <p><b>Change:</b> In dupesAll_, read column B from row 2 to the end of each log. That is still one read per log, which takes a few hundred milliseconds. No index is needed.</p>
+  <p class="ids">BACKEND-2</p>
+</li><li class="item sev-high">
+  <div class="item-head"><span class="tag sev">High</span><span class="tag eff">Small job</span>
+  <h3>Auto-send gets stuck on a box already in the other person&#x27;s log</h3></div>
+  <p><b>Now:</b> The app never sends its version number, so when a box is already in the other log the backend returns an error instead of a repeat list. The whole send fails, including the clean boxes. The box is not held, so auto-send picks it again and again and the boxes behind it never go out. A failure counter exists but nothing reads it. This matches the iPhone audit&#x27;s &quot;ALREADY LOGGED blocks later auto-sends&quot;.</p>
+  <p><b>Change:</b> When an automatic send fails, put that box on hold and show the error on its card. Pause auto-send with a message after 3 failures in a row. Send the version number only after the next item (the tab check) is in place.</p>
+  <p class="ids">BACKEND-3 · BACKEND-M4 · CLEAN-M1 · CLEAN-M2</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Small job</span>
+  <h3>Phone may claim another person&#x27;s row as its own</h3></div>
+  <p><b>Now:</b> When a send finds a tracking number already logged, the phone may decide it was its own lost send by looking at the row number alone. It ignores which tab the match is in, so a match in Marc&#x27;s tab can mark Michael&#x27;s box as sent on an unrelated row.</p>
+  <p><b>Change:</b> In planSend, adopt a row only when the backend says the match is in this device&#x27;s tab. Keep the live backend&#x27;s repeat check and don&#x27;t merge v38&#x27;s version of it.</p>
+  <p class="ids">V38-5 · V38-M1</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Small job</span>
+  <h3>An update can overwrite hand edits in the sheet</h3></div>
+  <p><b>Now:</b> Before updating a sent row, the app reads the sheet so it keeps cells typed by hand. If that read fails, or the row isn&#x27;t in that day&#x27;s list (for example, its date was changed), the app writes its whole copy of the row anyway and silently replaces the hand edits.</p>
+  <p><b>Change:</b> If the sheet can&#x27;t be read or the row isn&#x27;t found, don&#x27;t write. Keep the box marked changed and show &quot;Couldn&#x27;t check the sheet, try again&quot;.</p>
+  <p class="ids">CLEAN-3 · FEATURES-M2 · CLEAN-M4</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Small job</span>
+  <h3>One card&#x27;s &quot;Update sheet row&quot; updates every changed box</h3></div>
+  <p><b>Now:</b> Tapping Update on one card writes every changed box of that day to the sheet, including edits on other cards that weren&#x27;t ready.</p>
+  <p><b>Change:</b> Have the card button update only its own box. Keep the bottom bar button for updating all changed boxes.</p>
+  <p class="ids">FEATURES-M1</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Small job</span>
+  <h3>Two boxes with the same tracking number can both be written</h3></div>
+  <p><b>Now:</b> The app warns when two cards share a tracking number. If the worker taps &quot;Looks good&quot; on both anyway, one Send writes both rows, because the server only checks against the sheet.</p>
+  <p><b>Change:</b> In appendRows_, refuse a send where two boxes share a tracking number, and name both boxes so the worker can keep one.</p>
+  <p class="ids">BACKEND-1</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Small job</span>
+  <h3>Cancelling the &quot;already in the sheet&quot; question doesn&#x27;t restart auto-send</h3></div>
+  <p><b>Now:</b> Only a manual Send that finds a repeat opens the question box, and auto-send waits while it is open. Tapping Cancel, or marking the last repeat as sent, does not start auto-send again.</p>
+  <p><b>Change:</b> Restart auto-send after Cancel and after the last &quot;mark as sent&quot;. Optionally, hold repeats from a manual send the same way auto-send does.</p>
+  <p class="ids">RELIAB-2</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Small job</span>
+  <h3>&quot;Send all anyway&quot; always fails</h3></div>
+  <p><b>Now:</b> The backend never writes a repeat, so this button always fails and sends nothing, not even the clean boxes.</p>
+  <p><b>Change:</b> Remove the button, or make it work like Skip.</p>
+  <p class="ids">RELIAB-M1</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Small job</span>
+  <h3>Watch-list customers can be auto-sent when the list didn&#x27;t load</h3></div>
+  <p><b>Now:</b> If the watch list fails to load, nothing matches and boxes are auto-sent, with no message. The list loads once and is never refreshed, so names added during the day don&#x27;t reach a phone left open.</p>
+  <p><b>Change:</b> Block auto-send and show a red &quot;Watch list not loaded&quot; message until the list loads. Reload the list every few minutes and whenever the app comes back on screen.</p>
+  <p class="ids">V38-6 · V38-M5</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Medium job</span>
+  <h3>The watch list doesn&#x27;t follow inserted rows</h3></div>
+  <p><b>Now:</b> The backend reads the watch list from fixed cells (B9070:B9110). When the log fills up, the error tells the owner to insert rows. That moves the real list, but the backend keeps reading the old cells, so the list comes back empty and every name gets auto-sent.</p>
+  <p><b>Change:</b> Use a named range for the watch list, as v38&#x27;s backend does, and work out where the log ends from it.</p>
+  <p class="ids">V38-M3</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Photo links could land on the wrong row</h3></div>
+  <p><b>Now:</b> The server checks the row&#x27;s tracking number, spends a few seconds uploading, then writes links without checking again. Someone would have to move that exact row by hand in those seconds.</p>
+  <p><b>Change:</b> Check the tracking number again just before writing the links, and stop if it changed. Don&#x27;t hold the shared lock during the upload, because sends would time out.</p>
+  <p class="ids">BACKEND-6</p>
+</li></ul>
+</section>
+<section class="group" id="g3">
+  <h2>Faster and safer on bad signal <span class="count">6</span></h2>
+  <p class="why">Warehouse signal is weak. These stop blank screens, lost typing and manual retapping.</p>
+  <ul class="items"><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Small job</span>
+  <h3>Card edits are not saved until you leave the field</h3></div>
+  <p><b>Now:</b> Edits to customer, tracking, weight, contents or note are saved only when the field loses focus. If the phone locks or Safari reloads mid-typing, the edit is lost.</p>
+  <p><b>Change:</b> Save as you type, after a short pause (about 0.7 s), the way the &quot;Tell Claude&quot; box already does. Also save on leaving the page.</p>
+  <p class="ids">RELIAB-7</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Small job</span>
+  <h3>Failed reads don&#x27;t retry when signal returns</h3></div>
+  <p><b>Now:</b> A read that failed for lack of signal stays as an error. The worker has to tap Read again on each card.</p>
+  <p><b>Change:</b> When signal returns or the app comes back on screen, retry reads that failed with &quot;No connection&quot;, a few times each.</p>
+  <p class="ids">RELIAB-9</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Small job</span>
+  <h3>The app waits for the internet before opening</h3></div>
+  <p><b>Now:</b> Each open tries to download a fresh copy first. On a connection that hangs instead of failing, the screen can stay blank for a long time.</p>
+  <p><b>Change:</b> Wait about 3 seconds for the download, then show the saved copy and let the update finish in the background.</p>
+  <p class="ids">PERF-7</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Small job</span>
+  <h3>Google Fonts can hold up the first screen</h3></div>
+  <p><b>Now:</b> The page waits for Google&#x27;s font list before drawing anything, and the fonts are never saved for offline use.</p>
+  <p><b>Change:</b> Load the fonts without blocking the page, and keep the font files next to the app so they are saved for offline use.</p>
+  <p class="ids">PERF-2 · PERF-M2</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>The screen can dim after switching apps</h3></div>
+  <p><b>Now:</b> The keep-screen-on request is made only when the camera opens and is lost when the worker leaves the app.</p>
+  <p><b>Change:</b> When the app comes back on screen with the camera open, ask again.</p>
+  <p class="ids">RELIAB-6</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>The offline cache can keep error pages</h3></div>
+  <p><b>Now:</b> The offline helper saves every response, including errors, and serves the main page for any missing file.</p>
+  <p><b>Change:</b> Save only good responses, and fall back to the main page only for page loads.</p>
+  <p class="ids">RELIAB-12</p>
+</li></ul>
+</section>
+<section class="group" id="g4">
+  <h2>Screen layout <span class="count">10</span></h2>
+  <p class="why">Gloved, one-handed use: risky buttons need a second tap and the main buttons need to be easy to reach.</p>
+  <ul class="items"><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Small job</span>
+  <h3>&quot;Remove photo&quot; deletes at once with no undo</h3></div>
+  <p><b>Now:</b> In the photo viewer, Remove photo sits next to Move and &quot;Make it inside&quot;. One tap deletes the photo for good.</p>
+  <p><b>Change:</b> Move it away from the other buttons and ask &quot;Tap again to remove&quot;, like Unlink does.</p>
+  <p class="ids">LAYOUT-6</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Small job</span>
+  <h3>The bottom bar can cover the last card</h3></div>
+  <p><b>Now:</b> When the duplicate panel or the &quot;Copy rows&quot; box opens in the bottom bar, the bar grows and hides the last card&#x27;s Send and Delete buttons.</p>
+  <p><b>Change:</b> Size the bottom gap to the bar&#x27;s real height, or let the extra panels scroll inside a capped height.</p>
+  <p class="ids">LAYOUT-M2</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Medium job</span>
+  <h3>Camera buttons are only at the top</h3></div>
+  <p><b>Now:</b> After scrolling down the list, the worker has to scroll back up to take the next photo or tap Finish.</p>
+  <p><b>Change:</b> Optionally add a small PHONE CAMERA button (and + NEXT PHOTO / Finish while a box is open) to the bottom bar. Mind the bar-height issue above.</p>
+  <p class="ids">LAYOUT-1</p>
+</li><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Medium job</span>
+  <h3>Too many small buttons on an open card</h3></div>
+  <p><b>Now:</b> An open card has up to 7 small buttons in one row, and the main action is lost in the middle, next to Delete.</p>
+  <p><b>Change:</b> Put the main action (Send / Looks good / Update) on its own full-width line, then + Camera and Print label. Move the rest to a &quot;More&quot; row, put Delete apart at the end, and make buttons at least 44px tall.</p>
+  <p class="ids">LAYOUT-3</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>&quot;Delete photos&quot; in Settings has no confirmation</h3></div>
+  <p><b>Now:</b> One tap deletes them straight away.</p>
+  <p><b>Change:</b> Ask &quot;Tap again to delete N photos&quot;. This matters more until the photo-15 fix is in.</p>
+  <p class="ids">LAYOUT-M1</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>iPhone zooms in on some drop-downs</h3></div>
+  <p><b>Now:</b> The tab pickers in Settings and &quot;Move to&quot; in the photo viewer use small text, so Safari zooms in when they are tapped.</p>
+  <p><b>Change:</b> Give those drop-downs 16px text.</p>
+  <p class="ids">LAYOUT-M3</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Small Settings and photo-viewer buttons</h3></div>
+  <p><b>Now:</b> The Settings button, the photo viewer buttons and the small card buttons are about 32-36px tall.</p>
+  <p><b>Change:</b> Make them at least 44px tall.</p>
+  <p class="ids">LAYOUT-M4</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Camera screen tweaks</h3></div>
+  <p><b>Now:</b> The layout is already good. The side buttons are about 45px tall, and camera errors float over the picture.</p>
+  <p><b>Change:</b> At most, make the side buttons 48px tall and show errors in a solid banner above the photo strip.</p>
+  <p class="ids">LAYOUT-2</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Settings opens with setup fields</h3></div>
+  <p><b>Now:</b> Even on a connected phone, Settings starts with linking, the backend address and the access code.</p>
+  <p><b>Change:</b> On connected phones, fold those under &quot;Advanced&quot; and show the everyday switches first.</p>
+  <p class="ids">LAYOUT-4</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Extra &quot;Print 1/N…&quot; card button</h3></div>
+  <p><b>Now:</b> The print pop-up is already well laid out. The card has both Print label and Print 1/N…</p>
+  <p><b>Change:</b> Optionally remove Print 1/N…, since &quot;Number them&quot; in the pop-up does the same, at the cost of one extra tap.</p>
+  <p class="ids">LAYOUT-5</p>
+</li></ul>
+</section>
+<section class="group" id="g5">
+  <h2>New buttons and small features <span class="count">9</span></h2>
+  <p class="why">These are quality-of-life gains. None of them is urgent.</p>
+  <ul class="items"><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Day header misses unread, waiting and &#x27;Not in sheet&#x27; boxes</h3></div>
+  <p><b>Now:</b> The header counts only ready, check, in-sheet, changed and error, so a day can look finished when it isn&#x27;t.</p>
+  <p><b>Change:</b> Add those counts, and make each count tappable to show only those cards. No separate checklist screen is needed.</p>
+  <p class="ids">FEATURES-8 · FEATURES-M3</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Waiting-photo count and thumbnails disagree past 30</h3></div>
+  <p><b>Now:</b> The header can say 45 waiting while only 30 thumbnails show.</p>
+  <p><b>Change:</b> Add a &quot;+15 more&quot; marker.</p>
+  <p class="ids">FEATURES-M4</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Search box for the day&#x27;s cards</h3></div>
+  <p><b>Now:</b> Finding one box means scrolling the whole day.</p>
+  <p><b>Change:</b> Add a search field next to the day picker that filters by customer, tracking (including the last 4 digits) or shipper, for that day only.</p>
+  <p class="ids">FEATURES-7</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Tap a waiting photo to see it full size</h3></div>
+  <p><b>Now:</b> Waiting thumbnails can&#x27;t be tapped.</p>
+  <p><b>Change:</b> Make them open the existing zoom view. Leave &quot;start a new box from this photo&quot; for later.</p>
+  <p class="ids">FEATURES-9</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Type a count instead of tapping + many times</h3></div>
+  <p><b>Now:</b> Changing 4 to 24 takes 20 taps.</p>
+  <p><b>Change:</b> Make the count on each contents line tappable to type a number. Only when totals are shown.</p>
+  <p class="ids">FEATURES-1</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Remember the last label total</h3></div>
+  <p><b>Now:</b> Reprinting part of a numbered set means typing the total again.</p>
+  <p><b>Change:</b> Fill in the box&#x27;s last total N when Print 1/N… opens. No new button.</p>
+  <p class="ids">FEATURES-5</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Undo a sheet-row update</h3></div>
+  <p><b>Now:</b> Old values are overwritten. Fixing a mistake means retyping them.</p>
+  <p><b>Change:</b> Keep the old values before an update and offer Undo for a minute, through the normal Update path. No backend change.</p>
+  <p class="ids">FEATURES-6</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>&quot;Same customer as #N&quot; button</h3></div>
+  <p><b>Now:</b> Workers rarely type names, because Claude reads them from the label.</p>
+  <p><b>Change:</b> Optional. Show it only when the name is empty or unreadable, because copying the wrong name affects the watch-list check.</p>
+  <p class="ids">FEATURES-2</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Medium job</span>
+  <h3>Ready-made note phrases</h3></div>
+  <p><b>Now:</b> Notes are typed or spoken.</p>
+  <p><b>Change:</b> Low priority. If wanted, add 3-5 phrases you can edit in Settings, shown as chips under &quot;Tell Claude&quot;.</p>
+  <p class="ids">FEATURES-3</p>
+</li></ul>
+</section>
+<section class="group" id="g6">
+  <h2>Speed and memory on the phone <span class="count">7</span></h2>
+  <p class="why">These keep older iPhones from slowing down or reloading on busy days.</p>
+  <ul class="items"><li class="item sev-medium">
+  <div class="item-head"><span class="tag sev">Medium</span><span class="tag eff">Small job</span>
+  <h3>Deleted photos are never freed from memory</h3></div>
+  <p><b>Now:</b> Thumbnail picture links are never released, so deleted photos stay in memory until the app is closed.</p>
+  <p><b>Change:</b> Release a photo&#x27;s link whenever it is deleted or purged.</p>
+  <p class="ids">PERF-M1</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Medium job</span>
+  <h3>Opening the app loads every stored photo record</h3></div>
+  <p><b>Now:</b> Startup reads every photo record. The memory cost is smaller than first claimed, but it grows as old photos pile up.</p>
+  <p><b>Change:</b> Keep old photos cleared, using the 7-day cleanup once the photo-15 fix makes it safe. Split the photo details from the pictures only if startup is measurably slow.</p>
+  <p class="ids">RELIAB-M3 · PERF-1</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Many photos resized at once after a restart</h3></div>
+  <p><b>Now:</b> After a reload, saving or reading a box can resize up to 15 full photos at once, which can make Safari reload on older iPhones.</p>
+  <p><b>Change:</b> Resize at most 2-3 photos at a time. Don&#x27;t split the upload into batches.</p>
+  <p class="ids">PERF-5</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Open phones check the sheet every 30 seconds</h3></div>
+  <p><b>Now:</b> About 120 checks an hour, even when idle. This is well within limits.</p>
+  <p><b>Change:</b> Check every 2 minutes when idle and every 30 seconds for a few minutes after a send or edit. Downside: hand edits in the sheet show up more slowly.</p>
+  <p class="ids">PERF-6</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Medium job</span>
+  <h3>Each photo is decoded 3-4 times</h3></div>
+  <p><b>Now:</b> The same photo is decoded again for saving, sorting, reading and cropping.</p>
+  <p><b>Change:</b> When saving, also make the small sorting-size version and keep it.</p>
+  <p class="ids">PERF-M3</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Medium job</span>
+  <h3>Every screen update rebuilds every card</h3></div>
+  <p><b>Now:</b> On days with 80+ boxes, scrolling and typing can stutter while photos are sorted.</p>
+  <p><b>Change:</b> Rebuild only the cards that changed, and at most once per screen frame.</p>
+  <p class="ids">PERF-M4</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Medium job</span>
+  <h3>Each photo gets its own sorting request</h3></div>
+  <p><b>Now:</b> This is deliberate, so the app can start reading early.</p>
+  <p><b>Change:</b> Leave it. If server limits ever bite, group only photos already waiting, with no added delay.</p>
+  <p class="ids">PERF-4</p>
+</li></ul>
+</section>
+<section class="group" id="g7">
+  <h2>Backend and cost <span class="count">8</span></h2>
+  <p class="why">Small backend fixes and Claude spending choices.</p>
+  <ul class="items"><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Any Claude error turns off fast mode for an hour</h3></div>
+  <p><b>Now:</b> A temporary overload or a bad photo turns fast mode off for every phone for an hour.</p>
+  <p><b>Change:</b> Turn it off only when the error says fast mode isn&#x27;t available. For other errors, retry once at normal speed and leave it on.</p>
+  <p class="ids">BACKEND-M1</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>One &quot;Read again&quot; makes every later read of that box expensive</h3></div>
+  <p><b>Now:</b> &quot;Read again&quot; switches the box to careful mode for good, so every later re-read costs the most.</p>
+  <p><b>Change:</b> Use careful mode only for the read the worker asked for. Don&#x27;t add a second button.</p>
+  <p class="ids">FEATURES-4 · FEATURES-M5</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>A failed connection check counts as a very old backend</h3></div>
+  <p><b>Now:</b> On a never-connected phone, one failed check makes the app use the slower, more expensive old paths.</p>
+  <p><b>Change:</b> Retry or show the error instead of assuming version 1.</p>
+  <p class="ids">CLEAN-M3</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Anyone with the web address can make the printer look online</h3></div>
+  <p><b>Now:</b> printPeek needs no code and refreshes &quot;printer last seen&quot;, so the phone can say labels were sent while the laptop helper is off.</p>
+  <p><b>Change:</b> Check the access code for printPeek, or stop it refreshing &quot;last seen&quot;.</p>
+  <p class="ids">BACKEND-M2</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Each printer wait holds one of Google&#x27;s 30 parallel slots for 25 seconds</h3></div>
+  <p><b>Now:</b> It checks every 0.4 seconds all day.</p>
+  <p><b>Change:</b> Check every 1-1.5 seconds and stop after about 20 seconds.</p>
+  <p class="ids">BACKEND-M5</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Older days show only the last 500 sheet rows</h3></div>
+  <p><b>Now:</b> Rows further back don&#x27;t appear when you pick an older day.</p>
+  <p><b>Change:</b> Copy v38&#x27;s approach: go back 500 rows at a time only until that day is found, up to 3,000. Don&#x27;t simply raise the 30-second read.</p>
+  <p class="ids">V38-4</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Outsiders can block linking new devices</h3></div>
+  <p><b>Now:</b> Ten link requests per 10 minutes are shared by everyone, so outsiders can use them up.</p>
+  <p><b>Change:</b> Accept it, or add a per-caller limit and show waiting requests to the owner.</p>
+  <p class="ids">BACKEND-M3</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>Fast (double-price) reads are on by default</h3></div>
+  <p><b>Now:</b> This is a deliberate choice, documented in the code.</p>
+  <p><b>Change:</b> Owner&#x27;s call. Optionally use fast mode only for reads the worker is waiting on.</p>
+  <p class="ids">BACKEND-7</p>
+</li></ul>
+</section>
+<section class="group" id="g8">
+  <h2>Code cleanup and the v38 branch <span class="count">5</span></h2>
+  <p class="why">No change the worker can see. Do these after the v38 branch is merged or dropped, because they touch the same code.</p>
+  <ul class="items"><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Small job</span>
+  <h3>The v38 deploy guide is out of date</h3></div>
+  <p><b>Now:</b> Following it would replace the live tab-aware backend.</p>
+  <p><b>Change:</b> Don&#x27;t merge it. Write a short new guide if backend fixes are ported.</p>
+  <p class="ids">V38-9</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Medium job</span>
+  <h3>The v38 tests don&#x27;t run on this computer</h3></div>
+  <p><b>Now:</b> Windows line endings break the test helper, and the fake backend is out of date.</p>
+  <p><b>Change:</b> Accept both line-ending styles, update the fake backend for tabs and v10, and run the tests with Node directly.</p>
+  <p class="ids">V38-8</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Medium job</span>
+  <h3>Old-backend fallbacks still in the app</h3></div>
+  <p><b>Now:</b> These paths almost never run.</p>
+  <p><b>Change:</b> Remove them after the v38 decision and after the auto-send/tab fixes. Show one clear message if the backend is too old.</p>
+  <p class="ids">CLEAN-1</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Medium job</span>
+  <h3>Split the biggest functions</h3></div>
+  <p><b>Now:</b> Long functions make future changes harder.</p>
+  <p><b>Change:</b> Only after the v38 decision, and with tests in place.</p>
+  <p class="ids">CLEAN-4</p>
+</li><li class="item sev-low">
+  <div class="item-head"><span class="tag sev">Low</span><span class="tag eff">Medium job</span>
+  <h3>Move styles and code out of index.html</h3></div>
+  <p><b>Now:</b> Works fine as one file, and one file can never load half old, half new.</p>
+  <p><b>Change:</b> Optional and low value. If done, update the offline cache list and test offline on Marc&#x27;s iPhone.</p>
+  <p class="ids">CLEAN-5</p>
+</li></ul>
+</section>
+<footer>
+  <h2>Thrown out</h2><ul><li><span class='mono'>RELIAB-10</span> The backend already runs the repeat check and the write inside one lock, and remembers box ids, so two phones sending the same tracking number at once is already handled.</li><li><span class='mono'>BACKEND-4</span> Misread code. printTake, printWait and printDone already require the access code. Only printPeek is open, and it returns just a count. The real printPeek issue is kept as BACKEND-M2.</li><li><span class='mono'>CLEAN-2</span> There are no repeated connection checks on a normal startup, because the backend version is remembered on the phone.</li></ul>
+  <p>How this was made: Astra 6 (OpenAI gpt-6-luna, high effort) reviewed the code in seven read-only passes: reliability, backend, the unmerged v38 branch, speed, layout, new buttons and cleanup. Seven Claude Opus 5.5 agents then checked every claim against the actual lines, and one more ranked the result. Nothing in the app or the sheet was changed. Not covered: the laptop's printer program, which is not on GitHub or in Drive.</p>
+</footer>
+</div>
