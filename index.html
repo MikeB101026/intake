@@ -799,7 +799,7 @@ async function claude(o) {
   const j = await api('claude', body);
   return parseJson(j.text);
 }
-function warmCache() { backendV().then(v => { if (v >= 2) api('warm', { system: SYS }).catch(() => {}); }); }
+function warmCache() { backendV().then(v => { if (v >= 2) api('warm', { system: SYS }).catch(() => {}); }).catch(() => {}); }
 
 /* No barcode scanning (operator's choice, 08 OCT 2026): Claude sorts and reads every photo. */
 
@@ -859,6 +859,7 @@ async function encodeB64(blob, max) {
   return btoa(s);
 }
 async function cropBlob(blob, box) {
+  return resizeSlot(async () => {
   const bmp = await bitmap(blob);
   let [x0, y0, x1, y1] = box.map(Number);
   x0 = Math.max(0, x0 - 0.05); y0 = Math.max(0, y0 - 0.05); x1 = Math.min(1, x1 + 0.05); y1 = Math.min(1, y1 + 0.05);
@@ -867,6 +868,7 @@ async function cropBlob(blob, box) {
   const c = document.createElement('canvas'); c.width = sw; c.height = sh;
   c.getContext('2d').drawImage(bmp, sx, sy, sw, sh, 0, 0, sw, sh);
   return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('crop')), 'image/jpeg', 0.92));
+  });
 }
 async function shotTime(file) {
   try {
@@ -983,7 +985,7 @@ function shoot() {
       await putPhoto(p); S.photos.set(p.id, p);
       slot.innerHTML = `<img src="${esc(photoUrl(p.id))}" alt="">` + (split ? '<span class="tag cut">NEW</span>' : '');
       await attachToBox(CAM.target || await currentBox(), [p]);
-      preSort(p);                                             // Claude (Haiku) tags it label / inside right away
+      preSort(p);                                             // wait for Finish so the box sorts in one request
       camBoxLabel();
     } catch (e) { slot.remove(); CAM.n--; $('#camCount').textContent = String(CAM.n); }
   });
@@ -1000,6 +1002,7 @@ async function currentBox() {
    saved and the next photo starts a new box. Returns true when it was the box in progress. */
 function releaseCurrent(id) {
   if (!id || id !== S.current) return false;
+  flushSort(id);
   saveCurNote();
   S.current = null; ls.set('curBox', ''); camBoxLabel();
   return true;
@@ -1007,6 +1010,7 @@ function releaseCurrent(id) {
 function finishCurrent() {
   saveCurNote();                                     // a note still being typed goes with the box (sets b.note at once)
   const b = S.current && S.boxes.get(S.current);
+  if (b) flushSort(b.id);
   if (b && b.photos.length && !b.sheetRow) queueRead(b.id, { waiting: true });
   S.current = null; ls.set('curBox', '');
   render(); camBoxLabel();
@@ -1060,7 +1064,7 @@ $('#camClose').addEventListener('click', async () => { await CAM.queue; closeCam
 $('#camDone').addEventListener('click', async () => {
   const target = CAM.target;
   await CAM.queue; closeCamera(); render();
-  if (target) { releaseCurrent(target); queueRead(target); }   // + Camera on the box in progress: DONE finishes it too
+  if (target) { flushSort(target); releaseCurrent(target); queueRead(target, { waiting: true }); }   // + Camera on a box: DONE finishes its sort and read
   else finishCurrent();
 });
 document.addEventListener('keydown', e => { if (!$('#cam').hidden && (e.key === ' ' || e.key === 'Enter' || e.key === 'AudioVolumeUp' || e.key === 'AudioVolumeDown')) { e.preventDefault(); shoot(); } });
@@ -1080,7 +1084,7 @@ $('#nativeCam').addEventListener('change', async e => {
       const p = { id: uid(), t, blob, w, h, split: false, box: boxId, kind: null, src: 'phone' };
       await putPhoto(p); S.photos.set(p.id, p);
       await attachToBox(boxId, [p]);
-      preSort(p);                                                    // label / inside, then read ahead
+      preSort(p);                                                    // wait for Finish so the box sorts in one request
     }
     const b = S.boxes.get(boxId);
     showProg(`Box #${b ? b.seq : ''}: ${b ? b.photos.length : ''} photo${b && b.photos.length === 1 ? '' : 's'} — tap + NEXT PHOTO, or “Finish this box” when it’s complete.`);
@@ -1108,7 +1112,7 @@ window.__nativeShot = url => {
       const p = { id: uid(), t: Date.now(), blob, w, h, split: false, box: boxId, kind: null, src: 'native' };
       await putPhoto(p); S.photos.set(p.id, p);
       await attachToBox(boxId, [p]);
-      preSort(p);                                                    // label / inside, then read ahead
+      preSort(p);                                                    // wait for Finish so the box sorts in one request
       render();
     } catch (e) { notice('A photo from the camera couldn’t be saved. Take it again.', true); }
   });
@@ -1157,29 +1161,32 @@ async function classify(blobs) {
   }
   return out;
 }
-/* A short queue window groups shots from one box into one sort call without slowing later work. */
+/* Hold sorting until the box is complete so every photo shares one request. */
 const sortBatches = new Map();
 function preSort(p) {
   if (p.kind || S.sortP.has(p.id) || !S.cfg.url || !S.cfg.token) return;
   const key = p.box || 'pending', batch = sortBatches.get(key) || { photos: [], timer: 0, done: null };
   if (!batch.done) batch.done = new Promise(resolve => { batch.resolve = resolve; });
   batch.photos.push(p); S.sortP.set(p.id, batch.done); sortBatches.set(key, batch);
-  clearTimeout(batch.timer);
-  batch.timer = setTimeout(async () => {
-    sortBatches.delete(key);
+}
+function flushSort(id) {
+  const batch = sortBatches.get(id);
+  if (!batch) return;
+  sortBatches.delete(id);
+  (async () => {
     const photos = batch.photos.filter(x => !x.kind && S.photos.has(x.id));
     try {
       const kinds = await classify(photos.map(x => x.blob));
       for (let i = 0; i < photos.length; i++) {
-        const x = photos[i], k = kinds[i];
+        const x = photos[i];
         if (x.kind || !S.photos.has(x.id)) continue;
-        Object.assign(x, { kind: k.kind, trk4: k.trk4, lbox: k.box });
-        await putPhoto(x); prepare(x); preRead(x);
+        Object.assign(x, { kind: kinds[i].kind, trk4: kinds[i].trk4, lbox: kinds[i].box });
+        await putPhoto(x); prepare(x);
       }
       render();
     } catch (e) { /* the box read sorts it if this call fails */ }
     finally { batch.photos.forEach(x => S.sortP.delete(x.id)); batch.resolve(); }
-  }, 100);
+  })();
 }
 async function newBox() {
   const day = TODAY();
@@ -1293,8 +1300,7 @@ async function readBox(id, opts) {
   const noteUsed = b0.note || '';                    // a note changed while this read runs: the box is read again (see pump)
   await patchBox(id, b => { if (!wasSent) b.status = 'reading'; b.readError = ''; });
   if (!S.watch) loadWatch().catch(() => {});
-  // 1) Label vs contents. Usually already done while shooting (Haiku); wait for any still running,
-  //    then sort the rest in one quick call. If sorting fails, the photos stay untagged for the next try.
+  // 1) Label vs contents. Wait for the box sort, then sort any leftovers in one quick call.
   await Promise.all(ph.map(p => S.sortP.get(p.id)).filter(Boolean));
   const undecided = ph.filter(p => !p.kind);
   if (undecided.length) {
@@ -1324,8 +1330,8 @@ async function readBox(id, opts) {
       const rt = alnum(normTrack(x.res && x.res.tracking));
       return rt.length >= 8 && alnum(noteUsed).includes(rt) ? Object.assign({}, x, { verify: Object.assign({}, x.verify, { match: true, by: 'note' }) }) : x;
     };
-    // Fast path: most of the box was already read while it was being shot (see readAhead).
-    if (first === 'medium' && !careful) r = byNote(await readAhead(b0, labels, items).catch(() => null));
+    // Start the label and item reads together, reusing any label read begun while shooting.
+    if (first === 'medium' && !careful) r = byNote(await readAhead(b0, labels, items, !!opts.waiting).catch(() => null));
     if (r) {
       // Only the LABEL is re-read at high when it looks unsure; the contents stay as read.
       if (unsure(r) && labels.length && performance.now() - T0 < READ_BUDGET_MS / 2) {
@@ -1446,31 +1452,22 @@ function labelRead(pre, labels, effort, note, waiting) {
   }
   return Promise.all([mainP, pre.checkP]).then(([res, v]) => ({ res, v }));
 }
-function itemRead(p) { return claude({ system: SYS, prompt: ITEM_PROMPT, effort: 'low', images: [{ blob: p.blob, max: SIZE.inside }] }); }
+function itemRead(p, waiting) { return claude({ system: SYS, prompt: ITEM_PROMPT, effort: 'low', waiting, images: [{ blob: p.blob, max: SIZE.inside }] }); }
 function startLabelRead(pre, labels, effort, note, waiting) {
   pre.labelKey = labelKeyOf(labels, effort, note);
   pre.labelP = labelRead(pre, labels, effort, note, waiting); pre.labelP.catch(() => {});
   return pre.labelP;
-}
-function preRead(p) {
-  if (!p || !p.box || !p.kind || !S.cfg.url || !S.cfg.token) return;
-  const b = S.boxes.get(p.box); if (!b || b.sheetRow) return;
-  const pre = preOf(b.id);
-  if (p.kind === 'label') {
-    const labels = b.photos.map(id => S.photos.get(id)).filter(x => x && x.kind === 'label');
-    if (pre.labelKey !== labelKeyOf(labels, 'medium', b.note)) startLabelRead(pre, labels, 'medium', b.note);
-  } else if (!pre.items.has(p.id)) { const pr = itemRead(p); pr.catch(() => {}); pre.items.set(p.id, pr); }
 }
 function verifyOf(res, v) {
   if (!v || !res || !res.tracking) return null;
   const a = normTrack(res.tracking), bb = normTrack(v.tracking);
   return { first: a, second: bb, sure: !!v.sure, match: trackMatch(a, bb), weight: v.weight_printed ? String(v.weight_printed) : '', unit: v.weight_unit || '' };
 }
-/* Uses whatever was read ahead, reads only what's missing, then combines. Throws if anything failed (the caller falls back to a full read). */
-async function readAhead(b0, labels, items) {
+/* Start missing reads together, reusing any label result from a note edit. */
+async function readAhead(b0, labels, items, waiting) {
   const pre = preOf(b0.id);
-  if (labels.length && pre.labelKey !== labelKeyOf(labels, 'medium', b0.note)) startLabelRead(pre, labels, 'medium', b0.note);
-  for (const p of items) if (!pre.items.has(p.id)) { const pr = itemRead(p); pr.catch(() => {}); pre.items.set(p.id, pr); }
+  if (labels.length && pre.labelKey !== labelKeyOf(labels, 'medium', b0.note)) startLabelRead(pre, labels, 'medium', b0.note, waiting);
+  for (const p of items) if (!pre.items.has(p.id)) { const pr = itemRead(p, waiting); pr.catch(() => {}); pre.items.set(p.id, pr); }
   const [lab, per] = await Promise.all([labels.length ? pre.labelP : Promise.resolve(null), Promise.all(items.map(p => pre.items.get(p.id)))]);
   const res = Object.assign({}, (lab && lab.res) || {});
   if (labels.length && (!lab || !lab.res || typeof lab.res !== 'object')) throw new Error('label read failed');

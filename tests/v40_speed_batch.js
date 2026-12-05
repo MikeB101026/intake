@@ -1,0 +1,7 @@
+const fs=require('fs'),path=require('path');
+const html=fs.readFileSync(path.resolve(__dirname,'..','index.html'),'utf8');
+const ok=/function preSort\(p\)[\s\S]*?batch\.photos\.push\(p\)[\s\S]*?function flushSort\(id\)[\s\S]*?classify\(photos\.map\(x => x\.blob\)\)/.test(html)
+  && /if \(b\) flushSort\(b\.id\);[\s\S]*?queueRead\(b\.id, \{ waiting: true \}\)/.test(html)
+  && /if \(target\) \{ flushSort\(target\); releaseCurrent\(target\); queueRead\(target, \{ waiting: true \}\); \}/.test(html)
+  && !/clearTimeout\(batch\.timer\)/.test(html);
+console.log(ok?'PASS v40_speed_batch':'FAIL v40_speed_batch');process.exit(ok?0:1);
