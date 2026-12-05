@@ -43,6 +43,7 @@ async function start({ repo = process.env.REPO || require('path').resolve(__dirn
     if (reply == null) reply = defaultReply(body);
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(reply) });
   });
+  await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ status: 200, contentType: 'text/css', body: '' }));
   await page.goto(`http://127.0.0.1:${port}/index.html`, { waitUntil: 'load' });
   await page.waitForFunction(() => typeof window.__ev === 'function');
   const ev = s => page.evaluate(s2 => window.__ev(s2), s);
