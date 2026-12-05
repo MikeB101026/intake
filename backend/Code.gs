@@ -426,7 +426,22 @@ function dayOf_(s) {
   return i < 0 ? null : m[3] + '-' + ('0' + (i + 1)).slice(-2) + '-' + ('0' + m[1]).slice(-2);
 }
 function dateOf_(day) { const p = day.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2], 12); }
-function watchStop_() { return (+prop('WATCH_START') || 999999) - 1; }
+function watchRange_(sh) {
+  const ss = sh.getParent(); let r = ss.getRangeByName('WATCH_LIST');
+  const a1 = r ? '' : PROPS.getProperty('WATCH_RANGE');
+  if (a1) {
+    try { r = sh.getRange(a1); } catch (e) { throw new Error('The WATCH_RANGE script property (' + a1 + ') is not a valid range.'); }
+    ss.setNamedRange('WATCH_LIST', r);
+  }
+  if (r && r.getSheet().getName() !== sh.getName()) throw new Error('The named range WATCH_LIST is not on the main log tab.');
+  if (r) try {
+    const at = r.getA1Notation(), row = String(r.getRow());
+    if (PROPS.getProperty('WATCH_RANGE') !== at) PROPS.setProperty('WATCH_RANGE', at);
+    if (PROPS.getProperty('WATCH_START') !== row) PROPS.setProperty('WATCH_START', row);
+  } catch (e) {}
+  return r;
+}
+function watchStop_() { const w = watchRange_(sheet_()); return (w ? w.getRow() : (+prop('WATCH_START') || 999999)) - 1; }
 
 /** Last row with something in column B (above the watch-list block on the main tab), plus the column values
  *  read on the way. Starts from the log's stored NEXT_ROW; a log the app never wrote to is searched upwards
@@ -435,7 +450,7 @@ function findEnd_(sh, tab) {
   tab = tab || mainTab_();
   const stop = stopOf_(sh, tab), hint = +prop(key_('NEXT_ROW', tab)) || 0;
   if (hint) {
-    let from = Math.max(2, hint - 1);
+    let from = Math.min(Math.max(2, hint - 1), stop);
     for (let hop = 0; hop < 60; hop++) {
       const to = Math.min(from + 300, stop);
       if (to < from) break;
@@ -446,7 +461,7 @@ function findEnd_(sh, tab) {
       if (last === vals.length - 1 && to < stop) { from = to + 1; continue; }
       return { L: from + last, vals: vals.slice(0, last + 1), from };
     }
-    let hi = Math.max(2, hint - 2);
+    let hi = Math.min(Math.max(2, hint - 2), stop);
     for (let i = 0; i < 100 && hi >= 2; i++) {
       const lo = Math.max(2, hi - 59);
       const vals = sh.getRange('B' + lo + ':B' + hi).getDisplayValues();
@@ -483,7 +498,8 @@ function nextFree_(sh, row, n, stop, tab) {
     row += hit + 1;
   }
   if (tab && !isMain_(tab)) throw new Error('The ' + tab + ' tab is full (row ' + stop + '). Add rows at the bottom of that tab.');
-  throw new Error('Not enough empty rows above the watch list block (row ' + (stop + 1) + '). Insert rows in the sheet first.');
+  throw new Error('Not enough empty rows above the watch list block (row ' + (stop + 1) + '). Insert rows above it in the sheet' +
+    (sh.getParent().getRangeByName('WATCH_LIST') ? '.' : ', then name the watch list cells WATCH_LIST (Data → Named ranges).'));
 }
 
 /** Every row logged on one day, from any device or typed by hand (read-only; pages back up to 3,000 rows). */
@@ -528,7 +544,10 @@ function photoGet_(req) {
 }
 
 function watchList_() {
-  return sheet_().getRange(prop('WATCH_RANGE')).getDisplayValues().map(r => String(r[0]).trim()).filter(Boolean);
+  const sh = sheet_(), w = watchRange_(sh);
+  const names = (w || sh.getRange(prop('WATCH_RANGE'))).getDisplayValues().map(r => String(r[0]).trim()).filter(Boolean);
+  if (w && !names.length) throw new Error('The watch list (named range WATCH_LIST) has no names in it.');
+  return names;
 }
 
 /** What makes a package unique when looking for repeats. Carrier barcode strings match the plain number:
@@ -566,7 +585,7 @@ function dupesAll_(trackings, ownTab, ownSh, ownL) {
   trackings.forEach(t => { const k = dupKey_(t); if (k) (want[k] = want[k] || []).push(t); });
   const hits = {}, info = {};
   if (!Object.keys(want).length) return { hits, info };
-  const tabs = logTabs_().filter(t => t !== ownTab).concat([ownTab]);   // own tab last, so its hits win
+  const tabs = logTabs_().filter(t => t !== ownTab).concat([ownTab]), columns = new Map();   // own tab last, so its hits win
   tabs.forEach(tab => {
     let sh = ownSh, L = ownL;
     if (tab !== ownTab) {
@@ -576,8 +595,9 @@ function dupesAll_(trackings, ownTab, ownSh, ownL) {
         throw e;                                    // a repeat must never slip through because a check failed
       }
     }
-    const lo = Math.max(2, L - 3000), seen = {};
-    const B = sh.getRange('B' + lo + ':B' + L).getDisplayValues();
+    const lo = 2, seen = {}, colKey = tab + ':' + L;
+    let B = columns.get(colKey);
+    if (!B) { B = L >= 2 ? sh.getRange('B2:B' + L).getDisplayValues() : []; columns.set(colKey, B); }
     B.forEach((r, i) => { const k = dupKey_(r[0]); if (k && want[k]) seen[k] = i; });
     Object.keys(seen).forEach(k => {
       const i = seen[k], row = lo + i, r = sh.getRange(row, 1, 1, 8).getDisplayValues()[0];
@@ -611,6 +631,12 @@ function sepRow_(sh, L, day, stop, tab) {
  *  its number) gets that row back and nothing is written twice. */
 function appendRows_(rows, checkDupes, who, cv) {
   if (!rows.length) return { placed: [] };
+  const inBatch = {};
+  for (const r of rows) {
+    const k = dupKey_(r.cells && r.cells[1]); if (!k) continue;
+    if (inBatch[k]) return { error: 'Two boxes in this send have the same tracking number: ' + caps_(inBatch[k].cells[0]) + ' and ' + caps_(r.cells[0]) + ' (' + r.cells[1] + '). Keep one and send again.' };
+    inBatch[k] = r;
+  }
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
@@ -687,10 +713,20 @@ function updateRow_(req, who) {
     if (!(row >= 2)) throw new Error('Bad row number.');
     const was = sh.getRange(row, 2).getDisplayValue();
     if (alnum_(was) !== alnum_(req.expectTracking)) throw new Error('Sheet row ' + row + ' no longer holds this box. Fix it by hand.');
+    let expectCells = null;
+    if (req.expectCells != null) {
+      if (!Array.isArray(req.expectCells) || req.expectCells.length !== 7) throw new Error('Missing the sheet values checked before this update.');
+      expectCells = req.expectCells.map(v => String(v == null ? '' : v));
+    }
     const c = req.cells, k = dupKey_(c[1]);
     if (k && k !== dupKey_(was)) {
       const d = dupesAll_([String(c[1] || '')], tab, sh, findEnd_(sh, tab).L);
       if (Object.keys(d.hits).length) return { error: dupMsg_(d.info, 'Row ' + row + ' was not changed.'), dupes: d.hits, dupeInfo: d.info, tab };
+    }
+    if (expectCells) {
+      const live = sh.getRange(row, 1, 1, 7).getDisplayValues()[0];
+      if (alnum_(live[1]) !== alnum_(req.expectTracking)) throw new Error('Sheet row ' + row + ' no longer holds this box. Fix it by hand.');
+      if (live.some((v, i) => String(v == null ? '' : v) !== expectCells[i])) throw new Error('Sheet row ' + row + ' changed while it was being checked. Try again.');
     }
     sh.getRange(row, 2).setNumberFormat('@');
     const wt = c[3] === '' || c[3] == null || isNaN(Number(c[3])) ? (c[3] || '') : Number(c[3]);
@@ -714,6 +750,7 @@ function savePhotos_(req, who) {
   });
   const cells = links.map(l => '=HYPERLINK("' + l.url + '","' + l.label + '")');
   while (cells.length < 15) cells.push('');
+  if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking)) throw new Error('Sheet row ' + row + ' changed while photos were uploading. Links were not written.');
   sh.getRange(row, +prop('PHOTO_COL'), 1, 15).setValues([cells]);
   return { links };
 }
