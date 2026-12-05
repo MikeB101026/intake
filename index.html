@@ -29,7 +29,7 @@
   --bad-bg:#3A1513; --bad-ink:#F1A29C; --info-bg:#1A2737; --info-ink:#A8C5E6; color-scheme:dark}}
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 var(--f-body)}
-.wrap{max-width:760px;margin:0 auto;padding:env(safe-area-inset-top,0px) 16px 130px}
+.wrap{max-width:760px;margin:0 auto;padding:env(safe-area-inset-top,0px) 16px calc(var(--bar-gap,130px) + 20px)}
 button,input,textarea,select{font:inherit;color:inherit}
 button{cursor:pointer}
 :focus-visible{outline:3px solid var(--tape);outline-offset:2px}
@@ -38,7 +38,7 @@ button{cursor:pointer}
 .brand{font:700 22px/1 var(--f-display);letter-spacing:.02em;text-transform:uppercase;flex:1;min-width:0}
 .brand span{color:var(--muted);font-weight:600}
 .today{font:600 15px/1 var(--f-display);letter-spacing:.06em;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:7px 10px}
-.gear{border:1px solid var(--line);background:var(--card);border-radius:6px;padding:6px 10px;font-weight:600}
+.gear{min-height:44px;border:1px solid var(--line);background:var(--card);border-radius:6px;padding:6px 10px;font-weight:600}
 /* work meter: the strip under the header (entries today · an hour · a minute), tap for the details */
 .pace{flex:0 0 100%;min-width:0;display:block;position:relative;text-align:left;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:5px 30px 5px 10px}
 .pace::after{content:"›";position:absolute;right:10px;top:50%;transform:translateY(-50%);font:700 24px/1 var(--f-display);color:var(--muted)}
@@ -74,17 +74,33 @@ button{cursor:pointer}
 .thumb .tag{position:absolute;left:0;bottom:0;font:700 11px/1 var(--f-display);letter-spacing:.05em;padding:3px 5px;background:var(--ink);color:var(--card)}
 .thumb .tag.lab{background:var(--tape);color:var(--tape-ink)}
 .thumb .tag.cut{background:var(--kraft);color:var(--kraft-ink)}
-.btn{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:10px 14px;font-weight:600}
+.btn{min-height:44px;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:10px 14px;font-weight:600}
 .btn.primary{background:var(--ink);color:var(--card);border-color:var(--ink)}
 .btn.tape{background:var(--tape);color:var(--tape-ink);border-color:var(--tape)}
-.btn.small{padding:6px 10px;font-size:14px}
+.btn.small{min-height:44px;padding:8px 10px;font-size:14px}
 .btn.danger{color:var(--bad-ink);border-color:var(--bad-ink);background:transparent}
 .btn[disabled]{opacity:.5;cursor:default}
 .row-actions{display:flex;gap:8px;flex-wrap:wrap}
+.card-actions{display:flex;flex-direction:column;gap:8px}
+.card-actions .btn{min-height:48px}
+.card-actions .btn.small{font-size:15px}
+.card-primary{width:100%;min-height:52px}
+.card-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.card-more{border-top:1px solid var(--line2);padding-top:8px}
+.more-label{font:700 12px/1 var(--f-display);letter-spacing:.1em;color:var(--muted);margin-bottom:6px}
+.card-delete{display:flex;justify-content:flex-end}
+.note-phrases{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.note-phrases .btn{min-height:40px}
 .list-head{display:flex;align-items:center;gap:10px;margin-top:22px;flex-wrap:wrap}
 .list-head h2{font:700 20px/1 var(--f-display);text-transform:uppercase;letter-spacing:.05em;margin:0;flex:1}
-.list-head select{border:1px solid var(--line);border-radius:6px;background:var(--card);padding:6px 8px}
+.list-head select{font-size:16px;border:1px solid var(--line);border-radius:6px;background:var(--card);padding:6px 8px}
 .stats{font-size:14px;color:var(--muted);width:100%}
+.day-chips{display:flex;flex-wrap:wrap;gap:6px;width:100%}
+.day-chip{min-height:36px;border:1px solid var(--line);border-radius:18px;background:var(--card);padding:6px 10px;font-size:14px;font-weight:600}
+.day-chip.ready{background:var(--ok-bg);color:var(--ok-ink)}.day-chip.check,.day-chip.dirty{background:var(--flag-bg);color:var(--flag-ink)}.day-chip.sent{background:var(--ink);color:var(--card)}.day-chip.reading,.day-chip.queued,.day-chip.unread,.day-chip.sending{background:var(--info-bg);color:var(--info-ink)}.day-chip.error,.day-chip.wrong{background:var(--bad-bg);color:var(--bad-ink)}
+.day-chip.active{outline:2px solid var(--ink);outline-offset:1px}
+.day-chip.missing{background:var(--bad-bg);color:var(--bad-ink)}
+.day-search{width:100%;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--card);padding:9px 12px;font-size:16px}
 .empty{margin-top:12px;padding:18px;border:1px dashed var(--line);border-radius:10px;color:var(--muted);text-align:center}
 .boxes{display:flex;flex-direction:column;gap:10px;margin-top:10px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
@@ -123,7 +139,9 @@ button{cursor:pointer}
 .line{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;font-size:14px;border-top:1px dashed var(--line2);padding-top:6px}
 .line .thumb{width:44px;height:44px}
 .line-tools{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
-.line-tools .btn{min-width:40px}
+.line-tools .btn{min-width:44px;min-height:44px}
+.line-tools input{width:64px;height:44px;border:1px solid var(--line);border-radius:8px;background:var(--card);text-align:center;font:600 16px var(--f-mono);-moz-appearance:textfield;appearance:textfield}
+.line-tools input::-webkit-inner-spin-button,.line-tools input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 .reasons{background:var(--flag-bg);color:var(--flag-ink);border-radius:8px;padding:8px 10px;font-size:14px}
 .reasons ul{margin:4px 0 0;padding-left:18px}
 .err{background:var(--bad-bg);color:var(--bad-ink);border-radius:8px;padding:8px 10px;font-size:14px}
@@ -131,6 +149,7 @@ button{cursor:pointer}
 .muted{color:var(--muted);font-size:14px}
 .bar{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--card);border-top:1px solid var(--line);padding:10px 16px calc(10px + env(safe-area-inset-bottom,0px))}
 .bar-in{max-width:760px;margin:0 auto;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.bar .btn{min-height:52px}
 .bar .btn.primary{flex:1;min-width:180px;padding:13px 14px;font-size:17px}
 .plan{max-width:760px;margin:0 auto 8px;background:var(--flag-bg);color:var(--flag-ink);border-radius:8px;padding:10px;font-size:14px}
 .barmsg{font-size:14px;color:var(--muted)}
@@ -142,6 +161,9 @@ button{cursor:pointer}
 .sheet-top{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:12px;background:var(--bg);margin:calc(-16px - env(safe-area-inset-top,0px)) 0 0;padding:calc(10px + env(safe-area-inset-top,0px)) 0 10px;border-bottom:1px solid var(--line)}
 .link-ok{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .sheet label{display:flex;flex-direction:column;gap:4px;font-weight:600}
+.sheet-in details{display:flex;flex-direction:column;gap:12px;border-top:1px solid var(--line);padding-top:10px}
+.sheet-in details summary{min-height:44px;cursor:pointer;font-weight:700;font-size:17px;padding:8px 2px}
+#settingsEveryday,#settingsPrinting{display:flex;flex-direction:column;gap:12px}
 .sheet input[type=text],.sheet input[type=password],.sheet input[type=url]{border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:var(--card)}
 .sheet .check{flex-direction:row;align-items:center;gap:8px;font-weight:500}
 .pp-set{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
@@ -172,7 +194,7 @@ button{cursor:pointer}
 .pair-code{font:700 56px/1 var(--f-mono);letter-spacing:.1em;padding:6px 0}
 .sheet input.pair-in{font:700 22px/1 var(--f-mono);letter-spacing:.15em;width:8.5em;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--bg)}
 .brand .tab-on{color:var(--ink,inherit);font-weight:700}
-.dev-row select,.tab-pick select{font:inherit;font-size:14px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:inherit;max-width:100%}
+.dev-row select,.tab-pick select{font:inherit;font-size:16px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:inherit;max-width:100%}
 .tab-pick{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:14px}
 .dev-row{display:flex;gap:8px;align-items:center;justify-content:space-between;width:100%;border-top:1px dashed var(--line2);padding-top:6px;font-size:14px}
 /* camera */
@@ -187,21 +209,21 @@ button{cursor:pointer}
 .cam-strip{display:flex;gap:6px;overflow-x:auto;padding:8px 12px;background:#000;min-height:66px}
 .cam-strip .thumb{flex:0 0 auto;width:50px;height:50px;border-color:#333}
 .cam-bottom{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;padding:10px 16px calc(14px + env(safe-area-inset-bottom,0px));background:#000}
-.cam-bottom .side{border:2px solid #fff;background:transparent;color:#fff;border-radius:10px;padding:12px 10px;font:700 17px/1 var(--f-display);letter-spacing:.05em}
+.cam-bottom .side{min-height:48px;border:2px solid #fff;background:transparent;color:#fff;border-radius:10px;padding:12px 10px;font:700 17px/1 var(--f-display);letter-spacing:.05em}
 .cam-bottom .side.done{background:var(--tape);color:var(--tape-ink);border-color:var(--tape)}
 .shutter{width:84px;height:84px;border-radius:50%;border:6px solid #fff;background:rgba(255,255,255,.25)}
 .shutter:active{background:#fff}
 .flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .18s}
 .flash.go{opacity:.55;transition:none}
-.cam-msg{position:absolute;left:12px;right:12px;top:40%;text-align:center;font-size:17px}
+.cam-msg{position:relative;flex:none;background:#B3261E;color:#fff;padding:10px 14px;text-align:center;font-size:17px;font-weight:600}
 .lb{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.9);display:flex;flex-direction:column}
 .lb-bar{display:flex;justify-content:space-between;align-items:center;padding:calc(10px + env(safe-area-inset-top,0px)) 16px 10px;color:#fff;font-size:14px}
-.lb-bar button,.lb-tools button{background:#fff;color:#111;border:0;border-radius:6px;padding:8px 12px;font-weight:700}
+.lb-bar button,.lb-tools button{min-height:44px;background:#fff;color:#111;border:0;border-radius:6px;padding:8px 12px;font-weight:700}
 .lb-scroll{flex:1;overflow:auto;display:flex;align-items:flex-start;justify-content:center}
 .lb-scroll img{max-width:100%}
 .lb-scroll.zoom img{max-width:none;width:240%}
 .lb-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 16px calc(10px + env(safe-area-inset-bottom,0px));color:#fff;font-size:14px}
-.lb-tools select{border-radius:6px;padding:8px;background:#fff;color:#111;border:0;max-width:100%}
+.lb-tools select{min-height:44px;font-size:16px;border-radius:6px;padding:8px;background:#fff;color:#111;border:0;max-width:100%}
 .lb-tools button.warn{background:#F8DCDA;color:#8A1C17}
 .lb-tools #lbDel{margin-left:auto}
 @media (prefers-reduced-motion:reduce){.flash{transition:none}}
@@ -241,6 +263,8 @@ button{cursor:pointer}
     <h2 id="listTitle">Today</h2>
     <select id="daySel" aria-label="Day"></select>
     <div class="stats" id="dayStats"></div>
+    <div class="day-chips" id="dayChips" aria-label="Filter boxes by status"></div>
+    <input class="day-search" id="daySearch" type="search" placeholder="Search customer, tracking or shipper" aria-label="Search this day’s boxes" autocomplete="off">
   </div>
   <div class="boxes" id="boxes"></div>
   <div class="empty" id="emptyList">No boxes yet. Tap <b>PHONE CAMERA</b> and shoot the box's shipping label and what's inside it, one photo per tap (<b>+ NEXT PHOTO</b> for each one), then <b>Finish this box</b>.</div>
@@ -250,6 +274,7 @@ button{cursor:pointer}
   <div class="plan" id="plan" hidden></div>
   <div class="bar-in">
     <button class="btn primary" id="sendBtn" type="button" disabled>Send to sheet</button>
+    <button class="btn tape" id="phoneCamBtn" type="button">PHONE CAMERA</button>
     <button class="btn" id="copyBtn" type="button">Copy rows</button>
     <span class="barmsg" id="barMsg"></span>
   </div>
@@ -272,11 +297,17 @@ button{cursor:pointer}
         <button class="btn small" id="pairCancel" type="button">Cancel</button>
       </div>
     </div>
-    <p class="muted">Or paste these from the backend setup (see SETUP.md). They stay on this device.</p>
-    <label>Backend address<input type="url" id="setUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
-    <label>Access code<input type="password" id="setToken" placeholder="the INTAKE_TOKEN you chose" autocomplete="off"></label>
-    <div class="row-actions"><button class="btn primary" id="setSave" type="button">Save and test</button><button class="btn" id="setClose" type="button">Close</button></div>
-    <div id="setStatus" class="muted"></div>
+    <div id="settingsEveryday">
+      <label class="check"><input type="checkbox" id="setAutoSort"> Sort and read as soon as I tap DONE in the camera</label>
+      <label class="check"><input type="checkbox" id="setAutoSend"> Send clean boxes to the sheet automatically (anything with a warning still waits for you)</label>
+      <label class="check"><input type="checkbox" id="setTotals"> Put “(N TOTAL)” after each contents line on new boxes (each box also has a “No (TOTAL)” button)</label>
+      <label class="check"><input type="checkbox" id="setSharp"> Full-quality photos from the real camera (recommended; turn off only if the shutter feels too slow — then photos are grainier preview frames)</label>
+    </div>
+    <div id="settingsPrinting">
+      <label class="check"><input type="checkbox" id="setAutoPrint"> Print the label automatically when a box goes into the sheet (the “Print label” button always works too)</label>
+      <div class="pp-set"><span>Labels per box when printing automatically</span><button type="button" class="btn small pp-step-s" id="apMinus" aria-label="One label fewer">−</button><b id="apN">1</b><button type="button" class="btn small pp-step-s" id="apPlus" aria-label="One label more">+</button></div>
+    </div>
+    <div class="more-label" id="devicesHeading">DEVICES</div>
     <div class="link-box" id="linkOther" hidden>
       <b>Link another device</b>
       <span class="muted">On the new laptop or phone open the app → Settings → <b>Link this device</b>, then type the 6-digit number it shows:</span>
@@ -286,13 +317,15 @@ button{cursor:pointer}
       <button class="btn small" id="devListBtn" type="button">Linked devices</button>
       <div id="devList" class="muted" style="width:100%"></div>
     </div>
-    <label class="check"><input type="checkbox" id="setSharp"> Full-quality photos from the real camera (recommended; turn off only if the shutter feels too slow — then photos are grainier preview frames)</label>
-    <label class="check"><input type="checkbox" id="setAutoSort"> Sort and read as soon as I tap DONE in the camera</label>
-    <label class="check"><input type="checkbox" id="setAutoSend"> Send clean boxes to the sheet automatically (anything with a warning still waits for you)</label>
-    <label class="check"><input type="checkbox" id="setAutoPrint"> Print the label automatically when a box goes into the sheet (the “Print label” button always works too)</label>
-    <div class="pp-set"><span>Labels per box when printing automatically</span><button type="button" class="btn small pp-step-s" id="apMinus" aria-label="One label fewer">−</button><b id="apN">1</b><button type="button" class="btn small pp-step-s" id="apPlus" aria-label="One label more">+</button></div>
-    <label class="check"><input type="checkbox" id="setTotals"> Put “(N TOTAL)” after each contents line on new boxes (each box also has a “No (TOTAL)” button)</label>
-    <label class="check"><input type="checkbox" id="setHigh"> Always read at high effort (slower; normally it reads at medium and switches to high by itself when anything looks unsure)</label>
+    <details id="settingsAdvanced">
+      <summary>Advanced</summary>
+      <p class="muted">Or paste these from the backend setup (see SETUP.md). They stay on this device.</p>
+      <label>Backend address<input type="url" id="setUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
+      <label>Access code<input type="password" id="setToken" placeholder="the INTAKE_TOKEN you chose" autocomplete="off"></label>
+      <div class="row-actions"><button class="btn primary" id="setSave" type="button">Save and test</button><button class="btn" id="setClose" type="button">Close</button></div>
+      <div id="setStatus" class="muted"></div>
+      <label class="check"><input type="checkbox" id="setHigh"> Always read at high effort (slower; normally it reads at medium and switches to high by itself when anything looks unsure)</label>
+    </details>
     <div class="muted" id="storeInfo"></div>
     <div class="bad" id="storageWarn" hidden></div>
     <button class="btn danger" id="purgeBtn" type="button">Delete photos of boxes already in the sheet (older than 7 days)</button>
@@ -321,7 +354,6 @@ button{cursor:pointer}
 <div class="cam" id="cam" hidden>
   <video id="video" playsinline muted autoplay></video>
   <div class="flash" id="flash"></div>
-  <div class="cam-msg" id="camMsg" hidden></div>
   <div class="cam-top">
     <button type="button" id="camClose">Close</button>
     <span class="cam-count" id="camCount">0</span>
@@ -329,6 +361,7 @@ button{cursor:pointer}
     <button type="button" id="torchBtn" hidden>Light</button>
   </div>
   <div class="cam-pace" id="camPace"></div>
+  <div class="cam-msg" id="camMsg" hidden></div>
   <div class="cam-strip" id="camStrip"></div>
   <div class="cam-bottom">
     <button type="button" class="side" id="newBoxBtn">NEXT BOX</button>
@@ -1950,7 +1983,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { sy
 /* "Print 1/N…" on the card opens it numbered, with the count selected so the total can be typed straight away. */
 function openPrintPrompt(b, numbered) {
   if (!caps(b.row.customer) || S.printing.has(b.id)) return;
-  const n = numbered ? 2 : 1;
+  const n = numbered ? Math.min(PRINT_MAX, Math.max(2, +b.lastPrintTotal || 2)) : 1;
   S.pp = { id: b.id, n, box: b, from: 1, to: n };
   $('#ppName').textContent = numbered ? `${caps(b.row.customer)} · numbered 1 / N … N / N — how many?` : `${caps(b.row.customer)} · ${pieceOf(b)}`;
   $('#ppNumber').checked = !!numbered;
@@ -1993,11 +2026,11 @@ for (const id of ['#ppFrom', '#ppTo']) {
 $('#ppCancel').addEventListener('click', ppClose);
 $('#printPrompt').addEventListener('click', e => { if (e.target === e.currentTarget) ppClose(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.pp) ppClose(); });
-$('#ppGo').addEventListener('click', () => {
+$('#ppGo').addEventListener('click', async () => {
   if (!S.pp) return;
   const b = S.pp.box, n = S.pp.n, numbered = $('#ppNumber').checked, { from, to } = S.pp;
   ppClose();
-  if (b) printLabel(b, false, n, numbered, from, to);
+  if (b) { if (numbered && n > 1) await patchBox(b.id, x => { x.lastPrintTotal = n; }); printLabel(b, false, n, numbered, from, to); }
 });
 const unlinked = () => allBoxes().filter(b => b.day === S.day && b.sheetRow && !b.photosLinked && b.photos.length && !LINK.q.includes(b.id) && S.linking !== b.id);
 async function updateRows(onlyId, isUndo) {
@@ -2076,7 +2109,7 @@ function renderPending() {
   const list = pendingPhotos();
   $('#pending').hidden = !list.length;
   $('#pendCount').textContent = `${list.length} photo${list.length === 1 ? '' : 's'} waiting to be sorted`;
-  $('#pendThumbs').innerHTML = list.slice(-30).map(p => `<span class="thumb"><img src="${esc(photoUrl(p.id))}" alt="">${p.split ? '<span class="tag cut">NEW</span>' : ''}</span>`).join('');
+  $('#pendThumbs').innerHTML = list.slice(-30).map(p => `<button type="button" class="thumb" data-photo="${esc(p.id)}"><img src="${esc(photoUrl(p.id))}" alt="" loading="lazy">${p.split ? '<span class="tag cut">NEW</span>' : ''}</button>`).join('') + (list.length > 30 ? `<span class="muted">+${list.length - 30} more</span>` : '');
   $('#pendSort').disabled = sorting; $('#pendSort').textContent = sorting ? 'Sorting…' : 'SORT INTO BOXES & READ';
 }
 /* One-tap count fixes on the card: + / − on a contents line, or "Same as above" when two lines are one item. */
@@ -2101,6 +2134,7 @@ function lineStep(id, i, d) {
 function lineSame(id, i) {          // the upper line's name and count stay: it's one item, not two added together
   setProof(id, p => { if (i > 0 && p[i]) { p[i - 1] = { ...p[i - 1], photos: [...new Set([...(p[i - 1].photos || []), ...(p[i].photos || [])])] }; p.splice(i, 1); } return p; });
 }
+const notePhrases = ['Damaged box', 'Count by colour', 'Opened by customs'];
 function cardHtml(b) {
   const vs = viewStatus(b), row = b.row, ex = S.expanded.has(b.id);
   const last4 = row.tracking ? '…' + String(row.tracking).replace(/\s/g, '').slice(-4) : '';
@@ -2127,16 +2161,17 @@ function cardHtml(b) {
       <div class="f"><label for="wt-${b.id}">Weight (lb)</label><input id="wt-${b.id}" data-field="weight" value="${esc(row.weight)}" inputmode="decimal" autocomplete="off"></div>
       <div class="f"><label>Invoice</label><button type="button" class="inv ${row.invoice ? 'yes' : 'no'}" data-act="inv">${row.invoice ? 'INVOICE INCLUDED' : 'NO INVOICE'}</button></div>
       <div class="f wide"><label for="sh-${b.id}">Shipper / origin</label><input id="sh-${b.id}" data-field="shipper" value="${esc(row.shipper)}" autocomplete="off"></div>
-      <div class="f wide"><label for="no-${b.id}">Note for Claude</label><input id="no-${b.id}" data-field="note" value="${esc(b.note)}" placeholder="e.g. 10 of the green, 5 of the pink" autocomplete="off" style="text-transform:none"></div>
+      <div class="f wide"><label for="no-${b.id}">Note for Claude</label><input id="no-${b.id}" data-field="note" value="${esc(b.note)}" placeholder="e.g. 10 of the green, 5 of the pink" autocomplete="off" style="text-transform:none"><div class="note-phrases">${notePhrases.map((p, i) => `<button type="button" class="btn small" data-act="notephrase" data-phrase="${i}">${p}</button>`).join('')}</div></div>
       <div class="f wide"><label for="co-${b.id}">Contents</label><textarea id="co-${b.id}" data-field="contents" spellcheck="false">${esc(row.contents)}</textarea></div>
     </div></div>`;
   const proof = (b.proof || []).filter(c => c.photos && c.photos.length);
   const allProof = b.proof || [];
   if (allProof.length && joinProof(b, allProof) === row.contents) h += `<div class="lines"><div class="muted">Photo proof — each contents line next to its photos. ${b.noTotals ? '' : 'Fix a count with + / −; '}two lines that are one item: “Same as above”.</div>` +
-    allProof.map((c, i) => `<div class="line"><span>${esc(b.noTotals ? noTotal(c.line) : c.line)}<span class="line-tools">${b.noTotals ? '' : `<button type="button" class="btn small" data-act="lineqty" data-i="${i}" data-d="-1" aria-label="One fewer" ${lineQty(c.line) <= 1 ? 'disabled' : ''}>−</button><button type="button" class="btn small" data-act="lineqty" data-i="${i}" data-d="1" aria-label="One more">+</button>`}${i ? `<button type="button" class="btn small" data-act="linesame" data-i="${i}">Same as above</button>` : ''}</span></span><span class="thumbs">${(c.photos || []).slice(0, 4).map(thumbHtml).join('')}</span></div>`).join('') + (items.some(p => !allProof.some(c => (c.photos || []).includes(p.id))) ? `<div class="thumbs">${items.filter(p => !allProof.some(c => (c.photos || []).includes(p.id))).map(p => thumbHtml(p.id)).join('')}</div>` : '') + `</div>`;
+    allProof.map((c, i) => `<div class="line"><span>${esc(b.noTotals ? noTotal(c.line) : c.line)}<span class="line-tools">${b.noTotals ? '' : `<button type="button" class="btn small" data-act="lineqty" data-i="${i}" data-d="-1" aria-label="One fewer" ${lineQty(c.line) <= 1 ? 'disabled' : ''}>−</button><input type="number" min="1" inputmode="numeric" data-act="lineqty-input" data-i="${i}" value="${lineQty(c.line)}" aria-label="Count for ${esc(noTotal(c.line))}"><button type="button" class="btn small" data-act="lineqty" data-i="${i}" data-d="1" aria-label="One more">+</button>`}${i ? `<button type="button" class="btn small" data-act="linesame" data-i="${i}">Same as above</button>` : ''}</span></span><span class="thumbs">${(c.photos || []).slice(0, 4).map(thumbHtml).join('')}</span></div>`).join('') + (items.some(p => !allProof.some(c => (c.photos || []).includes(p.id))) ? `<div class="thumbs">${items.filter(p => !allProof.some(c => (c.photos || []).includes(p.id))).map(p => thumbHtml(p.id)).join('')}</div>` : '') + `</div>`;
   else if (proof.length) h += `<div class="lines"><div class="muted">Photo proof — each contents line next to its photos</div>` +
     proof.map(c => `<div class="line"><span>${esc(c.line)}</span><span class="thumbs">${c.photos.slice(0, 4).map(thumbHtml).join('')}</span></div>`).join('') + `</div>`;
   else if (items.length) h += `<div class="thumbs">${items.map(p => thumbHtml(p.id)).join('')}</div>`;
+<<<<<<< HEAD
   h += `<div class="row-actions">
     <button type="button" class="btn small" data-act="cam">+ Camera</button>
     <button type="button" class="btn small" data-act="reread" ${ph.length ? '' : 'disabled'}>Read again</button>
@@ -2148,6 +2183,20 @@ function cardHtml(b) {
     ${vs === 'dirty' ? '<button type="button" class="btn small tape" data-act="upd">Update sheet row</button>' : ''}
     ${b.undoUpdate && b.undoUpdate.until > Date.now() ? '<button type="button" class="btn small" data-act="upd-undo">Undo update</button>' : ''}
     <button type="button" class="btn small danger" data-act="del">Delete</button></div>`;
+=======
+  h += `<div class="card-actions">
+    ${vs === 'ready' && !S.busy ? '<button type="button" class="btn primary card-primary" data-act="send1">Send to sheet</button>' : ''}
+    ${vs === 'check' ? '<button type="button" class="btn tape card-primary" data-act="ok">Looks good</button>' : ''}
+    ${vs === 'dirty' ? '<button type="button" class="btn tape card-primary" data-act="upd">Update sheet row</button>' : ''}
+    <div class="card-pair"><button type="button" class="btn" data-act="cam">+ Camera</button><button type="button" class="btn" data-act="print" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>${S.printing.has(b.id) ? 'Printing…' : 'Print label'}</button></div>
+    <div class="card-more"><div class="more-label">MORE</div><div class="row-actions">
+    <button type="button" class="btn" data-act="reread" ${ph.length ? '' : 'disabled'}>Read again</button>
+    <button type="button" class="btn" data-act="totals">${b.noTotals ? 'Add (TOTAL)' : 'No (TOTAL)'}</button>
+    <button type="button" class="btn" data-act="printn" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>Print 1/N…</button>
+    <!-- ROWS job: put Undo update here. -->
+    </div></div>
+    <div class="card-delete"><button type="button" class="btn danger" data-act="del">Delete box</button></div></div>`;
+>>>>>>> origin/job/ui
   if (S.confirmDel === b.id) h += `<div class="confirm"><span>Delete box #${b.seq} and its ${ph.length} photo${ph.length === 1 ? '' : 's'}?${b.sheetRow ? ' Its row stays in the sheet.' : ''}</span>
     <button type="button" class="btn small danger" data-act="del-yes">Delete</button><button type="button" class="btn small" data-act="del-no">Keep</button></div>`;
   const m = b.read && b.read.ms;
@@ -2157,6 +2206,24 @@ function cardHtml(b) {
   return h + `</div></article>`;
 }
 const sig = new Map();
+let cardSearch = '', statusFilter = '';
+const dayStatusFilters = [
+  { key: 'sent', label: 'in sheet', matches: ['sent'] },
+  { key: 'check', label: 'to check', matches: ['check', 'dirty', 'error', 'wrong'] },
+  { key: 'reading', label: 'reading', matches: ['reading', 'queued', 'sending', 'unread'] },
+  { key: 'missing', label: 'not in sheet', matches: ['wrong'] }
+];
+function boxMatchesFilter(b, key) {
+  const status = viewStatus(b);
+  if (!key) return true;
+  if (key === 'missing') return status === 'wrong';
+  return dayStatusFilters.find(x => x.key === key).matches.includes(status);
+}
+$('#daySearch').addEventListener('input', e => { cardSearch = e.target.value.trim().toLocaleLowerCase(); renderList(); });
+$('#dayChips').addEventListener('click', e => {
+  const btn = e.target.closest('[data-status-filter]'); if (!btn) return;
+  statusFilter = statusFilter === btn.dataset.statusFilter ? '' : btn.dataset.statusFilter; renderList();
+});
 function renderList() {
   const box = $('#boxes');
   const days = [...new Set([TODAY(), ...allBoxes().map(b => b.day)])].sort().reverse();
@@ -2168,11 +2235,21 @@ function renderList() {
   const counts = {}; let lb = 0;
   for (const b of list) { const v = viewStatus(b); counts[v] = (counts[v] || 0) + 1; lb += parseFloat(b.row.weight) || 0; }
   $('#dayStats').textContent = list.length ? `${list.length} box${list.length === 1 ? '' : 'es'} · ${Math.round(lb)} lb` + ['ready', 'check', 'sent', 'dirty', 'error'].filter(k => counts[k]).map(k => ` · ${counts[k]} ${STATUS_TEXT[k].toLowerCase()}`).join('') : '';
-  $('#emptyList').hidden = list.length > 0;
-  const focus = document.activeElement, ids = new Set(list.map(b => b.id));
+  $('#dayChips').innerHTML = dayStatusFilters.map(f => {
+    const n = list.filter(b => boxMatchesFilter(b, f.key)).length;
+    return n ? `<button type="button" class="day-chip ${f.key === 'missing' ? '' : f.key} ${statusFilter === f.key ? 'active' : ''}" data-status-filter="${f.key}" aria-pressed="${statusFilter === f.key}">${n} ${f.label}</button>` : '';
+  }).join('');
+  const searchList = list.filter(b => {
+    if (statusFilter && !boxMatchesFilter(b, statusFilter)) return false;
+    if (!cardSearch) return true;
+    return [b.row.customer, b.row.tracking, b.row.shipper].some(v => String(v || '').toLocaleLowerCase().includes(cardSearch));
+  });
+  $('#emptyList').hidden = searchList.length > 0;
+  $('#emptyList').innerHTML = list.length && !searchList.length ? 'No boxes match these filters.' : 'No boxes yet. Tap <b>PHONE CAMERA</b> and shoot the box\'s shipping label and what\'s inside it, one photo per tap (<b>+ NEXT PHOTO</b> for each one), then <b>Finish this box</b>.';
+  const focus = document.activeElement, ids = new Set(searchList.map(b => b.id));
   for (const el of [...box.children]) if (!ids.has(el.dataset.id)) { el.remove(); sig.delete(el.dataset.id); }
   let prev = null;
-  for (const b of list) {
+  for (const b of searchList) {
     const html = cardHtml(b);
     let el = box.querySelector(`[data-id="${CSS.escape(b.id)}"]`);
     if (!el || (sig.get(b.id) !== html && !(focus && el.contains(focus) && focus.matches('input,textarea')))) {
@@ -2197,6 +2274,10 @@ function renderBar() {
   btn.classList.toggle('done', !mode && !S.busy && sentToday);
   btn.dataset.mode = mode;
 }
+const bottomBar = $('.bar');
+const sizeBottomBar = () => document.documentElement.style.setProperty('--bar-gap', `${Math.ceil(bottomBar.getBoundingClientRect().height)}px`);
+new ResizeObserver(sizeBottomBar).observe(bottomBar);
+sizeBottomBar();
 function renderPlan() {
   const el = $('#plan');
   if (!S.plan) { el.hidden = true; el.innerHTML = ''; return; }
@@ -2254,6 +2335,7 @@ $('#pendClearYes').addEventListener('click', async () => {
   render();
 });
 $('#daySel').addEventListener('change', e => { S.day = e.target.value; render(); syncDay(); });
+$('#phoneCamBtn').addEventListener('click', () => $('#nativeCam').click());
 $('#sendBtn').addEventListener('click', () => {
   const m = $('#sendBtn').dataset.mode;
   if (!m) return;
@@ -2288,6 +2370,11 @@ document.addEventListener('click', e => {
     case 'print': openPrintPrompt(b); break;
     case 'printn': openPrintPrompt(b, true); break;
     case 'lineqty': lineStep(id, +a.dataset.i, +a.dataset.d); break;
+    case 'notephrase': {
+      const f = card.querySelector('[data-field="note"]'), phrase = notePhrases[+a.dataset.phrase];
+      if (f && phrase) { f.value = [f.value.trim(), phrase].filter(Boolean).join(f.value.trim() ? '; ' : ''); f.dispatchEvent(new Event('change', { bubbles: true })); }
+      break;
+    }
     case 'linesame': lineSame(id, +a.dataset.i); break;
     case 'totals': toggleTotals(id); break;
     case 'upd': updateRows(id); break;
@@ -2320,6 +2407,8 @@ window.addEventListener('pagehide', () => {
   editTimers.clear();
 });
 document.addEventListener('change', e => {
+  const qty = e.target.closest('[data-act="lineqty-input"]');
+  if (qty) { const n = Math.max(1, parseInt(qty.value, 10) || 1), card = qty.closest('[data-id]'); qty.blur(); if (card) setProof(card.dataset.id, p => { const i = +qty.dataset.i; if (p[i]) p[i] = { ...p[i], line: contentsLine({ item: p[i].line, qty: n }) }; return p; }); return; }
   const f = e.target.closest('[data-field]'); if (!f) return;
   const card = f.closest('[data-id]'); if (!card) return;
   const field = f.dataset.field; let v = f.value;
@@ -2402,6 +2491,10 @@ function openSettings() {
   $('#linkedOk').hidden = !S.cfg.token; $('#linkNew').hidden = !!S.cfg.token;   // connected: no "Link this device" to trip over
   $('#setSharp').checked = S.sharp; $('#setAutoSort').checked = S.autoSort;
   $('#setAutoSend').checked = S.autoSend; $('#setHigh').checked = S.alwaysHigh; $('#setAutoPrint').checked = S.autoPrint; $('#setTotals').checked = !S.noTotals; apShow();
+  $('#devicesHeading').hidden = !S.cfg.token;
+  $('#settingsAdvanced').open = !S.cfg.token;
+  if (!S.cfg.token) $('#settingsEveryday').before($('#settingsAdvanced'));
+  else $('#linkOther').after($('#settingsAdvanced'));
   $('#settings').hidden = false; storageInfo();
 }
 async function storageInfo() {
