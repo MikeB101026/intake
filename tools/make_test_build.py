@@ -1,0 +1,85 @@
+"""Turn the phone app into a TEST build that can never touch the live app or the live log.
+
+The test app is served from https://mikeb101026.github.io/intake-test/, the same web origin as the live app, so the
+build must keep everything that origin shares apart:
+  - localStorage keys get the prefix "intake-test:" (access code, backend address, settings, work meter)
+  - the IndexedDB database is "intake-test" instead of "intake" (boxes and photos)
+  - the offline cache is "intake-test-v…", and the test service worker only clears its own old caches
+  - the built-in backend address is the TEST backend (or empty, so the app asks for one; never the live one)
+It also marks the app TEST everywhere a person looks: a red bar on top, the tab title, the home-screen name.
+
+Usage: python tools/make_test_build.py OUT_DIR [--backend https://script.google.com/macros/s/…/exec]
+Every replacement must match exactly once, or the build stops (so a changed app never builds silently wrong).
+"""
+import argparse, pathlib, re, shutil, sys
+
+SRC = pathlib.Path(__file__).resolve().parent.parent
+LIVE_BACKEND_RE = re.compile(r"const DEFAULT_BACKEND = '[^']*';")
+
+SHIM = """'use strict';
+/* TEST BUILD: this app shares its web address with the live app, so every saved setting is kept under its own prefix. */
+const localStorage = (() => {
+  const P = 'intake-test:';
+  const S = () => window.localStorage;
+  const keys = () => { const out = []; const s = S(); for (let j = 0; j < s.length; j++) { const k = s.key(j); if (k && k.startsWith(P)) out.push(k.slice(P.length)); } return out; };
+  return {
+    getItem: k => S().getItem(P + k), setItem: (k, v) => S().setItem(P + k, v), removeItem: k => S().removeItem(P + k),
+    key: i => keys()[i] ?? null, get length() { return keys().length; },
+  };
+})();"""
+
+BANNER = ('<div class="wrap">\n  <div style="margin:8px 0 0;padding:8px 12px;border-radius:8px;background:#8A1C17;color:#fff;'
+          'font:700 15px/1.3 var(--f-body);letter-spacing:.02em">TEST APP · boxes go to the TEST LOG, not the live log</div>')
+
+
+def sub_once(text, old, new, what):
+    n = text.count(old)
+    if n != 1:
+        sys.exit(f"make_test_build: expected exactly one {what!r}, found {n}; the app changed, update this script")
+    return text.replace(old, new)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("out")
+    ap.add_argument("--backend", default="", help="TEST backend /exec address")
+    a = ap.parse_args()
+    if a.backend and not re.fullmatch(r"https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec", a.backend):
+        sys.exit("make_test_build: --backend must be a script.google.com …/exec address")
+    out = pathlib.Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    html = (SRC / "index.html").read_text(encoding="utf-8")
+    live = LIVE_BACKEND_RE.search(html)
+    if not live or a.backend and a.backend in live.group(0):
+        sys.exit("make_test_build: could not find DEFAULT_BACKEND, or the TEST address equals the live one")
+    html = sub_once(html, "(function () {\n'use strict';", "(function () {\n" + SHIM, "script start")
+    html = sub_once(html, "indexedDB.open('intake', 1)", "indexedDB.open('intake-test', 1)", "IndexedDB name")
+    html = sub_once(html, "<title>700 Islands Intake", "<title>TEST · 700 Islands Intake", "title")
+    html = sub_once(html, 'name="theme-color" content="#15191B"', 'name="theme-color" content="#8A1C17"', "theme colour")
+    html = sub_once(html, '<div class="wrap">', BANNER, "page wrapper")
+    html = html.replace(live.group(0), f"const DEFAULT_BACKEND = '{a.backend}';   // TEST backend only")
+    (out / "index.html").write_text(html, encoding="utf-8", newline="\n")
+
+    sw = (SRC / "sw.js").read_text(encoding="utf-8")
+    m = re.search(r"const CACHE = 'intake-(v\d+)';", sw)
+    if not m:
+        sys.exit("make_test_build: CACHE name not found in sw.js")
+    sw = sw.replace(m.group(0), f"const CACHE = 'intake-test-{m.group(1)}';")
+    sw = sub_once(sw, "keys.filter(k => k !== CACHE)", "keys.filter(k => k.startsWith('intake-test-') && k !== CACHE)",
+                  "cache clean-up")   # never delete the live app's cache
+    (out / "sw.js").write_text(sw, encoding="utf-8", newline="\n")
+
+    man = (SRC / "manifest.webmanifest").read_text(encoding="utf-8")
+    man = sub_once(man, '"name": "700 Islands Intake"', '"name": "TEST 700 Islands Intake"', "manifest name")
+    man = sub_once(man, '"short_name": "Intake"', '"short_name": "Intake TEST"', "manifest short name")
+    man = man.replace('"#15191B"', '"#8A1C17"')
+    (out / "manifest.webmanifest").write_text(man, encoding="utf-8", newline="\n")
+
+    for icon in ("icon-192.png", "icon-512.png"):
+        shutil.copyfile(SRC / icon, out / icon)
+    print(f"test build of {m.group(1)} written to {out} (backend: {a.backend or 'none, set it in Settings'})")
+
+
+if __name__ == "__main__":
+    main()
