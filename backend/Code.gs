@@ -68,7 +68,7 @@ const DEFAULTS = {
 const PROPS = PropertiesService.getScriptProperties();
 const prop = k => PROPS.getProperty(k) || DEFAULTS[k] || '';
 const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-const VERSION = 10;
+const VERSION = 11;
 
 function doGet() { return out({ ok: true, app: '700 Islands Intake backend', v: VERSION }); }
 
@@ -80,6 +80,7 @@ function doPost(e) {
     // Linking a new device needs no access code: it only gets one after a linked device types its number.
     if (req.op === 'pairStart') return out(pairStart_(req));
     if (req.op === 'pairPoll') return out(pairPoll_(req));
+    if (req.op === 'printPeek') return out(printPeek_(!!authed_(req.token, token)));
     const who = authed_(req.token, token);
     if (!who) return out({ error: 'Wrong access code.' });
     switch (req.op) {
@@ -100,7 +101,6 @@ function doPost(e) {
       case 'dayRows': return out(dayRows_(req, who));
       case 'photoGet': return out(photoGet_(req));
       case 'printAdd': return out(printAdd_(req, who));
-      case 'printPeek': return out(printPeek_());
       case 'printTake': return out(printTake_());
       case 'printWait': return out(printWait_(req));
       case 'printDone': return out(printDone_(req));
@@ -148,9 +148,9 @@ function pairStart_(req) {
     // Apps Script does not expose the caller IP; use its device name so one caller cannot spend every slot.
     const caller = sha_(String(req.name || 'Unnamed device').trim().toLowerCase()).slice(0, 16);
     const c = cache_(), bucket = 'pairStarts:' + caller + ':' + Math.floor(Date.now() / 600000);
-    const n = +(c.get(bucket) || 0);
-    if (n >= PAIR_STARTS) throw new Error('Too many link requests. Wait 10 minutes and try again.');
-    c.put(bucket, String(n + 1), 600);
+    const n = +(c.get(bucket) || 0), allBucket = 'pairStarts:all:' + Math.floor(Date.now() / 600000), all = +(c.get(allBucket) || 0);
+    if (n >= PAIR_STARTS || all >= PAIR_STARTS * 5) throw new Error('Too many link requests. Wait 10 minutes and try again.');
+    c.put(bucket, String(n + 1), 600); c.put(allBucket, String(all + 1), 600);
     let code = '';
     for (let i = 0; i < 20 && !code; i++) {
       const k = String(parseInt(rand_().slice(0, 12), 16) % 1000000).padStart(6, '0');
@@ -219,9 +219,9 @@ const printQ_ = c => JSON.parse(c.get('printQ') || '[]');
  *  A log not listed here prints MBS, like every label before. */
 const LABEL_TAGS = { MARC: 'MRK' };
 const labelTag_ = tab => Object.prototype.hasOwnProperty.call(LABEL_TAGS, tab) ? LABEL_TAGS[tab] : 'MBS';
-function printPeek_() {
+function printPeek_(markOnline) {
   const c = cache_(), now = Date.now();
-  c.put('printSeen', String(now), PRINT_TTL);
+  if (markOnline) c.put('printSeen', String(now), PRINT_TTL);
   return { n: printQ_(c).filter(j => !j.taken || now - j.taken > 120000).length };
 }
 function printAdd_(req, who) {
@@ -518,10 +518,11 @@ function dayRows_(req, who) {
     vals = sh.getRange(lo, 1, from - lo, 8).getDisplayValues().concat(vals);
     from = lo;
   }
-  const hit = [];
+  const hit = []; let separatorDay = '';
   vals.forEach((r, i) => {
-    if (!String(r[0]).trim() && dayOf_(r[1])) return;                 // separator rows have a date but are not boxes
-    if (dayOf_(r[7]) === day && !freeRow_(r, tab)) hit.push(i);
+    if (!String(r[0]).trim() && dayOf_(r[1])) { separatorDay = dayOf_(r[1]); return; } // MARC hand-entered rows use their separator day
+    const rowDay = dayOf_(r[7]) || (!isMain_(tab) ? separatorDay : '');
+    if (rowDay === day && !freeRow_(r, tab)) hit.push(i);
   });
   const links = hit.length ? sh.getRange(from + hit[0], +prop('PHOTO_COL'), hit[hit.length - 1] - hit[0] + 1, 15).getFormulas() : [];
   const rows = hit.map(i => ({ row: from + i, cells: vals[i].slice(0, 8), pics: picsIn_(links[i - hit[0]]) }));
@@ -749,24 +750,18 @@ function savePhotos_(req, who) {
   const folder = DriveApp.getFolderById(prop('PHOTO_FOLDER_ID'));
   const saved = photos.map(p => {
     const name = String(p.name || 'photo.jpg');
-    const found = folder.getFilesByName(name);
+    const found = p.photoId ? folder.getFilesByName(name) : { hasNext: () => false };
     const file = found.hasNext() ? found.next() : folder.createFile(Utilities.newBlob(Utilities.base64Decode(p.b64), 'image/jpeg', name));
     return { label: p.label, id: file.getId(), url: file.getUrl() };
   });
   const links = saved.slice(0, 15);
   const cells = links.map(l => '=HYPERLINK("' + l.url + '","' + l.label + '")');
   while (cells.length < 15) cells.push('');
-<<<<<<< HEAD
-  if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking)) throw new Error('Sheet row ' + row + ' changed while photos were uploading. Links were not written.');
-  sh.getRange(row, +prop('PHOTO_COL'), 1, 15).setValues([cells]);
-  return { links };
-=======
-  withLock_(function() {
-    if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking)) throw new Error('Sheet row ' + row + ' no longer holds this box.');
+withLock_(function() {
+    if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking)) throw new Error('Sheet row ' + row + ' changed while photos were uploading. Links were not written.');
     sh.getRange(row, +prop('PHOTO_COL'), 1, 15).setValues([cells]);
   });
   return { links, saved };
->>>>>>> origin/job/photos
 }
 
 /** Run once from the editor (select setup → Run) to approve access and check the key and the sheet. */

@@ -117,7 +117,7 @@ function defaultReply(body, fake) {
       const job = { id: 'fake-label-' + (fake.jobs.length + 1), name: body.name, piece: body.piece || '1 / 1', copies: body.copies || 1, tag: tab === 'MARC' ? 'MRK' : 'MBS' };
       fake.jobs.push(job); return { ok: true, id: job.id, waiting: fake.jobs.length, printerOnline: Date.now() - fake.printSeen < 60000 };
     }
-    case 'printPeek': if (!hasAccess(body.token)) return { error: 'Wrong access code.' }; fake.printSeen = Date.now(); return { n: fake.jobs.length };
+    case 'printPeek': if (hasAccess(body.token)) fake.printSeen = Date.now(); return { n: fake.jobs.length };
     case 'printTake': if (!hasAccess(body.token)) return { error: 'Wrong access code.' }; fake.printSeen = Date.now(); return { jobs: fake.jobs.splice(0) };
     case 'printWait': if (!hasAccess(body.token)) return { error: 'Wrong access code.' }; fake.printSeen = Date.now(); return { jobs: [] };
     case 'printDone': return hasAccess(body.token) ? { ok: true } : { error: 'Wrong access code.' };

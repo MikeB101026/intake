@@ -596,14 +596,12 @@ const photoUrl = id => {
   if (!p.blob) { loadPhoto(id).catch(() => {}); return ''; }
   const u = URL.createObjectURL(p.blob); S.urls.set(id, u); return u;
 };
-<<<<<<< HEAD
 async function dropPhoto(id) {
   const url = S.urls.get(id); if (url) URL.revokeObjectURL(url);
   S.urls.delete(id);
   const p = S.photos.get(id); if (p) { B64.delete(p.blob); CROPS.delete(p.blob); }
   S.photos.delete(id); await delPhoto(id);
 }
-=======
 const photoLoads = new Map();
 function loadPhoto(id) {
   if (photoLoads.has(id)) return photoLoads.get(id);
@@ -611,13 +609,11 @@ function loadPhoto(id) {
   photoLoads.set(id, job); return job;
 }
 async function ensurePhotos(list) { await Promise.all(list.filter(p => p && !p.blob).map(p => loadPhoto(p.id))); return list.map(p => S.photos.get(p.id)).filter(p => p && p.blob); }
->>>>>>> origin/job/speed
 let trkIdx = null;                                   // tracking → boxes index for repeat checks (see dupesOf)
 const allBoxes = () => [...S.boxes.values()];
 const pendingPhotos = () => [...S.photos.values()].filter(p => !p.box).sort((a, b) => a.t - b.t);
 
-/* ================= work meter: entries, time on the app, speed (this device only) =================
-   ENTRY = a box of THIS device that is in the sheet now (not imported, has a row, not on a wrong row). It is read
+/* ================= work meter: entries, time on the app, speed (this device only) ==========   ENTRY = a box of THIS device that is in the sheet now (not imported, has a row, not on a wrong row). It is read
    from the box records, never from send events, so a box can't count twice; it counts on the box's own day, at the
    hour of its first photo.
    TIME ON THE APP = every tap, key and arriving photo is a "tick". Ticks less than 2 minutes apart make one span;
@@ -865,38 +861,24 @@ function warmCache() { backendV().then(v => { if (v >= 2) api('warm', { system: 
 /* No barcode scanning (operator's choice, 08 OCT 2026): Claude sorts and reads every photo. */
 
 /* ================= images ================= */
-<<<<<<< HEAD
 async function bitmap(blob) {
-  if (typeof createImageBitmap === 'function') {
-    try { return await createImageBitmap(blob, { imageOrientation: 'from-image' }); } catch (e) {}
-  }
+  if (typeof createImageBitmap === 'function') { try { return await createImageBitmap(blob, { imageOrientation: 'from-image' }); } catch (e) {} }
   const url = URL.createObjectURL(blob);
-  try {
-    const img = new Image(); img.src = url;
-    if (img.decode) await img.decode();
-    else await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('Could not open photo.')); });
-    return img;
-  } finally { URL.revokeObjectURL(url); }
-=======
+  try { const img = new Image(); img.src = url; if (img.decode) await img.decode(); else await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('Could not open photo.')); }); return img; }
+  finally { URL.revokeObjectURL(url); }
+}
 const decoded = new WeakMap();
-function bitmap(blob) {
+async function bitmapCached(blob) {
+  if (typeof createImageBitmap !== 'function') return bitmap(blob);
   let p = decoded.get(blob);
-  if (!p) {
-    p = createImageBitmap(blob, { imageOrientation: 'from-image' }); decoded.set(blob, p);
-    p.then(bmp => setTimeout(() => { if (decoded.get(blob) === p) { decoded.delete(blob); if (bmp.close) bmp.close(); } }, 15000), () => decoded.delete(blob));
-  }
+  if (!p) { p = createImageBitmap(blob, { imageOrientation: 'from-image' }); decoded.set(blob, p); p.then(bmp => setTimeout(() => { if (decoded.get(blob) === p) { decoded.delete(blob); if (bmp.close) bmp.close(); } }, 15000), () => decoded.delete(blob)); }
   return p;
 }
 let resizeActive = 0; const resizeWait = [];
-async function resizeSlot(fn) {
-  if (resizeActive >= 3) await new Promise(resolve => resizeWait.push(resolve));
-  resizeActive++;
-  try { return await fn(); } finally { resizeActive--; const next = resizeWait.shift(); if (next) next(); }
->>>>>>> origin/job/speed
-}
+async function resizeSlot(fn) { if (resizeActive >= 3) await new Promise(resolve => resizeWait.push(resolve)); resizeActive++; try { return await fn(); } finally { resizeActive--; const next = resizeWait.shift(); if (next) next(); } }
 async function scaleTo(blob, max, q) {
   return resizeSlot(async () => {
-  const bmp = await bitmap(blob);
+  const bmp = await bitmapCached(blob);
   const s = Math.min(1, max / Math.max(bmp.width, bmp.height));
   const w = Math.round(bmp.width * s), h = Math.round(bmp.height * s);
   const c = document.createElement('canvas'); c.width = w; c.height = h;
@@ -935,7 +917,7 @@ async function encodeB64(blob, max) {
 }
 async function cropBlob(blob, box) {
   return resizeSlot(async () => {
-  const bmp = await bitmap(blob);
+  const bmp = await bitmapCached(blob);
   let [x0, y0, x1, y1] = box.map(Number);
   x0 = Math.max(0, x0 - 0.05); y0 = Math.max(0, y0 - 0.05); x1 = Math.min(1, x1 + 0.05); y1 = Math.min(1, y1 + 0.05);
   const sx = Math.floor(x0 * bmp.width), sy = Math.floor(y0 * bmp.height);
@@ -1068,12 +1050,7 @@ function shoot() {
       const p = { id: uid(), t, blob, w, h, split, box: boxId, kind: null, src: 'camera' };
       await attachToBox(boxId, [p]);
       slot.innerHTML = `<img src="${esc(photoUrl(p.id))}" alt="">` + (split ? '<span class="tag cut">NEW</span>' : '');
-<<<<<<< HEAD
-      preSort(p);                                             // Claude (Haiku) tags it label / inside right away
-=======
-      await attachToBox(CAM.target || await currentBox(), [p]);
-      preSort(p);                                             // wait for Finish so the box sorts in one request
->>>>>>> origin/job/speed
+      preSort(p);                                             // Claude tags it label / inside right away
       camBoxLabel();
     } catch (e) { slot.remove(); CAM.n--; $('#camCount').textContent = String(CAM.n); notice('Photo NOT saved: phone storage full? Take it again.', true); }
   });
@@ -1164,8 +1141,7 @@ document.addEventListener('visibilitychange', async () => {
   if (!document.hidden && !$('#cam').hidden && CAM.stream) try { CAM.wake = await navigator.wakeLock?.request('screen'); } catch (e) {}
 });
 
-/* ================= phone camera (the phone's own camera app: same quality as normal photos) =================
-   Opens Samsung's (or any phone's) camera app for one shot; the photo comes straight back into the
+/* ================= phone camera (the phone's own camera app: same quality as normal photos) ==========   Opens Samsung's (or any phone's) camera app for one shot; the photo comes straight back into the
    CURRENT box, is saved on the phone first, then sorted and read ahead like an in-app shot. */
 $('#nativeCam').addEventListener('change', async e => {
   const files = [...(e.target.files || [])]; e.target.value = '';
@@ -1189,8 +1165,7 @@ $('#nativeCam').addEventListener('change', async e => {
   render();
 });
 
-/* ================= native Android app bridge =================
-   Inside the 700 Intake Android app, the camera is native (the phone's own processing). Each photo
+/* ================= native Android app bridge ==========   Inside the 700 Intake Android app, the camera is native (the phone's own processing). Each photo
    arrives here as soon as it's saved and goes into the CURRENT box, in order; NEXT BOX and DONE
    finish the box exactly like the buttons here do. */
 let nativeQ = Promise.resolve();
@@ -1256,16 +1231,22 @@ async function classify(blobs) {
 }
 /* Hold sorting until the box is complete so every photo shares one request. */
 const sortBatches = new Map();
+function preRead(b) {
+  if (!b || !S.cfg.url || !S.cfg.token) return;
+  const ph = b.photos.map(id => S.photos.get(id)).filter(p => p && p.blob), labels = ph.filter(p => p.kind === 'label'), items = ph.filter(p => p.kind !== 'label'), pre = preOf(b.id);
+  if (labels.length && pre.labelKey !== labelKeyOf(labels, 'medium', b.note)) startLabelRead(pre, labels, 'medium', b.note, false, b.day);
+  for (const p of items) if (!pre.items.has(p.id)) { const job = itemRead(p, false); job.catch(() => {}); pre.items.set(p.id, job); }
+}
 function preSort(p) {
   if (p.kind || S.sortP.has(p.id) || !S.cfg.url || !S.cfg.token) return;
   const key = p.box || 'pending', batch = sortBatches.get(key) || { photos: [], timer: 0, done: null };
-  if (!batch.done) batch.done = new Promise(resolve => { batch.resolve = resolve; });
+  if (!batch.done) { batch.done = new Promise(resolve => { batch.resolve = resolve; }); batch.timer = setTimeout(() => flushSort(key), 1200); }
   batch.photos.push(p); S.sortP.set(p.id, batch.done); sortBatches.set(key, batch);
 }
 function flushSort(id) {
   const batch = sortBatches.get(id);
   if (!batch) return;
-  sortBatches.delete(id);
+  sortBatches.delete(id); clearTimeout(batch.timer);
   (async () => {
     const photos = batch.photos.filter(x => !x.kind && S.photos.has(x.id));
     try {
@@ -1276,6 +1257,7 @@ function flushSort(id) {
         Object.assign(x, { kind: kinds[i].kind, trk4: kinds[i].trk4, lbox: kinds[i].box });
         await putPhoto(x); prepare(x);
       }
+      const box = S.boxes.get(id); if (box) preRead(box);
       render();
     } catch (e) { /* the box read sorts it if this call fails */ }
     finally { batch.photos.forEach(x => S.sortP.delete(x.id)); batch.resolve(); }
@@ -1294,7 +1276,7 @@ async function attachToBox(boxId, photos) {
     const b = S.boxes.get(boxId); if (!b) throw new Error('Box is no longer available.');
     const next = Object.assign({}, b, { photos: [...(b.photos || [])], updatedAt: Date.now() });
     for (const p0 of photos) {
-      const p = Object.assign({}, p0, { box: boxId });
+      const p = Object.assign(p0, { box: boxId });
       if (!next.photos.includes(p.id)) next.photos.push(p.id);
       await putPhotoAndBox(p, next);
       Object.assign(next, { photos: [...next.photos] }); S.photos.set(p.id, p);
@@ -1400,7 +1382,9 @@ async function readBox(id, opts) {
   await patchBox(id, b => { if (!wasSent) b.status = 'reading'; b.readError = ''; });
   if (!S.watch) loadWatch().catch(() => {});
   // 1) Label vs contents. Wait for the box sort, then sort any leftovers in one quick call.
-  await Promise.all(ph.map(p => S.sortP.get(p.id)).filter(Boolean));
+  flushSort(id);
+  const sortWait = Promise.all(ph.map(p => S.sortP.get(p.id)).filter(Boolean));
+  await Promise.race([sortWait, new Promise(r => setTimeout(r, 8000))]);
   const undecided = ph.filter(p => !p.kind);
   if (undecided.length) {
     try {
@@ -1490,11 +1474,7 @@ async function readBox(id, opts) {
 async function readOnce(b0, labels, items, effort, careful, waiting) {
   const MAX = 20;
   const lb = labels.slice(0, MAX), firstN = Math.max(0, Math.min(items.length, MAX - lb.length));
-<<<<<<< HEAD
-  const mainP = claude({ system: SYS, prompt: mainPrompt(lb.length, firstN, b0.note, capsDate(b0.day)), effort, careful,
-=======
-  const mainP = claude({ system: SYS, prompt: mainPrompt(lb.length, firstN, b0.note, capsDate(TODAY())), effort, careful, waiting,
->>>>>>> origin/job/speed
+  const mainP = claude({ system: SYS, prompt: mainPrompt(lb.length, firstN, b0.note, capsDate(b0.day)), effort, careful, waiting,
     images: [...lb.map(p => ({ blob: p.blob, max: SIZE.label })), ...items.slice(0, firstN).map(p => ({ blob: p.blob, max: SIZE.inside }))] });
   const extraP = [];
   for (let i = firstN; i < items.length; i += MAX) {
@@ -1536,20 +1516,15 @@ async function readOnce(b0, labels, items, effort, careful, waiting) {
   }
   return { res, verify, contents, flags, hasLabel: !!lb.length };
 }
-/* ================= read-ahead: read while the operator is still shooting =================
-   The label (with its tracking check) starts reading the moment a photo is sorted as a label;
+/* ================= read-ahead: read while the operator is still shooting ==========   The label (with its tracking check) starts reading the moment a photo is sorted as a label;
    every contents photo is read on its own as soon as it's sorted. When the box is finished,
    only the results are combined, so the wait after NEXT BOX is a few seconds, not a full read. */
 S.pre = new Map();                                     // boxId -> { labelKey, labelP, items: Map(photoId -> promise) }
 function preOf(boxId) { let x = S.pre.get(boxId); if (!x) { x = { labelKey: '', labelP: null, checkKey: '', checkP: null, items: new Map() }; S.pre.set(boxId, x); } return x; }
 const labelKeyOf = (labels, effort, note) => labels.map(x => x.id).join(',') + '|' + effort + '|' + (note || '');
-function labelRead(pre, labels, effort, note, waiting) {
+function labelRead(pre, labels, effort, note, waiting, day) {
   const lb = labels.slice(0, 6), lp = lb.find(p => p.lbox) || lb[0];
-<<<<<<< HEAD
-  const mainP = claude({ system: SYS, prompt: LABEL_PROMPT(lb.length, capsDate(b.day), note), effort, images: lb.map(p => ({ blob: p.blob, max: SIZE.label })) });
-=======
-  const mainP = claude({ system: SYS, prompt: LABEL_PROMPT(lb.length, capsDate(TODAY()), note), effort, waiting, images: lb.map(p => ({ blob: p.blob, max: SIZE.label })) });
->>>>>>> origin/job/speed
+  const mainP = claude({ system: SYS, prompt: LABEL_PROMPT(lb.length, capsDate(day || (S.boxes.get(labels[0] && labels[0].box) || {}).day || TODAY()), note), effort, waiting, images: lb.map(p => ({ blob: p.blob, max: SIZE.label })) });
   // The tracking check never sees the note, so a new note reuses it (a failed check is tried again next time).
   const ck = lb.map(p => p.id + ':' + (p.lbox || '')).join(',') + '|' + effort;
   if (pre.checkKey !== ck || !pre.checkP) {
@@ -1559,10 +1534,17 @@ function labelRead(pre, labels, effort, note, waiting) {
   }
   return Promise.all([mainP, pre.checkP]).then(([res, v]) => ({ res, v }));
 }
-function itemRead(p, waiting) { return claude({ system: SYS, prompt: ITEM_PROMPT, effort: 'low', waiting, images: [{ blob: p.blob, max: SIZE.inside }] }); }
+let itemReadActive = false; const itemReadWait = [];
+async function itemRead(p, waiting) {
+  if (itemReadActive) await new Promise(resolve => itemReadWait.push(resolve));
+  itemReadActive = true;
+  try { return await claude({ system: SYS, prompt: ITEM_PROMPT, effort: 'low', waiting, images: [{ blob: p.blob, max: SIZE.inside }] }); }
+  finally { itemReadActive = false; const next = itemReadWait.shift(); if (next) next(); }
+}
 function startLabelRead(pre, labels, effort, note, waiting) {
   pre.labelKey = labelKeyOf(labels, effort, note);
-  pre.labelP = labelRead(pre, labels, effort, note, waiting); pre.labelP.catch(() => {});
+  const box = S.boxes.get(labels[0] && labels[0].box);
+  pre.labelP = labelRead(pre, labels, effort, note, waiting, box && box.day); pre.labelP.catch(() => {});
   return pre.labelP;
 }
 function verifyOf(res, v) {
@@ -1716,7 +1698,7 @@ async function planSend(only, auto) {
       hits = r.hits; dupeInfo = r.dupeInfo || null; responseTab = r.tab || null;
     }
     hits = Object.fromEntries(Object.entries(hits || {}).filter(([t]) => trkId(t)));   // a vendor name with no number is not a repeat
-    let dupes = list.filter(b => hits[b.row.tracking]).map(b => ({ b, row: hits[b.row.tracking] }));
+    let dupes = list.filter(b => hits[b.row.tracking]).map(b => ({ b, row: hits[b.row.tracking], info: dupeInfo && dupeInfo[b.row.tracking] }));
     // A box only takes over a row from its OWN day (an earlier day's row is a different box).
     const dayRowSet = new Map();
     for (const day of new Set(dupes.map(d => d.b.day))) {
@@ -1734,16 +1716,16 @@ async function planSend(only, auto) {
       list = list.filter(b => !own.some(d => d.b.id === b.id));
       if (!list.length) { S.busy = false; barMsg(''); render(); autoSend(); return; }
     }
-    if (!dupes.length) return await executeSend(list);
+    if (!dupes.length) return await executeSend(list, auto);
     for (const d of dupes) S.sending.delete(d.b.id);
     if (auto) {                                       // automatic sending never decides about repeats: hold it for the operator
       for (const d of dupes) { S.held.add(d.b.id); notice(`Box #${d.b.seq}: tracking ${d.b.row.tracking} is already in the sheet at row ${d.row}. Check it, then tap Send.`, true); }
       const rest = list.filter(b => !hits[b.row.tracking]);
-      if (rest.length) return await executeSend(rest);
+      if (rest.length) return await executeSend(rest, auto);
       S.busy = false; barMsg(''); render(); autoSend(); return;
     }
     for (const b of list) S.sending.delete(b.id);
-    S.busy = false; S.plan = { list, dupes }; renderPlan(); barMsg(''); render();
+    S.busy = false; S.plan = { list, dupes, tab: responseTab, dupeInfo }; renderPlan(); barMsg(''); render();
   } catch (e) { sendFailed(list, e, auto); }
 }
 const rowsOf = list => list.map(b => ({ id: b.id, day: b.day, cells: cells(b).slice(0, 7) }));
@@ -1755,16 +1737,17 @@ function isOwnLostRow(b, row) {
 /* Mark boxes as sent at the row they already have in the sheet — nothing is written again. */
 async function adoptRows(ds) {
   for (const d of ds) {
+    if (d.info && d.info.tab && S.plan && S.plan.tab && d.info.tab !== S.plan.tab) throw new Error('This repeat is in another person?s tab and cannot be marked as sent here.');
     await patchBox(d.b.id, x => { x.sheetRow = +d.row; x.status = 'sent'; x.sentCells = cells(x); x.sentAt = Date.now(); delete x.sendTry; });
     S.held.delete(d.b.id); S.sending.delete(d.b.id); queueLinks(d.b.id);
   }
   notice(`✓ ${ds.map(d => `Box #${d.b.seq} was already in the sheet at row ${d.row}`).join('; ')} — marked as sent, nothing written twice.`);
 }
 function sendFailed(list, e, automatic) {
-  for (const b of list) S.sending.delete(b.id);
+  for (const b of list) { S.sending.delete(b.id); if (automatic) { S.held.add(b.id); patchBox(b.id, x => { x.status = 'error'; x.readError = e.message || 'Automatic send failed.'; }); } }
   S.busy = false; barMsg(''); notice(e.message, true);
   if (automatic) S.autoSendFails = (S.autoSendFails || 0) + 1;
-  if (automatic && S.autoSendFails >= 3) { S.autoSend = false; ls.set('autoSend', '0'); notice('Auto-send paused after three failures. Check the message on the box, then turn auto-send on in Settings.', true); }
+  if (automatic && S.autoSendFails >= 3) { S.autoSend = false; S.autoSendPaused = true; notice('Auto-send paused after three failures. Reopen the app after checking the failing box.', true); }
   render();
 }
 /* Item 7: a box that read clean (no warnings at all) goes to the sheet on its own, one at a time. */
@@ -1772,9 +1755,9 @@ function autoSend() {
   if (!S.autoSend || S.busy || S.plan || !S.cfg.url) return;
   if (!Array.isArray(S.watch)) { notice('Watch list not loaded. Auto-send is paused until it loads.', true); return; }
   const b = sendable().find(x => !S.held.has(x.id) && !reasons(x).length && !watchHits(x).length);   // watch-list names wait for the operator
-  if (b) planSend([b], true);
+  if (b && !S.autoSendPaused) planSend([b], true);
 }
-async function executeSend(list) {
+async function executeSend(list, automatic) {
   if (!list.length) return;
   S.busy = true; S.plan = null; for (const b of list) S.sending.add(b.id); renderPlan(); render();
   barMsg(`Writing ${list.length} row${list.length === 1 ? '' : 's'}…`);
@@ -1783,12 +1766,12 @@ async function executeSend(list) {
     if (r.dupes) {
       for (const b of list) S.sending.delete(b.id);
       S.busy = false;
-      S.plan = { list, dupes: list.filter(b => r.dupes[b.row.tracking]).map(b => ({ b, row: r.dupes[b.row.tracking] })) };
+      S.plan = { list, tab: r.tab, dupeInfo: r.dupeInfo || {}, dupes: list.filter(b => r.dupes[b.row.tracking]).map(b => ({ b, row: r.dupes[b.row.tracking], info: (r.dupeInfo || {})[b.row.tracking] })) };
       renderPlan(); render(); barMsg(''); return;
     }
     await finishSend(list, r.placed, r.nextRow, rows);
   }
-  catch (e) { sendFailed(list, e); }
+  catch (e) { sendFailed(list, e, !!automatic); }
 }
 async function finishSend(list, placed, nextRow, rows) {
   S.autoSendFails = 0;
@@ -1831,13 +1814,8 @@ async function runLinks() {
 }
 async function linkPhotos(b) {
   if (!b || !b.sheetRow || b.photosLinked) return;
-<<<<<<< HEAD
-  const ph = b.photos.map(id => S.photos.get(id)).filter(Boolean);
-  const ordered = [...ph.filter(p => p.kind === 'label'), ...ph.filter(p => p.kind !== 'label')];
-=======
   const ph = await ensurePhotos(b.photos.map(id => S.photos.get(id)).filter(Boolean));
-  const ordered = [...ph.filter(p => p.kind === 'label'), ...ph.filter(p => p.kind !== 'label')].slice(0, 15);
->>>>>>> origin/job/speed
+  const ordered = [...ph.filter(p => p.kind === 'label'), ...ph.filter(p => p.kind !== 'label')];
   if (!ordered.length) { await patchBox(b.id, x => { x.photosLinked = true; }); return; }
   S.linking = b.id; render();
   try {
@@ -1845,21 +1823,20 @@ async function linkPhotos(b) {
     // Same picture sizes the reading used, so they're already encoded: nothing to redo on the phone.
     const photos = await Promise.all(ordered.map(p => {
       const lab = p.kind === 'label', label = lab ? `LABEL ${++nl}` : `INSIDE ${++ni}`;
-      return toApiB64(p.blob, lab ? SIZE.label : SIZE.inside).then(b64 => ({ label, name: `intake ${b.id} ${label}.jpg`, b64 }));
+      return toApiB64(p.blob, lab ? SIZE.label : SIZE.inside).then(b64 => ({ label, photoId: p.id, name: `intake ${b.id} ${p.id}.jpg`, b64 }));
     }));
     const result = await api('photos', { row: b.sheetRow, expectTracking: b.row.tracking, photos });
     const byLabel = new Map((result.saved || []).map(x => [x.label, x]));
-    if (ordered.some((p, i) => !byLabel.has(photos[i].label))) throw new Error('Drive did not confirm every photo. Tap Save photos to retry.');
-    for (let i = 0; i < ordered.length; i++) {
+    if (S.bv >= 11 && ordered.some((p, i) => !byLabel.has(photos[i].label))) throw new Error('Drive did not confirm every photo. Tap Save photos to retry.');
+    if (S.bv >= 11) for (let i = 0; i < ordered.length; i++) {
       const p = ordered[i], file = byLabel.get(photos[i].label);
       p.driveId = file.id; await putPhoto(p);
     }
-    await patchBox(b.id, x => { x.photosLinked = true; x.savedIds = [...byLabel.values()].map(v => v.id); delete x.linkError; });
-    for (const p of ph) { B64.delete(p.blob); CROPS.delete(p.blob); }      // free the phone's memory once a box is done
+    await patchBox(b.id, x => { x.photosLinked = true; if (S.bv >= 11) x.savedIds = [...byLabel.values()].map(v => v.id); delete x.linkError; });
+    if (S.bv >= 11) for (const p of ph) { B64.delete(p.blob); CROPS.delete(p.blob); }      // free memory only after exact Drive ids arrive
   } finally { S.linking = null; }
 }
-/* ================= label printing =================
-   "Print label" sends the customer name (and piece, e.g. 1 / 2) to the backend; the print helper on the
+/* ================= label printing ==========   "Print label" sends the customer name (and piece, e.g. 1 / 2) to the backend; the print helper on the
    laptop prints the 700 Islands label on the D520 a few seconds later (tools/print_agent.py). */
 /* Every box's label says 1 / 1 (operator's rule: one box = one piece). A "2 OF 2" printed on the carrier's
    label does NOT carry over; numbered labels (1 / N … N / N) only come from "Number them" in the print pop-up. */
@@ -1905,8 +1882,7 @@ async function printLabel(b, auto, n, numbered, from, to) {
     notice(/Unknown request/.test(e.message) ? 'The backend needs the printing update (v5) first.' : `Label didn’t go to the printer: ${e.message}`, true);
   } finally { S.printing.delete(b.id); render(); }
 }
-/* ================= same boxes on every device =================
-   The sheet has every box from every device. Each device turns the day's rows it doesn't have into real
+/* ================= same boxes on every device ==========   The sheet has every box from every device. Each device turns the day's rows it doesn't have into real
    boxes (same card, same edits, same Update sheet row), and takes over edits made elsewhere unless it has
    unsent changes of its own. Their photos load from Drive when the card is opened. */
 let syncBusy = false, picsOff = false;
@@ -2056,7 +2032,8 @@ async function updateRows(onlyId, isUndo) {
           const now = expectCells[i], was = String(base[i] ?? '');
           if (caps(v) !== caps(was) && caps(now) !== caps(was) && caps(now) !== caps(v)) conflicts.push(`${names[i]}\nAs sent: ${was}\nOn card: ${v}\nIn sheet now: ${now}`);
           if (caps(v) === caps(was)) return now;
-          if (String(v ?? '').trim() === '' && now.trim() !== '') return now;
+          if (isUndo && now === was) return v;
+          if (!isUndo && String(v ?? '').trim() === '' && now.trim() !== '') return now;
           return v;
         });
         if (conflicts.length && !confirm(`Row ${b.sheetRow} has hand edits that conflict with this box.\n\n${conflicts.join('\n\n')}\n\nOK overwrites these cells with the card. Cancel keeps the sheet values.`)) { declined++; break; }
@@ -2171,19 +2148,6 @@ function cardHtml(b) {
   else if (proof.length) h += `<div class="lines"><div class="muted">Photo proof — each contents line next to its photos</div>` +
     proof.map(c => `<div class="line"><span>${esc(c.line)}</span><span class="thumbs">${c.photos.slice(0, 4).map(thumbHtml).join('')}</span></div>`).join('') + `</div>`;
   else if (items.length) h += `<div class="thumbs">${items.map(p => thumbHtml(p.id)).join('')}</div>`;
-<<<<<<< HEAD
-  h += `<div class="row-actions">
-    <button type="button" class="btn small" data-act="cam">+ Camera</button>
-    <button type="button" class="btn small" data-act="reread" ${ph.length ? '' : 'disabled'}>Read again</button>
-    <button type="button" class="btn small" data-act="totals">${b.noTotals ? 'Add (TOTAL)' : 'No (TOTAL)'}</button>
-    <button type="button" class="btn small" data-act="print" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>${S.printing.has(b.id) ? 'Printing…' : 'Print label'}</button>
-    <button type="button" class="btn small" data-act="printn" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>Print 1/N…</button>
-    ${vs === 'ready' && !S.busy ? '<button type="button" class="btn small primary" data-act="send1">Send to sheet</button>' : ''}
-    ${vs === 'check' ? '<button type="button" class="btn small tape" data-act="ok">Looks good</button>' : ''}
-    ${vs === 'dirty' ? '<button type="button" class="btn small tape" data-act="upd">Update sheet row</button>' : ''}
-    ${b.undoUpdate && b.undoUpdate.until > Date.now() ? '<button type="button" class="btn small" data-act="upd-undo">Undo update</button>' : ''}
-    <button type="button" class="btn small danger" data-act="del">Delete</button></div>`;
-=======
   h += `<div class="card-actions">
     ${vs === 'ready' && !S.busy ? '<button type="button" class="btn primary card-primary" data-act="send1">Send to sheet</button>' : ''}
     ${vs === 'check' ? '<button type="button" class="btn tape card-primary" data-act="ok">Looks good</button>' : ''}
@@ -2194,9 +2158,9 @@ function cardHtml(b) {
     <button type="button" class="btn" data-act="totals">${b.noTotals ? 'Add (TOTAL)' : 'No (TOTAL)'}</button>
     <button type="button" class="btn" data-act="printn" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>Print 1/N…</button>
     <!-- ROWS job: put Undo update here. -->
+    ${b.undoUpdate && b.undoUpdate.until > Date.now() ? '<button type="button" class="btn" data-act="upd-undo">Undo update</button>' : ''}
     </div></div>
     <div class="card-delete"><button type="button" class="btn danger" data-act="del">Delete box</button></div></div>`;
->>>>>>> origin/job/ui
   if (S.confirmDel === b.id) h += `<div class="confirm"><span>Delete box #${b.seq} and its ${ph.length} photo${ph.length === 1 ? '' : 's'}?${b.sheetRow ? ' Its row stays in the sheet.' : ''}</span>
     <button type="button" class="btn small danger" data-act="del-yes">Delete</button><button type="button" class="btn small" data-act="del-no">Keep</button></div>`;
   const m = b.read && b.read.ms;
@@ -2386,10 +2350,22 @@ document.addEventListener('click', e => {
 });
 const editTimers = new Map();
 function editKey(id, field) { return id + ':' + field; }
+function normalField(field, value) {
+  let v = String(value ?? '');
+  if (field === 'note') return v.trim();
+  if (field === 'tracking') return normTrack(v);
+  if (field === 'weight') return v.trim() === '' ? '' : roundWeight(v, /kg/i.test(v) ? 'kg' : 'lb');
+  if (field === 'contents') return v.split('\n').map(caps).filter(Boolean).map(l => l.replace(/\s*\/\/\/$/, '')).join(' ///\n');
+  return caps(v);
+}
 function saveFieldRaw(id, field, value) {
   const b = S.boxes.get(id); if (!b || !b.row) return;
-  if (field === 'note') patchBox(id, x => { x.note = value; });
-  else patchBox(id, x => { x.row[field] = value; x.edited[field] = true; });
+  const v = normalField(field, value);
+  if (field === 'note') {
+    const changed = (b.note || '') !== v; patchBox(id, x => { x.note = v; });
+    if (changed && !b.sheetRow && b.photos.length && b.id !== S.current && !S.sending.has(id)) queueRead(id);
+  }
+  else patchBox(id, x => { x.row[field] = v; x.edited[field] = true; });
 }
 document.addEventListener('input', e => {
   const f = e.target.closest('[data-field]'); if (!f) return;
@@ -2423,10 +2399,7 @@ document.addEventListener('change', e => {
     if (b && (b.note || '') !== was && !b.sheetRow && b.photos.length && b.id !== S.current && !S.sending.has(id)) queueRead(id);
     return;
   }
-  if (field === 'tracking') v = normTrack(v);
-  else if (field === 'weight') v = v.trim() === '' ? '' : roundWeight(v, /kg/i.test(v) ? 'kg' : 'lb');
-  else if (field === 'contents') v = v.split('\n').map(caps).filter(Boolean).map(l => l.replace(/\s*\/\/\/$/, '')).join(' ///\n');
-  else v = caps(v);
+  v = normalField(field, v);
   patchBox(card.dataset.id, x => { x.row[field] = v; x.edited[field] = true; });
 });
 async function deleteBox(id) {
@@ -2458,7 +2431,7 @@ $('#lbImg').addEventListener('click', () => $('#lbScroll').classList.toggle('zoo
 $('#lbClose').addEventListener('click', closeLb);
 $('#lbMoveBtn').addEventListener('click', async () => {
   if (!S.lb || !S.lb.box) return;
-  const { pid, box } = S.lb; closeLb();
+  const { pid, box } = S.lb; await loadPhoto(pid); const loaded = S.photos.get(pid); if (!loaded || !loaded.blob) { notice('Photo is still loading. Try again.', true); return; } closeLb();
   let to = $('#lbMove').value;
   if (to === '__new') to = (await newBox()).id;
   const p = S.photos.get(pid);
@@ -2470,7 +2443,7 @@ $('#lbMoveBtn').addEventListener('click', async () => {
 });
 $('#lbKind').addEventListener('click', async () => {
   if (!S.lb || !S.lb.box) return;
-  const { pid, box } = S.lb; closeLb();
+  const { pid, box } = S.lb; await loadPhoto(pid); const loaded = S.photos.get(pid); if (!loaded || !loaded.blob) { notice('Photo is still loading. Try again.', true); return; } closeLb();
   const p = S.photos.get(pid); p.kind = p.kind === 'label' ? 'item' : 'label'; p.lbox = null; await putPhoto(p);
   queueRead(box);
 });
@@ -2657,14 +2630,7 @@ function driveSavedIds(b) {
   const known = new Set();
   for (const id of b.photos || []) { const p = S.photos.get(id); if (p && (p.driveId || p.src === 'drive')) known.add(id); }
   if (known.size === (b.photos || []).length) return known;
-  if (Array.isArray(b.savedIds) && b.savedIds.length) {
-    const ordered = [...(b.photos || []).map(id => S.photos.get(id)).filter(Boolean).filter(p => p.kind === 'label'), ...(b.photos || []).map(id => S.photos.get(id)).filter(Boolean).filter(p => p.kind !== 'label')];
-    const count = Math.min(ordered.length, b.savedIds.length);
-    for (const p of ordered.slice(0, count)) known.add(p.id);
-  } else if ((b.photosLinked || b.legacySavedCount) && !b.imported) {
-    const ordered = [...(b.photos || []).map(id => S.photos.get(id)).filter(Boolean).filter(p => p.kind === 'label'), ...(b.photos || []).map(id => S.photos.get(id)).filter(Boolean).filter(p => p.kind !== 'label')];
-    for (const p of ordered.slice(0, Math.min(b.legacySavedCount || 15, ordered.length))) known.add(p.id);  // older app versions uploaded only the 15 linked photos
-  }
+
   return known;
 }
 function purgeCandidates() {

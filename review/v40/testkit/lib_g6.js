@@ -114,6 +114,7 @@ function makeDrive() {
     files,
     getFolderById: folder => ({
       getId: () => folder, getName: () => 'Intake photos',
+      getFilesByName: name => { const matches = [...files.entries()].filter(([, f]) => f.folder === folder && f.name === name); let i = 0; return { hasNext: () => i < matches.length, next: () => { const [id, f] = matches[i++]; return handle(id, f); } }; },
       createFile: blob => { if (files.failAfter != null && files.size >= files.failAfter) throw new Error('Drive is busy (test).'); const id = 'GSF' + String(++n).padStart(6, '0') + 'drivefileidxxxxxxxx'; const f = { name: blob.name, bytes: blob.bytes, folder }; files.set(id, f); return handle(id, f); },
     }),
     getFileById: id => { const f = files.get(id); if (!f) throw new Error('No item with the given ID could be found.'); return handle(id, f); },

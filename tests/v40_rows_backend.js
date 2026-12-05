@@ -24,7 +24,7 @@ try {
   be.sh.set(row + 1, 2, '1Z5555555555555555');
   be.props.set('NEXT_ROW', String(row + 2));
   const origGetFolder = be.drive.getFolderById;
-  be.drive.getFolderById = id => { const folder = origGetFolder(id); return { createFile(blob) { const f = folder.createFile(blob); be.sh.set(row + 1, 2, '1Z9999999999999999'); return f; } }; };
+  be.drive.getFolderById = id => { const folder = origGetFolder(id), create = folder.createFile; folder.createFile = blob => { const f = create(blob); be.sh.set(row + 1, 2, '1Z9999999999999999'); return f; }; return folder; };
   const photo = be.call({ op: 'photos', row: row + 1, expectTracking: '1Z5555555555555555', photos: [{ label: 'LABEL 1', name: 'x.jpg', b64: 'eA==' }] });
   if (!photo.error || !/changed while photos were uploading/.test(photo.error)) fail('photo upload row race was not caught: ' + JSON.stringify(photo));
   if (be.sh.get(row + 1, 48)) fail('photo links were written to changed row');

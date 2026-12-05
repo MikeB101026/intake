@@ -95,7 +95,7 @@ for (const file of files) {
   else if (reported && reported[1] === 'PASS' && run.status === 0) status = 'PASS';
   else {
     const bug = known.get(file);
-    if (known.has(file) && !/spawn EPERM|browserType\.launch/i.test(output)) { status = 'KNOWN-BUG'; detail = bug || 'no matching verified finding'; }
+    if (known.has(file) && bug && output.includes(`KNOWN-BUG ${bug}`)) { status = 'KNOWN-BUG'; detail = bug; }
     else detail = reported ? reported[0].replace(/^FAIL\s+\S+\s*/, '').slice(0, 180) : output.trim().slice(-240).replace(/\s+/g, ' ');
   }
   rows.push({ file, status, detail });
