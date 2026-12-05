@@ -1587,7 +1587,8 @@ async function planSend(only, auto) {
     const own = dupes.filter(d => {
       const info = dupeInfo && dupeInfo[d.b.row.tracking];
       const ownTab = responseTab;
-      return (!info || info.tab === ownTab) && isOwnLostRow(d.b, d.row) && dayRowSet.get(d.b.day).has(+d.row);
+      // A row number alone cannot identify which person's log already has this box.
+      return !!info && !!ownTab && info.tab === ownTab && isOwnLostRow(d.b, d.row) && dayRowSet.get(d.b.day).has(+d.row);
     });
     if (own.length) {
       await adoptRows(own);
@@ -1883,42 +1884,53 @@ $('#ppGo').addEventListener('click', () => {
   if (b) printLabel(b, false, n, numbered, from, to);
 });
 const unlinked = () => allBoxes().filter(b => b.day === S.day && b.sheetRow && !b.photosLinked && b.photos.length && !LINK.q.includes(b.id) && S.linking !== b.id);
-async function updateRows(onlyId) {
+async function updateRows(onlyId, isUndo) {
   const list = dirtyBoxes().filter(b => !onlyId || b.id === onlyId); if (!list.length || S.busy) return;
   S.busy = true; render();
-  let done = 0, held = 0;
+  let done = 0, held = 0, declined = 0;
   try {
     const sheetNow = new Map();                        // day -> that day's rows as the sheet has them right now
     for (const b of list) {
       barMsg(`Updating sheet row ${b.sheetRow}…`);
       const mine = cells(b).slice(0, 7), base = (b.sentCells || []).slice(0, 7);
-      try {
-        if (!sheetNow.has(b.day)) sheetNow.set(b.day, (await api('dayRows', { day: b.day })).rows || []);
-      } catch (e) { held++; continue; }
-      const cur = sheetNow.get(b.day).find(r => +r.row === +b.sheetRow);
-      if (!cur) { held++; continue; }
-      const names = ['Customer', 'Tracking', 'Pieces', 'Weight', 'Shipper', 'Invoice', 'Contents'];
-      const conflicts = [];
-      const out = mine.map((v, i) => {
-        const now = String(cur.cells[i] ?? ''), was = String(base[i] ?? '');
-        if (caps(v) !== caps(was) && caps(now) !== caps(was) && caps(now) !== caps(v)) conflicts.push(`${names[i]}\nAs sent: ${was}\nOn card: ${v}\nIn sheet now: ${now}`);
-        if (caps(v) === caps(was)) return now;
-        if (String(v ?? '').trim() === '' && now.trim() !== '') return now;
-        return v;
-      });
-      if (conflicts.length && !confirm(`Row ${b.sheetRow} has hand edits that conflict with this box.\n\n${conflicts.join('\n\n')}\n\nOK overwrites these cells with the card. Cancel keeps the sheet values.`)) { held++; continue; }
-      const undoCells = cur.cells.slice(0, 7);
-      await api('update', { row: b.sheetRow, expectTracking: b.sentCells[1], cells: out });
-      await patchBox(b.id, x => {
-        const row = rowFromCells(out);
-        if (row.contents !== x.row.contents) x.proof = proofFrom(row);
-        x.row = row; x.sentCells = cells(x); x.undoUpdate = { cells: undoCells, until: Date.now() + 600000 };
-      });
-      setTimeout(() => { const x = S.boxes.get(b.id); if (x && x.undoUpdate && x.undoUpdate.until <= Date.now()) render(); }, 600100);
-      done++;
+      let wrote = false;
+      for (let attempt = 0; attempt < 2 && !wrote; attempt++) {
+        try {
+          if (attempt || !sheetNow.has(b.day)) sheetNow.set(b.day, (await api('dayRows', { day: b.day })).rows || []);
+        } catch (e) { held++; break; }
+        const cur = sheetNow.get(b.day).find(r => +r.row === +b.sheetRow);
+        if (!cur) { held++; break; }
+        const names = ['Customer', 'Tracking', 'Pieces', 'Weight', 'Shipper', 'Invoice', 'Contents'];
+        const expectCells = cur.cells.slice(0, 7).map(v => String(v ?? ''));
+        const conflicts = [];
+        const out = mine.map((v, i) => {
+          const now = expectCells[i], was = String(base[i] ?? '');
+          if (caps(v) !== caps(was) && caps(now) !== caps(was) && caps(now) !== caps(v)) conflicts.push(`${names[i]}\nAs sent: ${was}\nOn card: ${v}\nIn sheet now: ${now}`);
+          if (caps(v) === caps(was)) return now;
+          if (String(v ?? '').trim() === '' && now.trim() !== '') return now;
+          return v;
+        });
+        if (conflicts.length && !confirm(`Row ${b.sheetRow} has hand edits that conflict with this box.\n\n${conflicts.join('\n\n')}\n\nOK overwrites these cells with the card. Cancel keeps the sheet values.`)) { declined++; break; }
+        try {
+          await api('update', { row: b.sheetRow, expectTracking: b.sentCells[1], expectCells, cells: out });
+        } catch (e) {
+          // The sheet may change after dayRows returns. Read it again and let the worker review any new conflict.
+          if (!attempt && /changed while it was being checked/.test(e.message)) continue;
+          throw e;
+        }
+        await patchBox(b.id, x => {
+          const row = rowFromCells(out);
+          if (row.contents !== x.row.contents) x.proof = proofFrom(row);
+          x.row = row; x.sentCells = cells(x);
+          if (!isUndo) x.undoUpdate = { cells: expectCells, until: Date.now() + 600000 };
+        });
+        if (!isUndo) setTimeout(() => { const x = S.boxes.get(b.id); if (x && x.undoUpdate && x.undoUpdate.until <= Date.now()) render(); }, 600100);
+        done++; wrote = true;
+      }
     }
     barMsg(done ? `Updated ${done} row${done === 1 ? '' : 's'}${held ? ` · ${held} need checking` : ''}` : '');
     if (held) notice('Couldn’t check the sheet, try again. No unchecked row was written.', true);
+    else if (declined) notice('Update cancelled. Sheet values were kept.', false);
   } catch (e) { barMsg(''); notice(e.message, true); }
   finally { S.busy = false; render(); }
 }
@@ -1926,7 +1938,7 @@ async function undoUpdate(id) {
   const b = S.boxes.get(id), u = b && b.undoUpdate;
   if (!u || u.until < Date.now()) return;
   await patchBox(id, x => { x.row = rowFromCells(u.cells); x.proof = proofFrom(x.row); delete x.undoUpdate; });
-  await updateRows(id);
+  await updateRows(id, true);
 }
 
 /* ================= rendering ================= */
