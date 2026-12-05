@@ -1495,7 +1495,7 @@ function dupesOf(b) {
   return (trkIdx.get(t) || []).filter(o => o.id !== b.id);
 }
 function watchHits(b) {
-  if (!S.watch || !b.row.customer) return [];
+  if (!Array.isArray(S.watch) || !b.row.customer) return [];
   const toks = new Set(caps(b.row.customer).split(/[^A-Z0-9]+/).filter(Boolean));
   return S.watch.filter(w => w.alts.some(alt => alt.length >= 2 ? alt.every(t => toks.has(t)) : (alt.length === 1 && toks.size === 1 && toks.has(alt[0])))).map(w => w.note);
 }
@@ -1537,6 +1537,7 @@ function cells(b, oneLine) {
   return [r.customer, r.tracking, String(r.pieces || 1), String(r.weight ?? ''), r.shipper, r.invoice ? 'INVOICE INCLUDED' : 'NO INVOICE', contents, capsDate(b.day)];
 }
 async function loadWatch() {
+  try {
   const j = await api('watch');
   S.watch = (j.names || []).map(s => {
     const i = s.lastIndexOf('(');
@@ -1548,8 +1549,11 @@ async function loadWatch() {
     const alts = [...parts.map(p => p.split(/\s+/).length === 1 && parts.length > 1 ? p + ' ' + surname : p), ...inner].map(a => caps(a).split(/[^A-Z0-9]+/).filter(Boolean)).filter(a => a.length);
     return { name, note: note ? 'WATCH LIST: ' + note : 'ON WATCH LIST', alts };
   });
-  render();
+  if ($('#notice').textContent.startsWith('Watch list not loaded.')) notice(null);
+  render(); autoSend(); return true;
+  } catch (e) { S.watch = null; notice('Watch list not loaded. Auto-send is paused until it loads.', true); render(); return false; }
 }
+setInterval(() => { if (S.cfg.url) loadWatch(); }, 180000);
 
 /* ================= sending ================= */
 const sendable = () => allBoxes().filter(b => b.day === S.day && !b.sheetRow && b.id !== S.current && viewStatus(b) === 'ready').sort((a, b) => a.seq - b.seq);   // never the box still being shot
@@ -1564,12 +1568,15 @@ async function planSend(only, auto) {
     // Remember that this box was sent and how far the sheet went before it: if the backend writes the row but its
     // answer never reaches the phone (slow Google), the next try finds the row and knows it's this box's own.
     await Promise.all(list.map(b => { if (!b.sendTry) b.sendTry = { at: Date.now(), from: S.nextRowSeen || 0 }; return putBox(b); }));   // the FIRST try counts
-    let hits;
+    let hits, dupeInfo = null, responseTab = null;
     if (await backendV() >= 3) {                      // v3+ backend: repeat check + write in one round trip (an early v2 ignored checkDupes)
-      const rows = rowsOf(list), r = await api('append', { rows, checkDupes: true });
+      const rows = rowsOf(list), r = await api('append', { rows, checkDupes: true, cv: 39 });
       if (!r.dupes) return await finishSend(list, r.placed, r.nextRow, rows);
-      hits = r.dupes;
-    } else hits = (await api('dupes', { trackings: list.map(b => b.row.tracking) })).hits;
+      hits = r.dupes; dupeInfo = r.dupeInfo || null; responseTab = r.tab || null;
+    } else {
+      const r = await api('dupes', { trackings: list.map(b => b.row.tracking) });
+      hits = r.hits; dupeInfo = r.dupeInfo || null; responseTab = r.tab || null;
+    }
     hits = Object.fromEntries(Object.entries(hits || {}).filter(([t]) => trkId(t)));   // a vendor name with no number is not a repeat
     let dupes = list.filter(b => hits[b.row.tracking]).map(b => ({ b, row: hits[b.row.tracking] }));
     // A box only takes over a row from its OWN day (an earlier day's row is a different box).
@@ -1577,7 +1584,11 @@ async function planSend(only, auto) {
     for (const day of new Set(dupes.map(d => d.b.day))) {
       try { dayRowSet.set(day, new Set(((await api('dayRows', { day })).rows || []).map(r => +r.row))); } catch (e) { dayRowSet.set(day, new Set()); }
     }
-    const own = dupes.filter(d => isOwnLostRow(d.b, d.row) && dayRowSet.get(d.b.day).has(+d.row));
+    const own = dupes.filter(d => {
+      const info = dupeInfo && dupeInfo[d.b.row.tracking];
+      const ownTab = responseTab;
+      return (!info || info.tab === ownTab) && isOwnLostRow(d.b, d.row) && dayRowSet.get(d.b.day).has(+d.row);
+    });
     if (own.length) {
       await adoptRows(own);
       dupes = dupes.filter(d => !own.includes(d));
@@ -1594,7 +1605,7 @@ async function planSend(only, auto) {
     }
     for (const b of list) S.sending.delete(b.id);
     S.busy = false; S.plan = { list, dupes }; renderPlan(); barMsg(''); render();
-  } catch (e) { sendFailed(list, e); }
+  } catch (e) { sendFailed(list, e, auto); }
 }
 const rowsOf = list => list.map(b => ({ id: b.id, day: b.day, cells: cells(b).slice(0, 7) }));
 /* A repeat that is really this box's own earlier send (the row went in, the reply got lost): the box was sent
@@ -1610,13 +1621,17 @@ async function adoptRows(ds) {
   }
   notice(`✓ ${ds.map(d => `Box #${d.b.seq} was already in the sheet at row ${d.row}`).join('; ')} — marked as sent, nothing written twice.`);
 }
-function sendFailed(list, e) {
+function sendFailed(list, e, automatic) {
   for (const b of list) S.sending.delete(b.id);
-  S.busy = false; barMsg(''); notice(e.message, true); S.autoSendFails = (S.autoSendFails || 0) + 1; render();
+  S.busy = false; barMsg(''); notice(e.message, true);
+  if (automatic) S.autoSendFails = (S.autoSendFails || 0) + 1;
+  if (automatic && S.autoSendFails >= 3) { S.autoSend = false; ls.set('autoSend', '0'); notice('Auto-send paused after three failures. Check the message on the box, then turn auto-send on in Settings.', true); }
+  render();
 }
 /* Item 7: a box that read clean (no warnings at all) goes to the sheet on its own, one at a time. */
 function autoSend() {
   if (!S.autoSend || S.busy || S.plan || !S.cfg.url) return;
+  if (!Array.isArray(S.watch)) { notice('Watch list not loaded. Auto-send is paused until it loads.', true); return; }
   const b = sendable().find(x => !S.held.has(x.id) && !reasons(x).length && !watchHits(x).length);   // watch-list names wait for the operator
   if (b) planSend([b], true);
 }
@@ -1624,7 +1639,16 @@ async function executeSend(list) {
   if (!list.length) return;
   S.busy = true; S.plan = null; for (const b of list) S.sending.add(b.id); renderPlan(); render();
   barMsg(`Writing ${list.length} row${list.length === 1 ? '' : 's'}…`);
-  try { const rows = rowsOf(list), r = await api('append', { rows }); await finishSend(list, r.placed, r.nextRow, rows); }
+  try {
+    const rows = rowsOf(list), r = await api('append', { rows, checkDupes: true, cv: 39 });
+    if (r.dupes) {
+      for (const b of list) S.sending.delete(b.id);
+      S.busy = false;
+      S.plan = { list, dupes: list.filter(b => r.dupes[b.row.tracking]).map(b => ({ b, row: r.dupes[b.row.tracking] })) };
+      renderPlan(); render(); barMsg(''); return;
+    }
+    await finishSend(list, r.placed, r.nextRow, rows);
+  }
   catch (e) { sendFailed(list, e); }
 }
 async function finishSend(list, placed, nextRow, rows) {
@@ -1804,7 +1828,7 @@ async function loadPics(b) {
   finally { picsLoading.delete(b.id); }
 }
 setInterval(syncDay, 30000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) syncDay(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { syncDay(); if (S.cfg.url) loadWatch(); } });
 /* "Print label" opens this: + / − picks how many, then Print. */
 /* "Print 1/N…" on the card opens it numbered, with the count selected so the total can be typed straight away. */
 function openPrintPrompt(b, numbered) {
@@ -1859,37 +1883,50 @@ $('#ppGo').addEventListener('click', () => {
   if (b) printLabel(b, false, n, numbered, from, to);
 });
 const unlinked = () => allBoxes().filter(b => b.day === S.day && b.sheetRow && !b.photosLinked && b.photos.length && !LINK.q.includes(b.id) && S.linking !== b.id);
-async function updateRows() {
-  const list = dirtyBoxes(); if (!list.length || S.busy) return;
+async function updateRows(onlyId) {
+  const list = dirtyBoxes().filter(b => !onlyId || b.id === onlyId); if (!list.length || S.busy) return;
   S.busy = true; render();
+  let done = 0, held = 0;
   try {
     const sheetNow = new Map();                        // day -> that day's rows as the sheet has them right now
     for (const b of list) {
       barMsg(`Updating sheet row ${b.sheetRow}…`);
-      // Only the cells changed on this device are written. Cells typed in the sheet meanwhile stay, and a blank
-      // here never empties a filled cell there.
-      const mine = cells(b).slice(0, 7);
-      let out = mine;
+      const mine = cells(b).slice(0, 7), base = (b.sentCells || []).slice(0, 7);
       try {
         if (!sheetNow.has(b.day)) sheetNow.set(b.day, (await api('dayRows', { day: b.day })).rows || []);
-        const cur = sheetNow.get(b.day).find(r => +r.row === +b.sheetRow);
-        if (cur) out = mine.map((v, i) => {
-          const now = String(cur.cells[i] ?? '');
-          if (caps(v) === caps(b.sentCells[i] ?? '')) return now;
-          if (String(v ?? '').trim() === '' && now.trim() !== '') return now;
-          return v;
-        });
-      } catch (e) { /* couldn't see the sheet: write this device's version, as before */ }
+      } catch (e) { held++; continue; }
+      const cur = sheetNow.get(b.day).find(r => +r.row === +b.sheetRow);
+      if (!cur) { held++; continue; }
+      const names = ['Customer', 'Tracking', 'Pieces', 'Weight', 'Shipper', 'Invoice', 'Contents'];
+      const conflicts = [];
+      const out = mine.map((v, i) => {
+        const now = String(cur.cells[i] ?? ''), was = String(base[i] ?? '');
+        if (caps(v) !== caps(was) && caps(now) !== caps(was) && caps(now) !== caps(v)) conflicts.push(`${names[i]}\nAs sent: ${was}\nOn card: ${v}\nIn sheet now: ${now}`);
+        if (caps(v) === caps(was)) return now;
+        if (String(v ?? '').trim() === '' && now.trim() !== '') return now;
+        return v;
+      });
+      if (conflicts.length && !confirm(`Row ${b.sheetRow} has hand edits that conflict with this box.\n\n${conflicts.join('\n\n')}\n\nOK overwrites these cells with the card. Cancel keeps the sheet values.`)) { held++; continue; }
+      const undoCells = cur.cells.slice(0, 7);
       await api('update', { row: b.sheetRow, expectTracking: b.sentCells[1], cells: out });
       await patchBox(b.id, x => {
         const row = rowFromCells(out);
         if (row.contents !== x.row.contents) x.proof = proofFrom(row);
-        x.row = row; x.sentCells = cells(x);
+        x.row = row; x.sentCells = cells(x); x.undoUpdate = { cells: undoCells, until: Date.now() + 600000 };
       });
+      setTimeout(() => { const x = S.boxes.get(b.id); if (x && x.undoUpdate && x.undoUpdate.until <= Date.now()) render(); }, 600100);
+      done++;
     }
-    barMsg(`Updated ${list.length} row${list.length === 1 ? '' : 's'}`);
+    barMsg(done ? `Updated ${done} row${done === 1 ? '' : 's'}${held ? ` · ${held} need checking` : ''}` : '');
+    if (held) notice('Couldn’t check the sheet, try again. No unchecked row was written.', true);
   } catch (e) { barMsg(''); notice(e.message, true); }
   finally { S.busy = false; render(); }
+}
+async function undoUpdate(id) {
+  const b = S.boxes.get(id), u = b && b.undoUpdate;
+  if (!u || u.until < Date.now()) return;
+  await patchBox(id, x => { x.row = rowFromCells(u.cells); x.proof = proofFrom(x.row); delete x.undoUpdate; });
+  await updateRows(id);
 }
 
 /* ================= rendering ================= */
@@ -1981,6 +2018,7 @@ function cardHtml(b) {
     ${vs === 'ready' && !S.busy ? '<button type="button" class="btn small primary" data-act="send1">Send to sheet</button>' : ''}
     ${vs === 'check' ? '<button type="button" class="btn small tape" data-act="ok">Looks good</button>' : ''}
     ${vs === 'dirty' ? '<button type="button" class="btn small tape" data-act="upd">Update sheet row</button>' : ''}
+    ${b.undoUpdate && b.undoUpdate.until > Date.now() ? '<button type="button" class="btn small" data-act="upd-undo">Undo update</button>' : ''}
     <button type="button" class="btn small danger" data-act="del">Delete</button></div>`;
   if (S.confirmDel === b.id) h += `<div class="confirm"><span>Delete box #${b.seq} and its ${ph.length} photo${ph.length === 1 ? '' : 's'}?${b.sheetRow ? ' Its row stays in the sheet.' : ''}</span>
     <button type="button" class="btn small danger" data-act="del-yes">Delete</button><button type="button" class="btn small" data-act="del-no">Keep</button></div>`;
@@ -2038,19 +2076,22 @@ function renderPlan() {
     `<div class="muted" style="margin-top:6px">Sent before and the app just didn’t hear back? Tap “Mark as sent” — nothing is written again.</div>` +
     `<div class="row-actions" style="margin-top:8px">` +
     dupes.map((d, i) => `<button type="button" class="btn small primary" data-adopt="${i}">#${d.b.seq} is row ${d.row} — mark as sent</button>`).join('') +
-    `<button type="button" class="btn small" id="planSkip">Skip ${dupes.length === 1 ? 'it' : 'those'}</button><button type="button" class="btn small" id="planAll">Send all anyway</button><button type="button" class="btn small" id="planCancel">Cancel</button></div>`;
+    `<button type="button" class="btn small" id="planSkip">Skip</button><button type="button" class="btn small" id="planCancel">Cancel</button></div>`;
   el.hidden = false;
   el.querySelectorAll('[data-adopt]').forEach(btn => btn.onclick = async () => {
     const d = dupes[+btn.dataset.adopt]; if (!d) return;
     await adoptRows([d]);
     S.plan.dupes = dupes.filter(x => x !== d); S.plan.list = list.filter(b => b.id !== d.b.id);
-    if (!S.plan.dupes.length) { const rest = S.plan.list; S.plan = null; renderPlan(); if (rest.length) executeSend(rest); else render(); }
+    if (!S.plan.dupes.length) { const rest = S.plan.list; S.plan = null; renderPlan(); if (rest.length) executeSend(rest); else { render(); autoSend(); } }
     else renderPlan();
     syncDay();                                           // check the row it took right away (a row of an earlier day shows as "wrong row")
   });
-  $('#planSkip').onclick = () => executeSend(list.filter(b => !dupes.some(d => d.b.id === b.id)));
-  $('#planAll').onclick = () => executeSend(list);
-  $('#planCancel').onclick = () => { S.plan = null; renderPlan(); };
+  $('#planSkip').onclick = () => {
+    for (const d of dupes) S.held.add(d.b.id);
+    const rest = list.filter(b => !dupes.some(d => d.b.id === b.id));
+    S.plan = null; renderPlan(); if (rest.length) executeSend(rest); else { render(); autoSend(); }
+  };
+  $('#planCancel').onclick = () => { S.plan = null; renderPlan(); autoSend(); };
 }
 function renderCurrent() {
   const b = S.current && S.boxes.get(S.current);
@@ -2120,7 +2161,8 @@ document.addEventListener('click', e => {
     case 'lineqty': lineStep(id, +a.dataset.i, +a.dataset.d); break;
     case 'linesame': lineSame(id, +a.dataset.i); break;
     case 'totals': toggleTotals(id); break;
-    case 'upd': updateRows(); break;
+    case 'upd': updateRows(id); break;
+    case 'upd-undo': undoUpdate(id); break;
     case 'del': S.confirmDel = id; render(); break;
     case 'del-no': S.confirmDel = null; render(); break;
     case 'del-yes': deleteBox(id); break;

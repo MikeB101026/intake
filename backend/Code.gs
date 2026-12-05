@@ -425,7 +425,18 @@ function dayOf_(s) {
   return i < 0 ? null : m[3] + '-' + ('0' + (i + 1)).slice(-2) + '-' + ('0' + m[1]).slice(-2);
 }
 function dateOf_(day) { const p = day.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2], 12); }
-function watchStop_() { return (+prop('WATCH_START') || 999999) - 1; }
+function watchRange_(sh) {
+  const ss = sh.getParent(); let r = ss.getRangeByName('WATCH_LIST');
+  const a1 = r ? '' : PROPS.getProperty('WATCH_RANGE');
+  if (a1) {
+    try { r = sh.getRange(a1); } catch (e) { throw new Error('The WATCH_RANGE script property (' + a1 + ') is not a valid range.'); }
+    ss.setNamedRange('WATCH_LIST', r);
+  }
+  if (r && r.getSheet().getName() !== sh.getName()) throw new Error('The named range WATCH_LIST is not on the main log tab.');
+  if (r) try { PROPS.setProperty('WATCH_RANGE', r.getA1Notation()); PROPS.setProperty('WATCH_START', String(r.getRow())); } catch (e) {}
+  return r;
+}
+function watchStop_() { const w = watchRange_(sheet_()); return (w ? w.getRow() : (+prop('WATCH_START') || 999999)) - 1; }
 
 /** Last row with something in column B (above the watch-list block on the main tab), plus the column values
  *  read on the way. Starts from the log's stored NEXT_ROW; a log the app never wrote to is searched upwards
@@ -523,7 +534,10 @@ function photoGet_(req) {
 }
 
 function watchList_() {
-  return sheet_().getRange(prop('WATCH_RANGE')).getDisplayValues().map(r => String(r[0]).trim()).filter(Boolean);
+  const sh = sheet_(), w = watchRange_(sh);
+  const names = (w || sh.getRange(prop('WATCH_RANGE'))).getDisplayValues().map(r => String(r[0]).trim()).filter(Boolean);
+  if (w && !names.length) throw new Error('The watch list (named range WATCH_LIST) has no names in it.');
+  return names;
 }
 
 /** What makes a package unique when looking for repeats. Carrier barcode strings match the plain number:
@@ -561,7 +575,7 @@ function dupesAll_(trackings, ownTab, ownSh, ownL) {
   trackings.forEach(t => { const k = dupKey_(t); if (k) (want[k] = want[k] || []).push(t); });
   const hits = {}, info = {};
   if (!Object.keys(want).length) return { hits, info };
-  const tabs = logTabs_().filter(t => t !== ownTab).concat([ownTab]);   // own tab last, so its hits win
+  const tabs = logTabs_().filter(t => t !== ownTab).concat([ownTab]), columns = new Map();   // own tab last, so its hits win
   tabs.forEach(tab => {
     let sh = ownSh, L = ownL;
     if (tab !== ownTab) {
@@ -571,8 +585,9 @@ function dupesAll_(trackings, ownTab, ownSh, ownL) {
         throw e;                                    // a repeat must never slip through because a check failed
       }
     }
-    const lo = Math.max(2, L - 3000), seen = {};
-    const B = sh.getRange('B' + lo + ':B' + L).getDisplayValues();
+    const lo = 2, seen = {}, colKey = tab + ':' + L;
+    let B = columns.get(colKey);
+    if (!B) { B = L >= 2 ? sh.getRange('B2:B' + L).getDisplayValues() : []; columns.set(colKey, B); }
     B.forEach((r, i) => { const k = dupKey_(r[0]); if (k && want[k]) seen[k] = i; });
     Object.keys(seen).forEach(k => {
       const i = seen[k], row = lo + i, r = sh.getRange(row, 1, 1, 8).getDisplayValues()[0];
@@ -606,6 +621,12 @@ function sepRow_(sh, L, day, stop, tab) {
  *  its number) gets that row back and nothing is written twice. */
 function appendRows_(rows, checkDupes, who, cv) {
   if (!rows.length) return { placed: [] };
+  const inBatch = {};
+  for (const r of rows) {
+    const k = dupKey_(r.cells && r.cells[1]); if (!k) continue;
+    if (inBatch[k]) return { error: 'Two boxes in this send have the same tracking number: ' + caps_(inBatch[k].cells[0]) + ' and ' + caps_(r.cells[0]) + ' (' + r.cells[1] + '). Keep one and send again.' };
+    inBatch[k] = r;
+  }
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
@@ -709,6 +730,7 @@ function savePhotos_(req, who) {
   });
   const cells = links.map(l => '=HYPERLINK("' + l.url + '","' + l.label + '")');
   while (cells.length < 15) cells.push('');
+  if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking)) throw new Error('Sheet row ' + row + ' changed while photos were uploading. Links were not written.');
   sh.getRange(row, +prop('PHOTO_COL'), 1, 15).setValues([cells]);
   return { links };
 }
