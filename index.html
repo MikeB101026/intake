@@ -203,6 +203,7 @@ button{cursor:pointer}
 .lb-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 16px calc(10px + env(safe-area-inset-bottom,0px));color:#fff;font-size:14px}
 .lb-tools select{border-radius:6px;padding:8px;background:#fff;color:#111;border:0;max-width:100%}
 .lb-tools button.warn{background:#F8DCDA;color:#8A1C17}
+.lb-tools #lbDel{margin-left:auto}
 @media (prefers-reduced-motion:reduce){.flash{transition:none}}
 </style>
 </head>
@@ -218,12 +219,12 @@ button{cursor:pointer}
   <div class="link-bar" id="linkBar" hidden><span id="linkBarMsg"></span><button class="btn primary" id="linkBarBtn" type="button">Link this device</button></div>
 
   <section class="start">
-    <label class="shot lab wide" for="nativeCam"><span class="big">PHONE CAMERA</span><span class="small">your phone's own camera — best quality · one photo per tap</span></label>
-    <button class="shot" id="camBtn" type="button"><span class="big">QUICK CAM</span><span class="small">in-app, fast bursts</span></button>
+    <label class="shot lab wide" for="nativeCam"><span class="big">PHONE CAMERA</span><span class="small">Loading…</span></label>
+    <button class="shot" id="camBtn" type="button" disabled><span class="big">QUICK CAM</span><span class="small">Loading…</span></button>
     <label class="shot" for="pickAll"><span class="big">PHOTOS</span><span class="small">from the gallery</span></label>
   </section>
   <div id="curBar" class="pending" hidden>
-    <div class="pending-head"><b id="curText">Box #1</b><button class="btn primary" id="curFinish" type="button">Finish this box →</button></div>
+    <div class="pending-head"><b id="curText">Box #1</b><button class="btn primary" id="curFinish" type="button" disabled>Loading…</button></div>
     <div class="tell" id="curTell"><textarea id="curNote" rows="1" placeholder="Tell Claude about this box…" aria-label="Tell Claude about this box (optional). Type it, or use the microphone on your keyboard." autocomplete="off" spellcheck="false"></textarea></div>
     <label class="shot lab nextphone" for="nativeCam"><span class="big">+ NEXT PHOTO</span><span class="small">phone camera · label or contents, this same box</span></label>
     <div class="thumbs" id="curThumbs"></div>
@@ -293,6 +294,7 @@ button{cursor:pointer}
     <label class="check"><input type="checkbox" id="setTotals"> Put “(N TOTAL)” after each contents line on new boxes (each box also has a “No (TOTAL)” button)</label>
     <label class="check"><input type="checkbox" id="setHigh"> Always read at high effort (slower; normally it reads at medium and switches to high by itself when anything looks unsure)</label>
     <div class="muted" id="storeInfo"></div>
+    <div class="bad" id="storageWarn" hidden></div>
     <button class="btn danger" id="purgeBtn" type="button">Delete photos of boxes already in the sheet (older than 7 days)</button>
   </div>
 </div>
@@ -330,8 +332,8 @@ button{cursor:pointer}
   <div class="cam-strip" id="camStrip"></div>
   <div class="cam-bottom">
     <button type="button" class="side" id="newBoxBtn">NEXT BOX</button>
-    <button type="button" class="shutter" id="shutter" aria-label="Take photo"></button>
-    <button type="button" class="side done" id="camDone">DONE</button>
+    <button type="button" class="shutter" id="shutter" aria-label="Take photo" disabled></button>
+    <button type="button" class="side done" id="camDone" disabled>Loading…</button>
   </div>
 </div>
 
@@ -346,7 +348,7 @@ button{cursor:pointer}
 </div>
 
 <input type="file" id="pickAll" accept="image/*" multiple hidden>
-<input type="file" id="nativeCam" accept="image/*" capture="environment" hidden>
+<input type="file" id="nativeCam" accept="image/*" capture="environment" hidden disabled>
 
 <script>
 (function () {
@@ -520,6 +522,21 @@ const allPhotosMeta = () => tx('photos', 'readonly', s => reqP(s.getAll()));
 const putBox = b => tx('boxes', 'readwrite', s => { s.put(b); });
 const delBoxDb = id => tx('boxes', 'readwrite', s => { s.delete(id); });
 const allBoxesDb = () => tx('boxes', 'readonly', s => reqP(s.getAll()));
+const BOXWRITE = new Map();
+async function withBoxWrite(id, job) {
+  const before = BOXWRITE.get(id) || Promise.resolve();
+  let done; const gate = new Promise(r => { done = r; }); BOXWRITE.set(id, gate);
+  await before;
+  try { return await job(); }
+  finally { done(); if (BOXWRITE.get(id) === gate) BOXWRITE.delete(id); }
+}
+function putPhotoAndBox(p, b) {
+  return idb().then(d => new Promise((res, rej) => {
+    const t = d.transaction(['photos', 'boxes'], 'readwrite');
+    t.objectStore('photos').put(p); t.objectStore('boxes').put(b);
+    t.oncomplete = () => res(); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+  }));
+}
 
 /* ================= state ================= */
 const S = {
@@ -530,14 +547,22 @@ const S = {
   autoSend: ls.get('autoSend') !== '0', alwaysHigh: ls.get('alwaysHigh') === '1', autoPrint: ls.get('autoPrint') === '1', noTotals: ls.get('noTotals') === '1',
   autoPrintN: Math.min(20, Math.max(1, parseInt(ls.get('autoPrintN'), 10) || 1)), pp: null,
   nextRowSeen: +ls.get('nextRowSeen') || 0,
-  bv: 0, sortP: new Map(), held: new Set(), sending: new Set(), linking: null, printing: new Set()
+  bv: 0, sortP: new Map(), held: new Set(), sending: new Set(), linking: null, printing: new Set(), ready: false, storagePersisted: null, purgeConfirm: false, lbDelConfirm: false
 };
+let resolveReady;
+const READY = new Promise(r => { resolveReady = r; });
 const photoUrl = id => {
   if (S.urls.has(id)) return S.urls.get(id);
   const p = S.photos.get(id);
   if (!p || !p.blob) return '';
   const u = URL.createObjectURL(p.blob); S.urls.set(id, u); return u;
 };
+async function dropPhoto(id) {
+  const url = S.urls.get(id); if (url) URL.revokeObjectURL(url);
+  S.urls.delete(id);
+  const p = S.photos.get(id); if (p) { B64.delete(p.blob); CROPS.delete(p.blob); }
+  S.photos.delete(id); await delPhoto(id);
+}
 let trkIdx = null;                                   // tracking → boxes index for repeat checks (see dupesOf)
 const allBoxes = () => [...S.boxes.values()];
 const pendingPhotos = () => [...S.photos.values()].filter(p => !p.box).sort((a, b) => a.t - b.t);
@@ -752,7 +777,7 @@ try {
 } catch (e) { paceFail(); }
 
 async function saveBox(b) { b.updatedAt = Date.now(); S.boxes.set(b.id, b); trkIdx = null; paceDirty(); await putBox(b); render(); }
-async function patchBox(id, fn) { const b = S.boxes.get(id); if (!b) return; fn(b); await saveBox(b); }
+async function patchBox(id, fn) { return withBoxWrite(id, async () => { const b = S.boxes.get(id); if (!b) return; fn(b); await saveBox(b); }); }
 
 /* ================= backend ================= */
 async function api(op, payload) {
@@ -791,7 +816,18 @@ function warmCache() { backendV().then(v => { if (v >= 2) api('warm', { system: 
 /* No barcode scanning (operator's choice, 08 OCT 2026): Claude sorts and reads every photo. */
 
 /* ================= images ================= */
-async function bitmap(blob) { return createImageBitmap(blob, { imageOrientation: 'from-image' }); }
+async function bitmap(blob) {
+  if (typeof createImageBitmap === 'function') {
+    try { return await createImageBitmap(blob, { imageOrientation: 'from-image' }); } catch (e) {}
+  }
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image(); img.src = url;
+    if (img.decode) await img.decode();
+    else await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('Could not open photo.')); });
+    return img;
+  } finally { URL.revokeObjectURL(url); }
+}
 async function scaleTo(blob, max, q) {
   const bmp = await bitmap(blob);
   const s = Math.min(1, max / Math.max(bmp.width, bmp.height));
@@ -867,8 +903,10 @@ async function shotTime(file) {
 }
 
 /* ================= camera ================= */
-const CAM = { stream: null, track: null, ic: null, torch: false, split: false, n: 0, queue: Promise.resolve(), target: null, boxNo: 1 };
+const CAM = { stream: null, track: null, ic: null, torch: false, split: false, n: 0, queue: Promise.resolve(), target: null, boxNo: 1, openId: 0 };
 async function openCamera(targetBoxId) {
+  await READY;
+  const openId = ++CAM.openId;
   CAM.target = targetBoxId || null; CAM.split = false; CAM.n = 0;
   CAM.boxNo = 1;
   $('#cam').hidden = false; $('#camStrip').innerHTML = ''; $('#camCount').textContent = '0';
@@ -877,7 +915,9 @@ async function openCamera(targetBoxId) {
   const msg = $('#camMsg'); msg.hidden = false; msg.textContent = 'Starting camera…';
   warmCache(); clearInterval(CAM.warmT); CAM.warmT = setInterval(warmCache, 240000);   // rules cache ready before the first box
   try {
-    CAM.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+    if (openId !== CAM.openId) { stream.getTracks().forEach(t => t.stop()); return; }
+    CAM.stream = stream;
     const v = $('#video'); v.srcObject = CAM.stream; await v.play();
     CAM.track = CAM.stream.getVideoTracks()[0];
     const caps = CAM.track.getCapabilities ? CAM.track.getCapabilities() : {};
@@ -907,6 +947,7 @@ async function openCamera(targetBoxId) {
   }
 }
 function closeCamera() {
+  CAM.openId++;
   if (CAM.stream) CAM.stream.getTracks().forEach(t => t.stop());
   CAM.stream = null; CAM.track = null; CAM.ic = null; CAM.torch = false; clearInterval(CAM.warmT);
   $('#torchBtn').classList.remove('on');
@@ -936,9 +977,12 @@ function grab() {
 }
 function frameGrab() {
   const v = $('#video');
-  if (!v.videoWidth) throw new Error('no frame');
+  if (!CAM.stream || !CAM.track || CAM.track.readyState !== 'live' || !v.videoWidth || v.readyState < 2) throw new Error('camera paused');
   const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
   c.getContext('2d').drawImage(v, 0, 0);
+  const data = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  let light = 0; for (let i = 0; i < data.length; i += 16) light += (data[i] * 3 + data[i + 1] * 6 + data[i + 2]) / 10;
+  if (light / (data.length / 16) < 5) throw new Error('camera preview is black');
   return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('frame')), 'image/jpeg', 0.92));
 }
 function shoot() {
@@ -952,21 +996,25 @@ function shoot() {
   CAM.queue = CAM.queue.then(async () => {
     try {
       const { blob, w, h } = await scaleTo(await raw, 2400, 0.9);
-      const p = { id: uid(), t, blob, w, h, split, box: CAM.target || null, kind: null, src: 'camera' };
-      await putPhoto(p); S.photos.set(p.id, p);
+      const boxId = CAM.target || await currentBox();
+      const p = { id: uid(), t, blob, w, h, split, box: boxId, kind: null, src: 'camera' };
+      await attachToBox(boxId, [p]);
       slot.innerHTML = `<img src="${esc(photoUrl(p.id))}" alt="">` + (split ? '<span class="tag cut">NEW</span>' : '');
-      await attachToBox(CAM.target || await currentBox(), [p]);
       preSort(p);                                             // Claude (Haiku) tags it label / inside right away
       camBoxLabel();
-    } catch (e) { slot.remove(); CAM.n--; $('#camCount').textContent = String(CAM.n); }
+    } catch (e) { slot.remove(); CAM.n--; $('#camCount').textContent = String(CAM.n); notice('Photo NOT saved: phone storage full? Take it again.', true); }
   });
 }
 /* ONE BOX AT A TIME: every photo goes into the current box, label and contents in any order.
    Only NEXT BOX (camera) or "Finish this box" starts the next one. */
 S.current = ls.get('curBox') || null;
 async function currentBox() {
+  await READY;
   let b = S.current && S.boxes.get(S.current);
-  if (!b || b.sheetRow || b.day !== TODAY()) { b = await newBox(); S.current = b.id; ls.set('curBox', b.id); }
+  if (!b || b.sheetRow || b.day !== TODAY()) {
+    if (b && b.day !== TODAY() && !b.sheetRow && b.photos.length) { queueRead(b.id); notice(`Box #${b.seq} from ${capsDate(b.day)} was finished at midnight and is being read.`); }
+    b = await newBox(); S.current = b.id; ls.set('curBox', b.id);
+  }
   return b.id;
 }
 /* A button on the card of the box in progress (Read again, + Camera then DONE, Send to sheet) finishes it: the note is
@@ -1037,6 +1085,9 @@ $('#camDone').addEventListener('click', async () => {
   else finishCurrent();
 });
 document.addEventListener('keydown', e => { if (!$('#cam').hidden && (e.key === ' ' || e.key === 'Enter' || e.key === 'AudioVolumeUp' || e.key === 'AudioVolumeDown')) { e.preventDefault(); shoot(); } });
+document.addEventListener('visibilitychange', async () => {
+  if (!document.hidden && !$('#cam').hidden && CAM.stream) try { CAM.wake = await navigator.wakeLock?.request('screen'); } catch (e) {}
+});
 
 /* ================= phone camera (the phone's own camera app: same quality as normal photos) =================
    Opens Samsung's (or any phone's) camera app for one shot; the photo comes straight back into the
@@ -1051,7 +1102,6 @@ $('#nativeCam').addEventListener('change', async e => {
       const t = (await shotTime(f)) || Date.now();
       const { blob, w, h } = await scaleTo(f, 2400, 0.92);
       const p = { id: uid(), t, blob, w, h, split: false, box: boxId, kind: null, src: 'phone' };
-      await putPhoto(p); S.photos.set(p.id, p);
       await attachToBox(boxId, [p]);
       preSort(p);                                                    // label / inside, then read ahead
     }
@@ -1079,7 +1129,6 @@ window.__nativeShot = url => {
       const boxId = await currentBox();
       const { blob, w, h } = await scaleTo(raw, 2400, 0.92);
       const p = { id: uid(), t: Date.now(), blob, w, h, split: false, box: boxId, kind: null, src: 'native' };
-      await putPhoto(p); S.photos.set(p.id, p);
       await attachToBox(boxId, [p]);
       preSort(p);                                                    // label / inside, then read ahead
       render();
@@ -1103,7 +1152,7 @@ $('#pickAll').addEventListener('change', async e => {
     try {
       const { blob, w, h } = await scaleTo(m.f, 2400, 0.9);
       const p = { id: uid(), t: m.t || base + k, blob, w, h, split: false, box: null, kind: null, src: 'gallery' };
-      await putPhoto(p); S.photos.set(p.id, p); added.push(p);
+      added.push(p);
     } catch (err) { notice(/hei[cf]/i.test(m.f.type + m.f.name) ? 'A HEIC photo was skipped. Set the camera to JPEG.' : 'One photo couldn’t be opened and was skipped.', true); }
   }
   if (added.length) { await attachToBox(await currentBox(), added); added.forEach(preSort); }   // all into THIS box
@@ -1159,10 +1208,16 @@ async function newBox() {
   return b;
 }
 async function attachToBox(boxId, photos) {
-  for (const p of photos) { p.box = boxId; await putPhoto(p); }
-  await patchBox(boxId, b => {
-    for (const p of photos) if (!b.photos.includes(p.id)) b.photos.push(p.id);
-    if (b.status !== 'sent') { b.status = 'new'; b.ok = false; }
+  return withBoxWrite(boxId, async () => {
+    const b = S.boxes.get(boxId); if (!b) throw new Error('Box is no longer available.');
+    const next = Object.assign({}, b, { photos: [...(b.photos || [])], updatedAt: Date.now() });
+    for (const p0 of photos) {
+      const p = Object.assign({}, p0, { box: boxId });
+      if (!next.photos.includes(p.id)) next.photos.push(p.id);
+      await putPhotoAndBox(p, next);
+      Object.assign(next, { photos: [...next.photos] }); S.photos.set(p.id, p);
+    }
+    S.boxes.set(boxId, next); trkIdx = null; paceDirty(); render();
   });
 }
 let sorting = false;
@@ -1351,7 +1406,7 @@ async function readBox(id, opts) {
 async function readOnce(b0, labels, items, effort, careful) {
   const MAX = 20;
   const lb = labels.slice(0, MAX), firstN = Math.max(0, Math.min(items.length, MAX - lb.length));
-  const mainP = claude({ system: SYS, prompt: mainPrompt(lb.length, firstN, b0.note, capsDate(TODAY())), effort, careful,
+  const mainP = claude({ system: SYS, prompt: mainPrompt(lb.length, firstN, b0.note, capsDate(b0.day)), effort, careful,
     images: [...lb.map(p => ({ blob: p.blob, max: SIZE.label })), ...items.slice(0, firstN).map(p => ({ blob: p.blob, max: SIZE.inside }))] });
   const extraP = [];
   for (let i = firstN; i < items.length; i += MAX) {
@@ -1402,7 +1457,7 @@ function preOf(boxId) { let x = S.pre.get(boxId); if (!x) { x = { labelKey: '', 
 const labelKeyOf = (labels, effort, note) => labels.map(x => x.id).join(',') + '|' + effort + '|' + (note || '');
 function labelRead(pre, labels, effort, note) {
   const lb = labels.slice(0, 6), lp = lb.find(p => p.lbox) || lb[0];
-  const mainP = claude({ system: SYS, prompt: LABEL_PROMPT(lb.length, capsDate(TODAY()), note), effort, images: lb.map(p => ({ blob: p.blob, max: SIZE.label })) });
+  const mainP = claude({ system: SYS, prompt: LABEL_PROMPT(lb.length, capsDate(b.day), note), effort, images: lb.map(p => ({ blob: p.blob, max: SIZE.label })) });
   // The tracking check never sees the note, so a new note reuses it (a failed check is tried again next time).
   const ck = lb.map(p => p.id + ':' + (p.lbox || '')).join(',') + '|' + effort;
   if (pre.checkKey !== ck || !pre.checkP) {
@@ -1694,7 +1749,7 @@ async function runLinks() {
 async function linkPhotos(b) {
   if (!b || !b.sheetRow || b.photosLinked) return;
   const ph = b.photos.map(id => S.photos.get(id)).filter(Boolean);
-  const ordered = [...ph.filter(p => p.kind === 'label'), ...ph.filter(p => p.kind !== 'label')].slice(0, 15);
+  const ordered = [...ph.filter(p => p.kind === 'label'), ...ph.filter(p => p.kind !== 'label')];
   if (!ordered.length) { await patchBox(b.id, x => { x.photosLinked = true; }); return; }
   S.linking = b.id; render();
   try {
@@ -1702,10 +1757,16 @@ async function linkPhotos(b) {
     // Same picture sizes the reading used, so they're already encoded: nothing to redo on the phone.
     const photos = await Promise.all(ordered.map(p => {
       const lab = p.kind === 'label', label = lab ? `LABEL ${++nl}` : `INSIDE ${++ni}`;
-      return toApiB64(p.blob, lab ? SIZE.label : SIZE.inside).then(b64 => ({ label, name: `${b.day} box ${b.seq} ${caps(b.row.customer).slice(0, 30)} ${label}.jpg`, b64 }));
+      return toApiB64(p.blob, lab ? SIZE.label : SIZE.inside).then(b64 => ({ label, name: `intake ${b.id} ${label}.jpg`, b64 }));
     }));
-    await api('photos', { row: b.sheetRow, expectTracking: b.row.tracking, photos });
-    await patchBox(b.id, x => { x.photosLinked = true; delete x.linkError; });
+    const result = await api('photos', { row: b.sheetRow, expectTracking: b.row.tracking, photos });
+    const byLabel = new Map((result.saved || []).map(x => [x.label, x]));
+    if (ordered.some((p, i) => !byLabel.has(photos[i].label))) throw new Error('Drive did not confirm every photo. Tap Save photos to retry.');
+    for (let i = 0; i < ordered.length; i++) {
+      const p = ordered[i], file = byLabel.get(photos[i].label);
+      p.driveId = file.id; await putPhoto(p);
+    }
+    await patchBox(b.id, x => { x.photosLinked = true; x.savedIds = [...byLabel.values()].map(v => v.id); delete x.linkError; });
     for (const p of ph) { B64.delete(p.blob); CROPS.delete(p.blob); }      // free the phone's memory once a box is done
   } finally { S.linking = null; }
 }
@@ -1821,9 +1882,9 @@ async function loadPics(b) {
       const j = await api('photoGet', { id: pic.id });
       const bytes = Uint8Array.from(atob(j.b64), c => c.charCodeAt(0));
       const { blob, w, h } = await scaleTo(new Blob([bytes], { type: 'image/jpeg' }), 2400, 0.92);
-      const p = { id: uid(), t: Date.now(), blob, w, h, split: false, box: b.id, kind: /LABEL/i.test(pic.label) ? 'label' : 'item', src: 'drive' };
-      await putPhoto(p); S.photos.set(p.id, p);
-      await patchBox(b.id, x => { x.photos.push(p.id); x.picsDone = [...(x.picsDone || []), pic.id]; });
+      const p = { id: uid(), t: Date.now(), blob, w, h, split: false, box: b.id, kind: /LABEL/i.test(pic.label) ? 'label' : 'item', src: 'drive', driveId: pic.id };
+      await attachToBox(b.id, [p]);
+      await patchBox(b.id, x => { x.picsDone = [...(x.picsDone || []), pic.id]; });
     }
   } catch (e) { if (/Unknown request/.test(e.message)) picsOff = true; }
   finally { picsLoading.delete(b.id); }
@@ -2037,7 +2098,7 @@ function cardHtml(b) {
   const m = b.read && b.read.ms;
   if (m) h += `<div class="muted">Read in ${(m.total / 1000).toFixed(1)} s after you finished the box${b.read.ahead ? ' (read ahead while shooting)' : ''} — sorting ${((m.sort || 0) / 1000).toFixed(1)} · reading + tracking check ${((m.read || 0) / 1000).toFixed(1)}` +
     ` · ${b.read.escalated ? 'medium, then high (something looked unsure)' : (b.read.effort || 'high') + ' effort'}${b.read.careful ? ' · careful model' : ''}</div>`;
-  if (b.sheetRow) h += `<div class="muted">✓ In the sheet at row ${b.sheetRow} · ${b.photosLinked ? 'photos linked in AV–BJ' : (S.linking === b.id || LINK.q.includes(b.id) ? 'saving photos…' : (b.linkError ? 'photos not saved yet — tap “Save photos” below' : 'photos waiting to save'))}.</div>`;
+  if (b.sheetRow) { const missed = Math.max(0, b.photos.length - driveSavedIds(b).size); h += `<div class="muted">✓ In the sheet at row ${b.sheetRow} · ${b.photosLinked ? 'photos linked in AV–BJ' : (S.linking === b.id || LINK.q.includes(b.id) ? 'saving photos…' : (b.linkError ? 'photos not saved yet — tap “Save photos” below' : 'photos waiting to save'))}${missed ? ` · ${missed} photo${missed === 1 ? '' : 's'} not saved to Drive` : ''}.</div>`; }
   return h + `</div></article>`;
 }
 const sig = new Map();
@@ -2071,6 +2132,7 @@ function renderList() {
 }
 function renderBar() {
   const n = sendable().length, d = dirtyBoxes().length, u = unlinked().length, btn = $('#sendBtn');
+  if (!S.ready) { btn.textContent = 'Loading…'; btn.disabled = true; btn.dataset.mode = ''; return; }
   const sentToday = allBoxes().some(b => b.day === S.day && b.sheetRow);
   const mode = S.busy ? '' : (n ? 'send' : (d ? 'update' : (u ? 'photos' : '')));
   btn.textContent = S.busy ? `Sending ${S.sending.size || ''}…`.replace('  ', ' ')
@@ -2133,7 +2195,7 @@ $('#pendClear').addEventListener('click', () => { $('#pendConfirm').hidden = fal
 $('#pendClearNo').addEventListener('click', () => { $('#pendConfirm').hidden = true; });
 $('#pendClearYes').addEventListener('click', async () => {
   $('#pendConfirm').hidden = true;
-  for (const p of pendingPhotos()) { await delPhoto(p.id); S.photos.delete(p.id); }
+  for (const p of pendingPhotos()) await dropPhoto(p.id);
   render();
 });
 $('#daySel').addEventListener('change', e => { S.day = e.target.value; render(); syncDay(); });
@@ -2203,7 +2265,7 @@ document.addEventListener('change', e => {
 async function deleteBox(id) {
   const b = S.boxes.get(id); S.confirmDel = null; if (!b) return;
   if (b.sheetRow) ls.set('goneRows', JSON.stringify([...goneRows(), String(b.sheetRow)].slice(-500)));   // its row stays in the sheet: don't bring the card back
-  for (const pid of b.photos) { await delPhoto(pid); S.photos.delete(pid); }
+  for (const pid of b.photos) await dropPhoto(pid);
   await delBoxDb(id); S.boxes.delete(id); trkIdx = null; S.expanded.delete(id); render();
   paceGone(b);                                                         // work meter: its row is still in the sheet, so it stays counted
 }
@@ -2213,6 +2275,7 @@ function openLb(pid) {
   const p = S.photos.get(pid); if (!p) return;
   const b = p.box ? S.boxes.get(p.box) : null;
   S.lb = { pid, box: b ? b.id : null };
+  S.lbDelConfirm = false; $('#lbDel').textContent = 'Remove photo';
   $('#lbImg').src = photoUrl(pid); $('#lbScroll').classList.remove('zoom');
   $('#lbCap').textContent = b ? `Box #${b.seq} · ${p.kind === 'label' ? 'label' : 'inside'} photo · tap to zoom` : 'Tap to zoom';
   $('#lbTools').hidden = !b;
@@ -2246,9 +2309,10 @@ $('#lbKind').addEventListener('click', async () => {
 });
 $('#lbDel').addEventListener('click', async () => {
   if (!S.lb || !S.lb.box) return;
-  const { pid, box } = S.lb; closeLb();
+  if (!S.lbDelConfirm) { S.lbDelConfirm = true; $('#lbDel').textContent = 'Tap again to remove'; return; }
+  const { pid, box } = S.lb; closeLb(); S.lbDelConfirm = false;
+  await dropPhoto(pid);
   await patchBox(box, b => { b.photos = b.photos.filter(x => x !== pid); b.ok = false; });
-  await delPhoto(pid); S.photos.delete(pid);
   if (S.boxes.get(box).photos.length) queueRead(box); else render();
 });
 
@@ -2264,6 +2328,8 @@ function openSettings() {
 }
 async function storageInfo() {
   try { const e = await navigator.storage.estimate(); $('#storeInfo').textContent = `Photos on this phone: ${S.photos.size} · ${Math.round((e.usage || 0) / 1048576)} MB used`; } catch (e) {}
+  $('#storageWarn').hidden = S.storagePersisted !== false;
+  $('#storageWarn').textContent = 'This browser refused storage protection. Add this app to your Home Screen, then keep original photos until the card says they are saved to Drive.';
 }
 $('#gearBtn').addEventListener('click', openSettings);
 $('#setClose').addEventListener('click', () => { $('#settings').hidden = true; });
@@ -2410,14 +2476,40 @@ async function showDevices() {
   } catch (e) { box.textContent = e.message; }
 }
 $('#devListBtn').addEventListener('click', showDevices);
-$('#purgeBtn').addEventListener('click', async () => {
-  const cutoff = Date.now() - 7 * 86400000; let n = 0;
-  for (const b of allBoxes()) {
-    if (!b.sheetRow || !b.photosLinked || b.createdAt > cutoff) continue;   // only photos already saved to Drive
-    for (const pid of b.photos) { await delPhoto(pid); S.photos.delete(pid); n++; }
-    b.photos = []; await putBox(b);
+function driveSavedIds(b) {
+  const known = new Set();
+  for (const id of b.photos || []) { const p = S.photos.get(id); if (p && (p.driveId || p.src === 'drive')) known.add(id); }
+  if (known.size === (b.photos || []).length) return known;
+  if (Array.isArray(b.savedIds) && b.savedIds.length) {
+    const ordered = [...(b.photos || []).map(id => S.photos.get(id)).filter(Boolean).filter(p => p.kind === 'label'), ...(b.photos || []).map(id => S.photos.get(id)).filter(Boolean).filter(p => p.kind !== 'label')];
+    const count = Math.min(ordered.length, b.savedIds.length);
+    for (const p of ordered.slice(0, count)) known.add(p.id);
+  } else if ((b.photosLinked || b.legacySavedCount) && !b.imported) {
+    const ordered = [...(b.photos || []).map(id => S.photos.get(id)).filter(Boolean).filter(p => p.kind === 'label'), ...(b.photos || []).map(id => S.photos.get(id)).filter(Boolean).filter(p => p.kind !== 'label')];
+    for (const p of ordered.slice(0, Math.min(b.legacySavedCount || 15, ordered.length))) known.add(p.id);  // older app versions uploaded only the 15 linked photos
   }
-  $('#storeInfo').textContent = `Deleted ${n} photo${n === 1 ? '' : 's'}.`; render();
+  return known;
+}
+function purgeCandidates() {
+  const cutoff = Date.now() - 7 * 86400000, out = [];
+  for (const b of allBoxes()) if (b.sheetRow && b.createdAt <= cutoff) {
+    const saved = driveSavedIds(b);
+    for (const id of b.photos || []) if (saved.has(id)) out.push({ b, id });
+  }
+  return out;
+}
+$('#purgeBtn').addEventListener('click', async () => {
+  const candidates = purgeCandidates();
+  if (!S.purgeConfirm) {
+    S.purgeConfirm = true; $('#purgeBtn').textContent = `Tap again to delete ${candidates.length} photos`;
+    setTimeout(() => { if (S.purgeConfirm) { S.purgeConfirm = false; $('#purgeBtn').textContent = 'Delete photos of boxes already in the sheet (older than 7 days)'; } }, 10000);
+    return;
+  }
+  S.purgeConfirm = false; let n = 0; const byBox = new Map();
+  for (const { b, id } of candidates) { await dropPhoto(id); n++; if (!byBox.has(b.id)) byBox.set(b.id, b); }
+  for (const b of byBox.values()) { b.photos = (b.photos || []).filter(id => S.photos.has(id)); await putBox(b); }
+  $('#purgeBtn').textContent = 'Delete photos of boxes already in the sheet (older than 7 days)';
+  $('#storeInfo').textContent = `Deleted ${n} photo${n === 1 ? '' : 's'} saved to Drive. Unsaved photos were kept.`; render();
 });
 
 /* ================= boot ================= */
@@ -2428,8 +2520,23 @@ $('#purgeBtn').addEventListener('click', async () => {
     for (const p of photos) S.photos.set(p.id, p);
     for (const b of boxes) { if (b.status === 'reading' || b.status === 'queued') { b.status = 'new'; S.resume = (S.resume || []).concat(b); } S.boxes.set(b.id, b); }
     trkIdx = null;
+    for (const p of [...S.photos.values()]) if (p.box) {
+      const b = S.boxes.get(p.box);
+      if (!b) { p.box = null; await putPhoto(p); }
+      else if (!(b.photos || []).includes(p.id)) await attachToBox(b.id, [p]);
+    }
+    for (const b of allBoxes()) if (b.sheetRow && b.photos.length && driveSavedIds(b).size < b.photos.length) {
+      if (b.photosLinked) { b.legacySavedCount = driveSavedIds(b).size; b.photosLinked = false; await putBox(b); }
+    }
   } catch (e) { notice('This phone’s storage couldn’t be opened. Photos won’t be kept.', true); }
-  try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().then(v => { S.storagePersisted = !!v; if (!$('#settings').hidden) storageInfo(); }).catch(() => {}); } catch (e) {}
+  S.ready = true; resolveReady();
+  $('#nativeCam').disabled = false;
+  $('label[for="nativeCam"] .small').textContent = 'your phone’s own camera — best quality · one photo per tap';
+  $('#camBtn .small').textContent = /iPhone|iPad|iPod/i.test(navigator.userAgent) ? 'preview quality — use PHONE CAMERA for best photos' : 'in-app, fast bursts';
+  $('#camBtn').disabled = !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia;
+  $('#shutter').disabled = false; $('#camDone').disabled = false; $('#camDone').textContent = 'DONE';
+  $('#curFinish').disabled = false; $('#curFinish').textContent = 'Finish this box →';
   render();
   paceBoot();                                          // work meter strip under the header
   tabShow();

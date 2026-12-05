@@ -737,22 +737,33 @@ function updateRow_(req, who) {
   }
 }
 
-/** photos: [{label, name, b64}] → files in the photo folder, links in AV… of the box's row. */
+/** photos: [{label, name, b64}] → files in Drive; only the first 15 get sheet links. */
 function savePhotos_(req, who) {
-  const row = Number(req.row), photos = (req.photos || []).slice(0, 15);
+  const row = Number(req.row), photos = req.photos || [];
   if (!(row >= 2) || !photos.length) return { links: [] };
   const sh = sheetOf_(tabOf_(who));
   if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking)) throw new Error('Sheet row ' + row + ' no longer holds this box.');
   const folder = DriveApp.getFolderById(prop('PHOTO_FOLDER_ID'));
-  const links = photos.map(p => {
-    const blob = Utilities.newBlob(Utilities.base64Decode(p.b64), 'image/jpeg', String(p.name || 'photo.jpg'));
-    return { label: p.label, url: folder.createFile(blob).getUrl() };
+  const saved = photos.map(p => {
+    const name = String(p.name || 'photo.jpg');
+    const found = folder.getFilesByName(name);
+    const file = found.hasNext() ? found.next() : folder.createFile(Utilities.newBlob(Utilities.base64Decode(p.b64), 'image/jpeg', name));
+    return { label: p.label, id: file.getId(), url: file.getUrl() };
   });
+  const links = saved.slice(0, 15);
   const cells = links.map(l => '=HYPERLINK("' + l.url + '","' + l.label + '")');
   while (cells.length < 15) cells.push('');
+<<<<<<< HEAD
   if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking)) throw new Error('Sheet row ' + row + ' changed while photos were uploading. Links were not written.');
   sh.getRange(row, +prop('PHOTO_COL'), 1, 15).setValues([cells]);
   return { links };
+=======
+  withLock_(function() {
+    if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking)) throw new Error('Sheet row ' + row + ' no longer holds this box.');
+    sh.getRange(row, +prop('PHOTO_COL'), 1, 15).setValues([cells]);
+  });
+  return { links, saved };
+>>>>>>> origin/job/photos
 }
 
 /** Run once from the editor (select setup → Run) to approve access and check the key and the sheet. */
