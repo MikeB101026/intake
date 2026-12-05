@@ -27,12 +27,14 @@ async function start({ repo = process.env.REPO || require('path').resolve(__dirn
   build(repo, SITE);
   const srv = await serve(port, SITE);
   const args = fakeCam ? ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] : [];
-  const browser = await chromium.launch({ args });
+  const browser = await chromium.launch({ args, executablePath: process.env.CHROMIUM_PATH || undefined });
   const ctx = await browser.newContext({ viewport: { width: 412, height: 915 }, permissions: ['camera'] });
   const page = await ctx.newPage();
   const errs = [], calls = [];
   page.on('pageerror', e => errs.push('pageerror: ' + e.message));
   page.on('console', m => { if (m.type() === 'error') errs.push('console: ' + m.text()); });
+  await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ status: 200, contentType: 'text/css', body: '' }));
+  await page.route('https://fonts.gstatic.com/**', route => route.fulfill({ status: 200, contentType: 'font/woff2', body: '' }));
   if (linked) await page.addInitScript(() => { localStorage.setItem('backendUrl', 'https://backend.test/exec'); localStorage.setItem('backendToken', 'tok'); });
   await page.route('https://backend.test/**', async route => {
     let body = {}; try { body = JSON.parse(route.request().postData() || '{}'); } catch (e) {}
