@@ -433,7 +433,11 @@ function watchRange_(sh) {
     ss.setNamedRange('WATCH_LIST', r);
   }
   if (r && r.getSheet().getName() !== sh.getName()) throw new Error('The named range WATCH_LIST is not on the main log tab.');
-  if (r) try { PROPS.setProperty('WATCH_RANGE', r.getA1Notation()); PROPS.setProperty('WATCH_START', String(r.getRow())); } catch (e) {}
+  if (r) try {
+    const at = r.getA1Notation(), row = String(r.getRow());
+    if (PROPS.getProperty('WATCH_RANGE') !== at) PROPS.setProperty('WATCH_RANGE', at);
+    if (PROPS.getProperty('WATCH_START') !== row) PROPS.setProperty('WATCH_START', row);
+  } catch (e) {}
   return r;
 }
 function watchStop_() { const w = watchRange_(sheet_()); return (w ? w.getRow() : (+prop('WATCH_START') || 999999)) - 1; }
@@ -445,7 +449,7 @@ function findEnd_(sh, tab) {
   tab = tab || mainTab_();
   const stop = stopOf_(sh, tab), hint = +prop(key_('NEXT_ROW', tab)) || 0;
   if (hint) {
-    let from = Math.max(2, hint - 1);
+    let from = Math.min(Math.max(2, hint - 1), stop);
     for (let hop = 0; hop < 60; hop++) {
       const to = Math.min(from + 300, stop);
       if (to < from) break;
@@ -456,7 +460,7 @@ function findEnd_(sh, tab) {
       if (last === vals.length - 1 && to < stop) { from = to + 1; continue; }
       return { L: from + last, vals: vals.slice(0, last + 1), from };
     }
-    let hi = Math.max(2, hint - 2);
+    let hi = Math.min(Math.max(2, hint - 2), stop);
     for (let i = 0; i < 100 && hi >= 2; i++) {
       const lo = Math.max(2, hi - 59);
       const vals = sh.getRange('B' + lo + ':B' + hi).getDisplayValues();
@@ -493,7 +497,8 @@ function nextFree_(sh, row, n, stop, tab) {
     row += hit + 1;
   }
   if (tab && !isMain_(tab)) throw new Error('The ' + tab + ' tab is full (row ' + stop + '). Add rows at the bottom of that tab.');
-  throw new Error('Not enough empty rows above the watch list block (row ' + (stop + 1) + '). Insert rows in the sheet first.');
+  throw new Error('Not enough empty rows above the watch list block (row ' + (stop + 1) + '). Insert rows above it in the sheet' +
+    (sh.getParent().getRangeByName('WATCH_LIST') ? '.' : ', then name the watch list cells WATCH_LIST (Data → Named ranges).'));
 }
 
 /** Every row logged on one day, from any device or typed by hand (read-only; looks back 500 rows). */
@@ -703,10 +708,20 @@ function updateRow_(req, who) {
     if (!(row >= 2)) throw new Error('Bad row number.');
     const was = sh.getRange(row, 2).getDisplayValue();
     if (alnum_(was) !== alnum_(req.expectTracking)) throw new Error('Sheet row ' + row + ' no longer holds this box. Fix it by hand.');
+    let expectCells = null;
+    if (req.expectCells != null) {
+      if (!Array.isArray(req.expectCells) || req.expectCells.length !== 7) throw new Error('Missing the sheet values checked before this update.');
+      expectCells = req.expectCells.map(v => String(v == null ? '' : v));
+    }
     const c = req.cells, k = dupKey_(c[1]);
     if (k && k !== dupKey_(was)) {
       const d = dupesAll_([String(c[1] || '')], tab, sh, findEnd_(sh, tab).L);
       if (Object.keys(d.hits).length) return { error: dupMsg_(d.info, 'Row ' + row + ' was not changed.'), dupes: d.hits, dupeInfo: d.info, tab };
+    }
+    if (expectCells) {
+      const live = sh.getRange(row, 1, 1, 7).getDisplayValues()[0];
+      if (alnum_(live[1]) !== alnum_(req.expectTracking)) throw new Error('Sheet row ' + row + ' no longer holds this box. Fix it by hand.');
+      if (live.some((v, i) => String(v == null ? '' : v) !== expectCells[i])) throw new Error('Sheet row ' + row + ' changed while it was being checked. Try again.');
     }
     sh.getRange(row, 2).setNumberFormat('@');
     const wt = c[3] === '' || c[3] == null || isNaN(Number(c[3])) ? (c[3] || '') : Number(c[3]);
