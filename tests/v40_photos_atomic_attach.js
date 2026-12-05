@@ -16,7 +16,7 @@ const { start } = require('./h.js');
       IDBDatabase.prototype.transaction = original;
       return { photos:S.boxes.get(b.id).photos.sort(), calls };
     })()`);
-    const parsed = JSON.parse(state);
+    const parsed = typeof state === 'string' ? JSON.parse(state) : state;
     const writes = parsed.calls.filter(c => c.mode === 'readwrite');
     ok = JSON.stringify(parsed.photos) === JSON.stringify(['first','second']) && writes.length === 2 && writes.every(c => JSON.stringify(c.stores.sort()) === JSON.stringify(['boxes','photos']));
     if (t.errs.length) ok = false;
