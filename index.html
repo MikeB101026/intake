@@ -522,6 +522,14 @@ const allPhotosMeta = () => tx('photos', 'readonly', s => reqP(s.getAll()));
 const putBox = b => tx('boxes', 'readwrite', s => { s.put(b); });
 const delBoxDb = id => tx('boxes', 'readwrite', s => { s.delete(id); });
 const allBoxesDb = () => tx('boxes', 'readonly', s => reqP(s.getAll()));
+const BOXWRITE = new Map();
+async function withBoxWrite(id, job) {
+  const before = BOXWRITE.get(id) || Promise.resolve();
+  let done; const gate = new Promise(r => { done = r; }); BOXWRITE.set(id, gate);
+  await before;
+  try { return await job(); }
+  finally { done(); if (BOXWRITE.get(id) === gate) BOXWRITE.delete(id); }
+}
 function putPhotoAndBox(p, b) {
   return idb().then(d => new Promise((res, rej) => {
     const t = d.transaction(['photos', 'boxes'], 'readwrite');
@@ -769,7 +777,7 @@ try {
 } catch (e) { paceFail(); }
 
 async function saveBox(b) { b.updatedAt = Date.now(); S.boxes.set(b.id, b); trkIdx = null; paceDirty(); await putBox(b); render(); }
-async function patchBox(id, fn) { const b = S.boxes.get(id); if (!b) return; fn(b); await saveBox(b); }
+async function patchBox(id, fn) { return withBoxWrite(id, async () => { const b = S.boxes.get(id); if (!b) return; fn(b); await saveBox(b); }); }
 
 /* ================= backend ================= */
 async function api(op, payload) {
@@ -1144,7 +1152,7 @@ $('#pickAll').addEventListener('change', async e => {
     try {
       const { blob, w, h } = await scaleTo(m.f, 2400, 0.9);
       const p = { id: uid(), t: m.t || base + k, blob, w, h, split: false, box: null, kind: null, src: 'gallery' };
-      await putPhoto(p); S.photos.set(p.id, p); added.push(p);
+      added.push(p);
     } catch (err) { notice(/hei[cf]/i.test(m.f.type + m.f.name) ? 'A HEIC photo was skipped. Set the camera to JPEG.' : 'One photo couldn’t be opened and was skipped.', true); }
   }
   if (added.length) { await attachToBox(await currentBox(), added); added.forEach(preSort); }   // all into THIS box
@@ -1200,15 +1208,17 @@ async function newBox() {
   return b;
 }
 async function attachToBox(boxId, photos) {
-  const b = S.boxes.get(boxId); if (!b) throw new Error('Box is no longer available.');
-  const next = Object.assign({}, b, { photos: [...(b.photos || [])], updatedAt: Date.now() });
-  for (const p0 of photos) {
-    const p = Object.assign({}, p0, { box: boxId });
-    if (!next.photos.includes(p.id)) next.photos.push(p.id);
-    await putPhotoAndBox(p, next);
-    Object.assign(next, { photos: [...next.photos] }); S.photos.set(p.id, p);
-  }
-  S.boxes.set(boxId, next); trkIdx = null; paceDirty(); render();
+  return withBoxWrite(boxId, async () => {
+    const b = S.boxes.get(boxId); if (!b) throw new Error('Box is no longer available.');
+    const next = Object.assign({}, b, { photos: [...(b.photos || [])], updatedAt: Date.now() });
+    for (const p0 of photos) {
+      const p = Object.assign({}, p0, { box: boxId });
+      if (!next.photos.includes(p.id)) next.photos.push(p.id);
+      await putPhotoAndBox(p, next);
+      Object.assign(next, { photos: [...next.photos] }); S.photos.set(p.id, p);
+    }
+    S.boxes.set(boxId, next); trkIdx = null; paceDirty(); render();
+  });
 }
 let sorting = false;
 async function sortPending() {
