@@ -1,0 +1,374 @@
+[
+ {
+  "job": "PHOTOS",
+  "lens": "correct",
+  "verified": [
+   {
+    "job": "PHOTOS",
+    "lens": "correct",
+    "title": "labelRead() uses an undefined `b`: every label read-ahead and every high-effort label re-read throws a ReferenceError",
+    "file": "index.html",
+    "line": 1460,
+    "severity": "high",
+    "detail": "V38-2 changed `capsDate(TODAY())` to `capsDate(b.day)` in labelRead(pre, labels, effort, note), but no `b` exists in that scope. The script runs under 'use strict' (line 355) and has no top-level `b`. startLabelRead() therefore throws synchronously on every call. (1) preRead() (line 1482) and notePreRead() (line 1053) throw, so label read-ahead never runs. (2) readAhead() (line 1493) throws, so the fast path always falls back to a full readOnce(), which makes every box slower and costs more. (3) In readBox(), `await startLabelRead(preOf(b0.id), labels, 'high', b0.note).catch(...)` (line 1353) throws before `.catch` can attach, so the outer catch sets status 'error' with readError 'b is not defined' on every box whose first read looked unsure. Reading is broken for those boxes. The parse-only check in DONE-PHOTOS cannot catch this.",
+    "fix": "Give labelRead the box date: add a `day` parameter (startLabelRead(pre, labels, effort, note, day) called with b.day / b0.day), or look it up from the labels (S.boxes.get(labels[0].box).day). Add a test that runs a label read.",
+    "verdict": {
+     "real": true,
+     "severity": "medium",
+     "reason": "The bug is real, but the reviewer overstates its impact. In the committed HEAD of v40-photos, index.html:1460 reads `LABEL_PROMPT(lb.length, capsDate(b.day), note)` inside labelRead(pre, labels, effort, note), and that scope has no `b`. On main the same line uses `capsDate(TODAY())`, so the branch introduced the bug. The script runs under 'use strict' (line 355). It has no top-level `b`, no window.b and no element with id=\"b\". So labelRead, and therefore startLabelRead, always throws a ReferenceError synchronously.\n\nWhat actually happens:\n(1) preRead is called at line 1194 inside a try/catch that swallows errors, so photo sorting keeps working, but no label read-ahead ever starts. startLabelRead sets pre.labelKey before the throw and never sets pre.labelP. notePreRead (line 1053) throws as an uncaught error in the note's change handler, but the note has already been saved by then.\n(2) readAhead is async, so the throw becomes a rejection. Even when it skips startLabelRead because labelKey already matches, pre.labelP is null and it throws 'label read failed'. Line 1349 catches this with `.catch(() => null)`. So any box with a label photo always falls back to the full readOnce, and possibly a second high-effort readOnce. That makes reading slower and more expensive, and it disables v40's fast path for labeled boxes.\n(3) The reviewer is wrong here. The line-1353 path (status 'error' with 'b is not defined') cannot be reached. It needs `r` to be non-null, which needs readAhead to succeed, and readAhead cannot succeed when labels.length > 0. Line 1352 also requires labels.length.\n\nSo boxes still get read correctly through the fallback, and no box ends up in error. The real damage is a performance and cost regression from a dead read-ahead feature, plus a console error. It should be fixed before merge by passing the box day into labelRead (e.g. a `day` parameter from b.day / b0.day), along with a test that runs a label read."
+    }
+   },
+   {
+    "job": "PHOTOS",
+    "lens": "correct",
+    "title": "attachToBox stores a copy, but preSort mutates and saves the stale original (gallery photos are written back to IndexedDB with box:null)",
+    "file": "index.html",
+    "line": 1215,
+    "severity": "high",
+    "detail": "attachToBox now puts `Object.assign({}, p0, {box})` into IndexedDB and S.photos, but every caller then calls preSort(p) on the original object (shoot line ~1001, nativeCam, __nativeShot, gallery line 1158). preSort sets p.kind and calls putPhoto(p) on that original (line 1193). For gallery photos the original still has `box: null` (line 1155), so the sort result overwrites the IndexedDB record with box:null while box.photos still lists the photo. The record is only fixed if readBox later re-classifies and saves the S.photos copy. If iOS kills the PWA first (the box is still being shot), the next start shows the photo both in the box and in Unsorted, because pendingPhotos() filters !p.box and boot repair only handles p.box set. 'Clear pending' (pendClearYes -> dropPhoto) then deletes a photo that belongs to a box, and sortPending would put it into a second box. For camera, phone and native photos the in-memory copy never gets its kind. Read-ahead sees no labels and readBox classifies every photo again. A manual 'Make it a label' made before the sort finishes is overwritten in IndexedDB by the AI's kind.",
+    "fix": "Have attachToBox update the caller's objects in place (p0.box = boxId; S.photos.set(p0.id, p0)) instead of cloning, or return the stored objects and call preSort on those (attachToBox(...).then(stored => stored.forEach(preSort))).",
+    "verdict": {
+     "real": true,
+     "severity": "high",
+     "reason": "I tried to refute this and could not. In C:\\Users\\wildr\\SideProjects\\v40-photos\\index.html, attachToBox (lines 1210-1222) stores `Object.assign({}, p0, {box: boxId})` in IndexedDB and in S.photos. It never changes the caller's object. Every caller then passes that original object to preSort: shoot at 1001/1003, nativeCam at 1105/1106, __nativeShot at 1132/1133 and gallery at 1158.\n\npreSort (1184-1200) sets kind, trk4 and lbox on the original object and then calls putPhoto(p) at 1193:\n- **Gallery photos:** the original was built with `box: null` (1154), so the sort overwrites the stored record with box:null while box.photos still lists the photo. pendingPhotos() (568) filters on !p.box, so after a restart the photo shows in Unsorted as well as in the box. Boot repair (2469) only checks photos where p.box is set, so it does not fix this. 'Clear pending' (2145) would then delete a photo that belongs to a box, and sortPending (1235) could put it into a second box.\n- **Read-ahead for gallery photos:** preRead(p) is also called on the original, and it returns early on !p.box (1477). So read-ahead never starts for gallery imports.\n- **Camera, phone and native photos:** the copy in S.photos never gets its kind. preRead looks up labels through S.photos.get(id).kind (1481), finds none, and readBox has to classify the photos again.\n- **Manual 'Make it a label':** that change goes to the copy in S.photos. The `if (p.kind)` checks at 1188 and 1190 look at the original, so the AI result overwrites the manual choice in IndexedDB.\n\nThis is a regression from the branch. On main, attachToBox (700-islands-intake index.html:1161-1162) set `p.box = boxId` on the caller's object, so it and the stored record were the same object. The suggested fix is correct: update p0 in place, or return the stored copies and run preSort on those."
+    }
+   },
+   {
+    "job": "PHOTOS",
+    "lens": "correct",
+    "title": "Stable Drive names are positional (LABEL n / INSIDE n), so a retry can reuse the wrong file and mark an un-uploaded photo as saved, after which purge deletes it",
+    "file": "index.html",
+    "line": 1735,
+    "severity": "high",
+    "detail": "BACKEND-5: names are `intake ${b.id} ${label}.jpg`, where the label is LABEL/INSIDE plus a running counter over the current order and kinds. savePhotos_ (backend/Code.gs:708-709) reuses any file with that name and does not upload the new bytes. Scenario: the first upload saves all files in Drive but the reply is lost (timeout or no signal), so linkError is set. Before the retry the operator removes INSIDE 1 in the viewer, or toggles a photo with 'Make it inside / a label'. On retry each photo's position shifts by one: the old INSIDE 2 is now named INSIDE 1 and gets the removed photo's file, and so on. The last photo's bytes are never uploaded. linkPhotos still copies each returned id into p.driveId (line 1742), so driveSavedIds counts every photo as saved. Settings purge then deletes the photo that is not in Drive, and the sheet links point at the wrong pictures.",
+    "fix": "Key the Drive name on the photo's own id (e.g. `intake ${b.id} ${p.id}.jpg`) and keep LABEL/INSIDE only as the link text. That way reuse-by-name can only ever match the same photo.",
+    "verdict": {
+     "real": true,
+     "severity": "medium",
+     "reason": "I tried to refute this and couldn't. The bug is real, but one part of the reviewer's story is wrong.\n\nWhat the code does:\n- In v40-photos/index.html:1731-1735, linkPhotos names each file `intake ${b.id} LABEL n` or `INSIDE n`. The number is a counter over the box's current photo order and kinds, so it says nothing about which photo it is.\n- In backend/Code.gs:707-709, savePhotos_ reuses any file in the folder with that name. When it finds one, it throws away the new bytes.\n- In index.html:1738-1742, each returned file id is written into p.driveId by label. driveSavedIds (line 2427) then counts every one of those photos as saved, and purgeCandidates and the purge button (lines 2439-2456) delete their only copy on the phone.\n- Editing photos is still possible in the window. A box that is already in the sheet but not yet linked still shows its thumbnails (thumbHtml in the card, line 2019/2035). The lightbox's Remove (lines 2256-2262) and \"Make it inside / a label\" (lines 2250-2255) have no sheetRow or photosLinked guard. Neither one clears linkError or any per-box upload state, so the next \"Save photos\" or automatic retry renumbers the photos and matches the old files by name.\n\nWhere the reviewer is wrong: if the first call really saved every file and only the reply was lost, every photo's bytes are still in Drive. The photo that loses its link sits in an orphan file (for example the old `INSIDE n`), so purging it does not lose it. What actually goes wrong in that case is that the sheet links (AV-BJ) and p.driveId point at the wrong pictures. After a removal, one link points at the photo the operator deleted. After a toggle, a label is listed as inside, and one photo has no link at all.\n\nWhere it does cause real loss: when the first attempt uploads only some of the files and then fails, for example on an Apps Script timeout, a quota error, or a client timeout partway through the loop. Say INSIDE 1..k were created, then INSIDE 1 is removed or toggled, then the retry runs. INSIDE 1..k reuse the old files, INSIDE k+1 onward get the bytes of the photos after them, and the photo that used to be INSIDE k+1 is never uploaded. It still gets a driveId, so it counts as saved and the purge deletes it for good.\n\nA plain retry with no edit in between is safe, because the names come out the same. It takes a failure plus an edit before the retry, which is uncommon, so I'm rating it medium rather than high. The proposed fix is correct and small: put the photo's own id in the file name (`intake ${b.id} ${p.id}.jpg`) and keep LABEL/INSIDE n only as the link text. Then a name match can only ever find the same photo."
+    }
+   },
+   {
+    "job": "PHOTOS",
+    "lens": "correct",
+    "title": "driveSavedIds savedIds fallback guesses saved photos by position, so purge can delete a photo that was never uploaded",
+    "file": "index.html",
+    "line": 2429,
+    "severity": "high",
+    "detail": "When any photo in a box lacks driveId, driveSavedIds marks the first `savedIds.length` photos in label-first order as saved, in addition to the ones that really have a driveId. Scenario: a sent box with all photos linked; the operator uses '+ Camera' on its card (available on sent cards, line 2037) and adds a label photo. attachToBox does not reset photosLinked, so the photo is never uploaded. The fallback puts the new label photo first in `ordered`, slices n-1 entries and marks it saved. The card shows 0 unsaved, the boot loop (line 2474) sees size == length and does not relink, and purge after 7 days deletes the only copy. This breaks the owner decision that 'Delete photos' only ever deletes photos confirmed in Drive.",
+    "fix": "Count only photos with p.driveId (or src 'drive') as saved, and use the positional fallback only for genuinely legacy boxes (no savedIds and v39-linked). Also reset photosLinked (and queue a link) when attachToBox adds a photo to a box with sheetRow.",
+    "verdict": {
+     "real": true,
+     "severity": "high",
+     "reason": "I tried to refute this and couldn't. I read the code in C:\\Users\\wildr\\SideProjects\\v40-photos\\index.html and the reported path is real.\n\n1. Every photo that linkPhotos uploads gets a p.driveId (lines 1740-1743), and the box gets photosLinked=true plus savedIds of length N (line 1744).\n2. The '+ Camera' button is on every card, including sent ones (line 2037). It calls openCamera(id), and the new photo is added through attachToBox (lines 1210-1221). attachToBox never resets photosLinked and never queues a link. Nothing else in the file sets photosLinked=false after an attach. The only places that do are 2177 (un-send) and 2475 (boot). Pressing DONE (line 1084) only calls queueRead. updateRows (lines 1923 and on) only writes cells and never relinks.\n3. In driveSavedIds, the real driveId check gives N of the N+1 photos, so the code falls into the savedIds branch (line 2429). That branch sorts photos label-first and marks the first N as saved. A new label photo lands among the label entries, ahead of the inside photos. The slice then includes it and leaves out an old inside photo, but that old photo is already counted through its driveId. Result: size == N+1, and the never-uploaded photo counts as saved. (A new inside photo sorts last and escapes. Only a new label-type photo triggers this.)\n4. Because of that, the card shows no 'not saved' count (line 2051). The boot check at 2474 sees size == length, so it never resets photosLinked, and line 2495 never relinks the box. purgeCandidates (lines 2439-2446) then lists the photo, and the purge handler deletes it with dropPhoto. That photo is the only copy.\n\nIt's worse than the report says. The 7-day cutoff is based on b.createdAt, the box's creation time, not the photo's. So if the box is already older than 7 days, a label photo added today can be deleted on the very next purge.\n\nThe positional fallback also isn't needed for anything. main has neither savedIds nor driveId (0 matches in 700-islands-intake\\index.html). Any box with savedIds was linked by this branch, so all of its uploaded photos already carry a driveId. The fallback only changes the result when a photo was never uploaded, which is exactly the wrong case.\n\nThe suggested fix is right:\n- count a photo as saved only if it has a driveId or src 'drive', and keep the positional guess for legacy boxes with no savedIds;\n- in attachToBox, when the box has a sheetRow, set photosLinked=false and queue a link.\n\nI rated it high because it permanently deletes a photo that only exists on the phone, and it breaks the owner's rule that purge deletes only photos confirmed in Drive."
+    }
+   }
+  ],
+  "lows": [
+   {
+    "title": "linkPhotos re-puts a photo that was removed during the upload, so it comes back on the next start",
+    "file": "index.html",
+    "line": 1742,
+    "severity": "low",
+    "detail": "After the multi-second api('photos') call, linkPhotos runs `p.driveId = file.id; await putPhoto(p)` on every photo captured before the call. If the operator removed one in the viewer meanwhile (dropPhoto deletes it from IndexedDB and S.photos), putPhoto writes it back with p.box set. The boot repair (line 2479-2482) then re-attaches it to the box, so a deleted photo reappears.",
+    "fix": "Skip photos where `!S.photos.has(p.id)` before putPhoto, and update the stored object (S.photos.get(p.id)), not the captured reference."
+   },
+   {
+    "title": "QUICK CAM stalled-preview check misses frozen frames, and every grab failure is reported as 'storage full'",
+    "file": "index.html",
+    "line": 980,
+    "severity": "low",
+    "detail": "RELIAB-5 says QUICK CAM never saves a stalled frame. frameGrab checks only track.readyState === 'live' and video.readyState >= 2. On iPhone, after an interruption (Control Center, a call, app switch) the track is often muted or the video paused while readyState stays 'live'/4. The last non-black frame is then saved as a new photo, because neither track.muted nor v.paused is checked. The RELIAB-6 visibility handler (line 1088) only re-requests the wake lock and never restarts a dead stream. When frameGrab does throw ('camera paused' or 'preview is black'), shoot's catch (line 1005) shows 'Photo NOT saved: phone storage full?', which sends workers after the wrong cause.",
+    "fix": "Also reject when CAM.track.muted or v.paused/v.ended, restart the camera (or v.play()) on visibilitychange when the track has ended, and show a camera-specific message for grab errors instead of the storage-full text."
+   },
+   {
+    "title": "loadPics split the atomic attach + picsDone update, so a crash between them re-imports the photo",
+    "file": "index.html",
+    "line": 1862,
+    "severity": "low",
+    "detail": "main pushed the photo id and picsDone in one patchBox. Now attachToBox commits the photo and box, then a separate patchBox adds picsDone. If the app closes between the two writes, the next loadPics downloads the same Drive pic again and attaches a duplicate photo.",
+    "fix": "Set picsDone inside the same write: let attachToBox accept an extra box mutator, or add pic.id to `next.picsDone` before putPhotoAndBox."
+   },
+   {
+    "title": "Gallery import save failure gives no red notice and leaves the progress text stuck",
+    "file": "index.html",
+    "line": 1158,
+    "severity": "low",
+    "detail": "RELIAB-3 asks for a red 'Photo NOT saved' message on a failed save. In the gallery handler, attachToBox (which now does every IndexedDB write) is awaited with no try/catch. A quota error becomes an unhandled rejection: 'Saving N photos…' stays on screen and no notice appears. Photos already committed in the loop are missing from the in-memory box (S.boxes.set runs only after the loop) until the next start's repair.",
+    "fix": "Wrap the gallery attach in try/catch, show the red 'Photo NOT saved: phone storage full?' notice, and update S.boxes after each successful putPhotoAndBox."
+   }
+  ],
+  "dropped": 4
+ },
+ {
+  "job": "PHOTOS",
+  "lens": "compat",
+  "verified": [
+   {
+    "job": "PHOTOS",
+    "lens": "compat",
+    "title": "The backend now reuses Drive files by name, which hands v39 phones another box's photo",
+    "file": "backend/Code.gs",
+    "line": 708,
+    "severity": "high",
+    "detail": "savePhotos_ now runs folder.getFilesByName(name) on every request and returns any existing file with that name instead of uploading the photo. Phones still on v39 name their files `${b.day} box ${b.seq} ${CUSTOMER first 30 chars} LABEL 1.jpg` (main index.html linkPhotos). seq is counted per device per day (newBox: 1 + max seq of this device's boxes), so two phones (per-person tabs, MARC/MBS) produce the same name for box #3 of the same day when the customer is the same or still blank. The same phone can also reuse a seq after the newest box is deleted. When that happens the backend skips the upload, writes the OTHER box's photo link into this row's AV-BJ and returns it as saved. The v39 phone then marks the box photosLinked, so its own purge later deletes the only copy of the real photo. This changes behaviour for old request shapes, which RULES.md forbids.",
+    "fix": "Reuse an existing file only for the new unique names. Gate it on a new request field (e.g. req.reuse === true, or names starting with 'intake <boxId>') that v40 sends, and keep createFile-always for requests that lack the field (v39 phones).",
+    "verdict": {
+     "real": true,
+     "severity": "high",
+     "reason": "I tried to refute this and couldn't. Each step of the claim matches the code.\n\n1. **The backend change.** In C:\\Users\\wildr\\SideProjects\\v40-photos\\backend\\Code.gs, lines 707-709, savePhotos_ now runs `folder.getFilesByName(name)` on every request. If a file with that name exists, it returns that file and never decodes or uploads the new photo. No request field gates this. Main's backend (C:\\Users\\wildr\\SideProjects\\700-islands-intake\\backend\\Code.gs:706-708) always calls createFile.\n\n2. **v39 names can collide.** v39 phones (main index.html:1680) still send names like `${b.day} box ${b.seq} ${caps(customer).slice(0,30)} LABEL n.jpg` (or INSIDE n).\n   - seq comes from the phone's own boxes for that day (index.html:1155, `1 + max seq`), so each phone counts on its own.\n   - Every tab uses one shared folder (`prop('PHOTO_FOLDER_ID')`), so files from different people's phones and tabs end up side by side.\n   - Two phones on the same day, at the same box number, with the same first 30 characters of the customer name, produce the same file name. Common repeat customers and the shared \"NO NAME ON LABEL\" make that plausible.\n   - One phone can also reuse a seq after its newest box is deleted, and the next box may have the same customer.\n\n3. **What a collision does.** The backend writes the other box's file link into this row's AV-BJ and reports the photos as saved. The phone sets photosLinked=true (index.html:1683). Its purge (index.html:2362) only deletes photos from boxes marked photosLinked, so it later deletes the only copy of the real photo. The loss is silent.\n\n4. **It breaks the branch rule.** C:\\Users\\wildr\\SideProjects\\v40-photos\\review\\v40\\RULES.md:15-16 says backend changes must keep working with v39 phones: old request shapes keep their old answers. This change gives old requests a different answer.\n\n**What limits it:** it only affects v39 phones still in use after the backend is deployed, and it needs a real name match. v40 sends `intake ${b.id} ${label}.jpg` (v40 index.html:1735), and box ids are unique, so reusing by name is safe for v40 requests.\n\n**Fix:** only look for an existing file when the request carries a v40 marker, such as names starting with `intake ` or an explicit `req.reuse` field. Requests without it should keep calling createFile every time."
+    }
+   },
+   {
+    "job": "PHOTOS",
+    "lens": "compat",
+    "title": "labelRead uses an undefined variable `b`, so every label read-ahead throws",
+    "file": "index.html",
+    "line": 1460,
+    "severity": "high",
+    "detail": "The V38-2 change replaced capsDate(TODAY()) with capsDate(b.day) inside labelRead(pre, labels, effort, note), but no `b` exists in that scope (and there is no global `b`). Every call throws a ReferenceError: from preRead (inside preSort's try, so it fails silently), from notePreRead (not caught; an error on every note edit) and from readAhead. startLabelRead sets pre.labelKey before the throw, so readAhead does not restart the read, and it finds pre.labelP null and throws 'label read failed'. Every label box then falls back to the full read (readBox line ~1349): the read-ahead speed-up is gone and contents are read with Claude twice. This hits the live app as soon as the branch merges, and the SPEED job is editing the same line (fast mode only for waiting reads).",
+    "fix": "Pass the box day in, e.g. labelRead(pre, labels, effort, note, day) with capsDate(day || TODAY()), and update startLabelRead, preRead, notePreRead and readAhead to pass b.day / b0.day.",
+    "verdict": {
+     "real": true,
+     "severity": "high",
+     "reason": "I tried to refute this and could not. In C:\\Users\\wildr\\SideProjects\\v40-photos\\index.html, line 1458 defines `function labelRead(pre, labels, effort, note)`. Line 1460 calls `LABEL_PROMPT(lb.length, capsDate(b.day), note)`, but `b` is not a parameter or a local in that function, and nothing in its enclosing scope defines it. Every `b` in the file is a block-scoped const or let inside some other function: lines 780, 1013, 1030, 1050, 1108, 1205, 1478 and others. There is no top-level `b` and no element with id or name \"b\", so `window.b` does not exist either. The diff against main shows the branch changed `capsDate(TODAY())` to `capsDate(b.day)`; main's line 1405 still uses TODAY(). So the branch introduced this.\n\nEvery call to labelRead throws a ReferenceError synchronously, inside startLabelRead (line 1473) and after line 1472 has already set pre.labelKey. Effects:\n1) preRead (line 1482) and notePreRead (line 1053) never start a label read-ahead. notePreRead is not inside a try, so the error is uncaught on every note change once a label has been sorted.\n2) readAhead (line 1493) either throws when it calls startLabelRead, or finds the label key already matching and pre.labelP still null, so `lab` is null and line 1497 throws 'label read failed'. readBox catches that (line 1350) and falls back to readOnce, the full read.\n\nThe app still works because of the fallback, but on every box that has a label the read-ahead speed-up is gone and contents photos are read twice (once ahead, again in the full read). Separately, the high-effort escalation at line 1353 is also broken, but it only runs after readAhead succeeds, which no longer happens for boxes with labels.\n\nThe suggested fix is correct: pass the box's day into labelRead and use `capsDate(day || TODAY())`, threading b.day / b0.day through startLabelRead and its callers."
+    }
+   },
+   {
+    "job": "PHOTOS",
+    "lens": "compat",
+    "title": "The new app against the live v10 backend never confirms photos and keeps making duplicate Drive files",
+    "file": "index.html",
+    "line": 1739,
+    "severity": "high",
+    "detail": "linkPhotos now throws 'Drive did not confirm every photo' unless the response has `saved`. The live backend v10 only returns {links}, keeps only the first 15 photos, and creates new files on every call. If the v40 app reaches phones before the backend is redeployed, every box fails all 4 automatic tries in runLinks. Each try still creates up to 15 new Drive files and rewrites AV-BJ, so that is up to 60 duplicates per box, plus more on every 'Save photos' tap, and photosLinked never becomes true. VERSION stays 10 (Code.gs:71), so the app cannot tell which backend it is talking to.",
+    "fix": "Bump the backend VERSION (e.g. 11) with this change. In linkPhotos, check backendV() >= 11 before sending more than 15 photos and before requiring `saved`; with an older backend keep v39 behaviour (first 15, success = no error). Note in DONE-PHOTOS that the backend must be deployed before the app.",
+    "verdict": {
+     "real": true,
+     "severity": "high",
+     "reason": "I could not refute it. The code confirms the claim, and one more path makes it worse. In the worktree, index.html:1738-1739 builds byLabel from `result.saved || []` and throws 'Drive did not confirm every photo' unless every label is there. The live backend on main (700-islands-intake/backend/Code.gs savePhotos_) is VERSION 10 (line 71). It does `.slice(0, 15)`, always calls `folder.createFile`, and returns only `{ links }`. With no `saved`, byLabel is empty, so every call throws, even after Drive files were created and AV-BJ was rewritten. runLinks (index.html:1716) tries 4 times, so up to 60 new files per box. It then sets linkError, and every 'Save photos' tap adds 4 more tries. The branch's Code.gs leaves `const VERSION = 10`, and linkPhotos never calls backendV(), so the app cannot tell an old backend from a new one. Worse: at boot (index.html:2474-2475), any box v39 already linked that has more than 15 photos gets photosLinked=false, and line 2495 queues it again. So after the app update, old boxes also hit this failure against v10 and pile up duplicates without anyone tapping anything. DONE-PHOTOS.md says 'No version bump was made' and does not say the backend must be deployed first. RULES.md says the live backend is v10, and its version rule covers only sw.js CACHE, so it does not forbid bumping the backend VERSION. Nothing in the code enforces deploying the backend first. The suggested fix is right: bump the backend VERSION to 11, check backendV() >= 11 in linkPhotos before sending more than 15 photos or requiring `saved`, and keep v39 behaviour otherwise. Also record the deploy order in DONE-PHOTOS. A separate note: even with the new backend, v39 boxes that get queued again upload under new file names (`intake <id> LABEL n.jpg` instead of v39's `<day> box <seq> <customer> ...`). So the first 15 photos of those boxes are uploaded to Drive a second time rather than reused."
+    }
+   },
+   {
+    "job": "PHOTOS",
+    "lens": "compat",
+    "title": "After a partial upload, retries can link a Drive file to the wrong photo, and purge then deletes a photo that is not in Drive",
+    "file": "index.html",
+    "line": 1735,
+    "severity": "medium",
+    "detail": "Retry dedupe works by name: `intake ${b.id} ${label}.jpg`, where the label (LABEL n / INSIDE n) is the photo's position in today's order, not the photo itself. Example: an upload times out after Drive has saved INSIDE 1..3, then the worker removes a photo (lbDel) or changes one between label and inside (lbKind) before the retry. Every later photo shifts down one number. On the retry, getFilesByName (Code.gs:708) returns the old file for each reused name, so p.driveId points at a different photo's file. driveSavedIds then counts those photos as saved, and purgeCandidates/Delete photos removes the only local copy. With no 15-photo cap, long uploads that time out are now more likely (see the runtime finding), which makes this case more likely.",
+    "fix": "Name files after the photo, e.g. `intake ${b.id} ${p.id}.jpg`, and send the display label separately. The backend matches by name for dedupe and uses `label` only for the HYPERLINK text and the result mapping (or return the name and map by name).",
+    "verdict": {
+     "real": true,
+     "severity": "medium",
+     "reason": "I tried to refute this and couldn't. The code confirms it, and the branch introduced it: main has no name-based dedupe (no getFilesByName, no driveSavedIds).\n\nHow it happens:\n1. index.html:1734-1735 names each file after its position in the current order, `intake ${b.id} LABEL n.jpg` or `INSIDE n.jpg`, counted over labels first and then inside photos. The photo's own id is not in the name.\n2. backend/Code.gs:707-710 calls getFilesByName(name). If a file with that name exists, it returns that file and does not upload the new bytes.\n3. index.html:1738-1742 maps the reply back by label and sets p.driveId. Every photo in the order is reassigned, including ones that already had a correct driveId.\n\nCan the order change between tries? Yes:\n- The lightbox tools (openLb, line 2227) show for any box, including one already in the sheet.\n- \"Remove photo\" (lbDel, 2256), \"Make it a label/inside\" (lbKind, 2250) and Move (lbMoveBtn, 2238) all change b.photos or p.kind, which renumbers the later photos.\n- A failed upload stays unlinked (photosLinked false). Retries come from runLinks (1716), the \"Save photos\" tap, and the boot re-check (2474-2475).\n- A timeout in the app does not stop Apps Script, so Drive can already hold the first few files when the retry runs.\n- The un-send/re-send path (2177) also reuses b.id with a possibly different photo order.\n\nWhat goes wrong after the shift:\n- A photo whose bytes never reached Drive gets another photo's file id. driveSavedIds (2427) counts it as saved.\n- purgeCandidates (2439-2443) then lists it, and the purge button (2455) deletes the only local copy.\n- The sheet HYPERLINK for that label also opens the wrong picture.\n\nWhy medium and not high: it needs a partial or timed-out upload plus an edit before the retry, and the photo is only lost after a confirmed purge of boxes older than 7 days. Still, it silently destroys data. The fix the reviewer suggested works: name each file after the photo (p.id) and send the label only as display text."
+    }
+   }
+  ],
+  "lows": [
+   {
+    "title": "Legacy purge guesses which photos v39 saved from today's order, so it can delete one that was never uploaded",
+    "file": "index.html",
+    "line": 2435,
+    "severity": "low",
+    "detail": "For boxes without per-photo driveId, driveSavedIds treats the first legacySavedCount (or 15) photos of today's labels-first order as saved. v39 picked its 15 by the kinds at upload time. If a photo's label/inside kind was changed after upload (lbKind works on sent boxes and does not reset photosLinked), a photo that was the 16th and never uploaded can now be in the first 15. The Settings purge then deletes it.",
+    "fix": "For legacy boxes, purge only when b.photos.length <= 15 (all of them were uploaded). Otherwise keep the photos until the v40 upload has set driveId on each one."
+   },
+   {
+    "title": "Check-then-create in Drive runs outside the lock, so two saves of the same box at once still make duplicates",
+    "file": "backend/Code.gs",
+    "line": 708,
+    "severity": "low",
+    "detail": "The getFilesByName then createFile step runs without a lock. Two requests for the same box at the same time (two devices showing the same imported box, or a timed-out request still running on Google's side while the client retries) both find nothing and both create the file. The BACKEND-5 'never extra copies' goal holds only for requests that run one after another. Also, DriveApp name searches are understood to include trashed files; this was not checked here. If so, a photo file someone deleted in Drive would be reused and reported to the phone as saved.",
+    "fix": "Hold a short per-box lock (or the script lock, per photo) around the find-or-create step, and skip files where file.isTrashed() is true."
+   },
+   {
+    "title": "Overlapping edits with the UI and TESTS jobs (cardHtml, Settings, camera buttons, tests/h.js, .gitignore)",
+    "file": "index.html",
+    "line": 2051,
+    "severity": "low",
+    "detail": "Places where both changes edit the same code and will need resolving by hand: (1) PHOTOS rewrote the cardHtml sheetRow status line (2051); JOB-UI restyles cardHtml (LAYOUT-3). (2) PHOTOS added #storageWarn to Settings (297) and changes the purge button; UI reorders Settings (LAYOUT-4) and resizes camera NEXT BOX/DONE (LAYOUT-2), while PHOTOS changes the #camDone/#shutter markup and the boot code sets their text (2481-2484). (3) UI adds a second PHONE CAMERA button (LAYOUT-1) that PHOTOS' 'Loading…' gating does not cover; only #nativeCam is disabled. (4) PHOTOS adds tests/h.js and .gitignore; JOB-TESTS also brings h.js into tests/, with a fake backend that must match live v10 and so returns no `saved`. That is an add/add conflict, and if TESTS' h.js wins, the v40_photos_* tests that expect `saved` break. (5) The S state object line (550) and renderBar (2083) are shared by all jobs.",
+    "fix": "Merge PHOTOS after UI, or note these places for the merger. Keep one tests/h.js whose fake backend supports both the v10 reply and the new `saved` reply (by version). Make sure UI's new camera button also waits for READY."
+   }
+  ],
+  "dropped": 4
+ },
+ {
+  "job": "SPEED",
+  "lens": "correct",
+  "verified": [
+   {
+    "job": "SPEED",
+    "lens": "correct",
+    "title": "A box's sort batch that is never flushed makes readBox wait forever, and with PARALLEL=1 that stops every later read",
+    "file": "index.html",
+    "line": 1304,
+    "severity": "high",
+    "detail": "preSort (1166-1171) now only puts each photo in sortBatches[p.box] and sets S.sortP[p.id] to a promise. That promise resolves only when flushSort(boxId) runs, and flushSort is called in just three places: finishCurrent (1013), releaseCurrent (1005, and only when the box is S.current), and camDone (1067). Several paths add photos and never flush. (1) '+ Camera' on an existing card (openCamera(id), so CAM.target is set) followed by Close: camClose (1063) does not flush. (2) A day rollover: currentBox (998) swaps S.current to a new box without releaseCurrent. attachToBox (1203) sets the box's status to 'new'. So the next visibilitychange or online event (the readWaiting listeners added at 2304-2305), or a tap on 'Read again' (releaseCurrent returns false for a box that is not current, so flushSort is skipped), queues the box. readBox then runs `await Promise.all(ph.map(p => S.sortP.get(p.id)))` on a promise that never resolves. The box stays 'reading' forever. Because PARALLEL = 1 (1255), pump never starts another read for the rest of the session, so no box can be read or sent. DONE-SPEED.md says 'The camera-add path flushes its target box too', but that is only true for DONE.",
+    "fix": "Do not let readBox wait on an unflushed batch. At the top of readBox, call flushSort(id) for the box before waiting on S.sortP. Also flush in camClose when CAM.target is set, and flush the old box in currentBox when S.current is replaced. Better still, sort right away (see the PERF-4 finding).",
+    "verdict": {
+     "real": true,
+     "severity": "high",
+     "reason": "I could not refute it; the code works as the reviewer describes. In C:\\Users\\wildr\\SideProjects\\v40-speed\\index.html, preSort (1166-1171) gives each photo a promise in S.sortP. That promise resolves only in the finally block of flushSort (1188). flushSort is called only from releaseCurrent (1005, and only when id === S.current), finishCurrent (1013) and camDone (1067). Nothing else flushes a batch: there is no timeout (batch.timer is never used) and readBox does not flush. Concrete path: tap '+ Camera' on a card (case 'cam' at 2140 calls openCamera(id), so CAM.target is set). shoot (984-988) attaches the photo to that box, attachToBox sets status 'new' (1203), and preSort adds the photo to sortBatches[target]. Then tap Close: camClose (1063) only calls closeCamera and render, so nothing flushes. After that, any of these queues the box: readWaiting on the next visibilitychange or online event (2298 matches status 'new' and b.id !== S.current), 'Read again' (2139, where releaseCurrent returns false for a box that is not current), a note edit on the card (2194), or a lightbox move, flip or delete (2238-2252). readBox then sets status 'reading' (1301) and blocks at 1304 waiting for a promise that never settles. The day-rollover path is also real. currentBox (998) replaces S.current with a new box and never flushes the old one, and readWaiting later queues the old box because it is 'new' and no longer current. Since PARALLEL = 1 (1255), S.active stays full and pump (1275) never starts another read. Every later Finish, Read again or auto-send is stuck until the app is reloaded (sortBatches and sortP live only in memory). '+ Camera' then Close is an ordinary thing to do, so this will happen in real use. The fix should call flushSort(id) at the top of readBox before line 1304, flush CAM.target in camClose, and flush the old box in currentBox."
+    }
+   },
+   {
+    "job": "SPEED",
+    "lens": "correct",
+    "title": "PERF-4/BACKEND-7 done wrong: read-ahead while shooting was removed and sorting now waits for Finish, so the worker waits longer",
+    "file": "index.html",
+    "line": 1166,
+    "severity": "high",
+    "detail": "preRead (the read-ahead started per photo while shooting) was deleted, and preSort no longer sorts. Every photo is held until Finish/DONE, then one classify call runs, and only after it finishes do the label and item reads start (readAhead at 1334 now starts all reads at Finish time). review/verified.json PERF-4 says explicitly: 'Leave as is ... group only photos that are already waiting ... Do not add a delay before sorting', and notes that a collection window 'would slow down read-ahead, the thing the warehouse flow depends on'. The owner's decision (DECISIONS.md) and JOB-SPEED BACKEND-7 say reads done ahead while shooting should use NORMAL speed, not be dropped. Now the whole sort and read runs after Finish, which makes the owner's main complaint ('read takes too long') worse. The comment at 1333 ('reusing any label read begun while shooting') is now false, because nothing is started while shooting. The DONE numbers (4 requests down to 1) count round trips only, not the time the worker waits.",
+    "fix": "Restore the per-photo preSort and preRead pipeline. Pass waiting:false (normal speed) for reads ahead and waiting:true only for Finish and Read again. If batching is still wanted, group only photos that are already queued, with no wait window.",
+    "verdict": {
+     "real": true,
+     "severity": "high",
+     "reason": "I checked the code in C:\\Users\\wildr\\SideProjects\\v40-speed\\index.html against main and the claim holds up.\n\n1. On main, preSort sent one quick sort request per photo. When that finished, preRead(p) started that photo's label or item read while the worker kept shooting (main lines 1140-1145 and 1421-1429). On this branch, preSort (line 1166) only adds the photo to sortBatches and starts nothing. preRead is deleted.\n2. The held photos are sent only by flushSort. Its only callers are lines 1005 and 1013 (Finish, or a card button that finishes the box) and line 1067 (DONE after + Camera on a box). So no sort request and no read happens while shooting.\n3. readBox (around line 1304) first waits for the batched sort. Only after that does readAhead (line 1467) start the label read and every item read. So the time to sort and read all photos now starts after Finish. On main most of that work overlapped the shooting.\n4. The comment at line 1333 says \"reusing any label read begun while shooting\", but nothing starts a read while shooting any more, so it is false.\n5. JOB-SPEED.md says for BACKEND-7 that \"reads done ahead while shooting use normal speed\", and DECISIONS.md line 9 says the same. Both assume these reads exist. The branch passes the waiting flag through correctly, but it removed the reads that the normal-speed setting was for. verified.json PERF-4 says \"Do not add a delay before sorting\" and warns that a collection window \"would slow down read-ahead\". The branch waits all the way until Finish, which is a far longer delay than that.\n\nPoints against the claim: JOB-SPEED.md does ask for PERF-4 as \"sort all of a box's photos in ONE backend request\", so the builder did follow the wording of that task. The 4-to-1 figure in DONE-SPEED.md counts round trips correctly. It does not measure how long the worker waits.\n\nEven so, the job file's first rule is that \"read takes too long\" comes first, and this change makes the worker wait longer after Finish. It works against the owner's main complaint, so it should be fixed before merging. The fix is to put the per-photo sort and read-ahead back, using normal speed for reads ahead. If batching is still wanted, group only photos that are already queued, with no wait window."
+    }
+   },
+   {
+    "job": "SPEED",
+    "lens": "correct",
+    "title": "Lightbox 'Make it a label' or 'Move' on a photo whose blob is not loaded yet saves a record without the blob to IndexedDB, so the photo is lost",
+    "file": "index.html",
+    "line": 2244,
+    "severity": "high",
+    "detail": "Since PERF-1, S.photos holds metadata objects with no blob (allPhotosMeta deletes p.blob, 521). openLb (2216) only starts loadPhoto. The card thumbnail button (1939) can be tapped while its img is still blank. The lbKind handler (2244) and lbMoveBtn (2236) then call putPhoto(p) on the object with no blob, which overwrites the stored record without its blob. The loadPhoto read that is already in flight then puts the old copy, with the blob and the OLD kind/box, back into S.photos (550). Memory and the database now disagree. After the next restart the photo has no blob: thumbnails stay blank, ensurePhotos drops it from reads (553), and linkPhotos never uploads it (1702) and can still set photosLinked=true when none are left (1704). The photo is gone before Drive has it.",
+    "fix": "Never putPhoto a photo that has no blob. In lbKind/lbMoveBtn, call `await ensurePhotos([p])` first (or read-modify-write inside one IndexedDB transaction that keeps the stored blob). Alternatively, make putPhoto refuse or merge when p.blob is missing. Also make loadPhoto copy only the blob into the existing in-memory object, so it does not replace that object with a stale copy.",
+    "verdict": {
+     "real": true,
+     "severity": "medium",
+     "reason": "I tried to refute this and couldn't. The bug is real, but it needs a timing race, so I rated it medium instead of high. In C:\\Users\\wildr\\SideProjects\\v40-speed\\index.html, allPhotosMeta (519-523) deletes p.blob, and boot (2433-2434) puts those blobless objects into S.photos. The thumbnail button (1939) always renders with data-photo, and the img src is '' until loadPhoto finishes. The document click handler (2131) opens the lightbox on it right away. openLb (2212) does not wait for the blob. lbMoveBtn (2234-2236) and lbKind (2244) take S.photos.get(pid) and call putPhoto(p) with no ensurePhotos guard. putPhoto (517) is a plain s.put(p), so the stored record is replaced by one with no blob. If the getPhoto read is already in flight, it may still return the old record, but that depends on timing (its readonly transaction may run before the write). If so, loadPhoto (550) does S.photos.set(id, p) with that stale object (old kind/box, with blob). Memory and IndexedDB then disagree. After a restart the blob is gone for good. ensurePhotos (553) filters it out, and linkPhotos (1702-1704) never uploads it and can set photosLinked=true when the box has no loadable photos left. I found no eager blob preload at boot that closes the window, and no other guard. Two limits: (1) The window is only the time between the thumbnail rendering (where photoUrl starts the load) and the IndexedDB read finishing. Once it finishes, S.photos holds the full object and the handlers are safe. So the user has to tap Move or Make it a label while the lightbox image is still blank. That is most likely right after boot, or after expanding a card, on a slow phone with many photos loading at once. (2) Main loaded full records, so this is a regression added by PERF-1 in this branch. It should be fixed before merging. Rare but permanent loss of a photo before it reaches Drive justifies medium, not low. The suggested fix is correct. Run ensurePhotos before putPhoto in both handlers, or have putPhoto merge with the stored blob, and have loadPhoto copy only the blob into the existing in-memory object."
+    }
+   },
+   {
+    "job": "SPEED",
+    "lens": "correct",
+    "title": "RELIAB-7 debounce breaks the re-read on a note change: a card note edit no longer queues a new read",
+    "file": "index.html",
+    "line": 2186,
+    "severity": "medium",
+    "detail": "The new input handler (2167-2172) saves b.note = raw value 700 ms after typing stops. When the field loses focus, the change handler reads `was = b.note`, which already holds the new text, and only queues a read when `(b.note||'') !== was` (2193). For a normal edit the two are equal, so queueRead is never called. The box keeps its read made without the note (e.g. '10 of the green, 5 of the pink') and can be sent with it. If a read was running, pump can also re-read with a half-typed note (readBox returns true at 1386), and the final note then never causes a read.",
+    "fix": "Track the note the last read used (b.read.note) rather than the in-memory b.note. In the change handler, compare v.trim() with (b.read||{}).note (or keep the pre-edit value aside when the first input event fires) and queue the read when they differ.",
+    "verdict": {
+     "real": true,
+     "severity": "medium",
+     "reason": "I tried to refute this and couldn't. The bug is real and new in this branch.\n\nHow it happens in C:\\Users\\wildr\\SideProjects\\v40-speed\\index.html:\n- Lines 2167-2172 add an input handler for every [data-field], including the card's \"Note for Claude\" field (line 1996). 700 ms after typing stops, it calls saveFieldRaw, which saves b.note = the raw text (line 2164).\n- When the field loses focus, the change handler clears any timer that is still waiting (line 2186). It then reads was = b.note (line 2188) and only calls queueRead when (b.note||'') !== was (line 2194).\n- If the user pauses longer than 700 ms before leaving the field, which is the normal case, b.note already holds the new text. The two values match, so no read is queued. The only time they differ is when the new text has spaces at the start or end, because only the change handler trims.\n- If the user leaves the field within 700 ms of the last keystroke, the timer is cleared before it saves, and the old behaviour still works. That is the only case that does.\n\nNothing else catches it. The only other place that compares b.note with b.read.note (the note the last read used, set at line 1379) is the Done action at line 2143, and that only runs for the box in progress. The change handler already skips the box in progress (b.id !== S.current). So a card that is not the current one keeps the read made without the note, and can be sent with that read.\n\nThe second part of the claim also holds. If a read is running when the 700 ms save fires, readBox returns true at line 1387 and the box is read again with that half-typed note. When the user finishes typing, the timer saves the final text, and the change handler then sees no difference, so the final note never causes a read.\n\nIt is new in this branch: main (C:\\Users\\wildr\\SideProjects\\700-islands-intake\\index.html) has no document-wide input handler. Only the change handler at line 2129 sets the card note there, so was always held the old value.\n\nSeverity is medium. No data is lost, but a box can quietly go to the sheet with contents read without the operator's note. The reviewer's fix is sound: compare v.trim() with (b.read||{}).note, which is what the Done action at line 2143 already does."
+    }
+   }
+  ],
+  "lows": [
+   {
+    "title": "BACKEND-M1: unless the error text matches the guessed regex, every fast read pays a failed round trip",
+    "file": "backend/Code.gs",
+    "line": 331,
+    "severity": "low",
+    "detail": "fastOff is now cached only when j.error.message matches a hand-written regex. If the account really cannot use fast mode and the API's wording differs (for example a 400 about an unknown 'speed' field or a missing beta), the regex never matches. Every Opus read then sends a fast request that fails, then retries, which adds a full extra API round trip to every read the worker waits on.",
+    "fix": "Also cache fastOff for 4xx errors (other than 429/401/credit) whose message mentions speed, fast or beta. Or count consecutive fast failures and switch off after 2-3 in a row."
+   },
+   {
+    "title": "CLEAN-M3 error text is not matched by the RELIAB-9 retry rule",
+    "file": "index.html",
+    "line": 791,
+    "severity": "low",
+    "detail": "backendV now rejects with 'Couldn’t check the backend version...' when ping fails. readBox stores that as readError. readWaiting (2298) only retries errors matching /No connection to the backend/, so on a device without the cached bv3 value, a read that failed on the version check is never retried when signal returns.",
+    "fix": "Rethrow the original 'No connection to the backend' error from backendV, or add this message to the readWaiting retry regex."
+   }
+  ],
+  "dropped": 2
+ },
+ {
+  "job": "SPEED",
+  "lens": "compat",
+  "verified": [
+   {
+    "job": "SPEED",
+    "lens": "compat",
+    "title": "A box's sort batch can stay pending forever, which stalls every later read (PARALLEL=1)",
+    "file": "index.html",
+    "line": 1304,
+    "severity": "high",
+    "detail": "preSort() (1166) now only puts photos in sortBatches[box] and sets S.sortP[photoId] to a promise that settles only when flushSort(box) runs. flushSort is called in just three places: releaseCurrent (and only when id === S.current, because the early return on line 1004 comes first), finishCurrent, and camDone. Several paths leave the batch unflushed: (a) '+ Camera' on an existing box, then Close instead of Done (camClose, line 1063); (b) the day-rollover branch in currentBox (line 998) replaces S.current without flushing the old box; (c) a photo moved from the box in progress to another box through the lightbox. In each case attachToBox has set the box to status 'new'. readWaiting() is now triggered on every visibilitychange and every online event (2304-2305), so it queues that box, or the user taps Read again or edits the note. readBox then awaits S.sortP on line 1304 and never returns. With PARALLEL = 1, pump() never frees its slot, so every later box stays 'queued' and nothing reaches the live sheet until the app is reloaded. The PHOTOS branch adds one more trigger: its midnight path in currentBox calls queueRead(b.id) without flushing.",
+    "fix": "Flush a box's batch whenever its photos might be read: call flushSort(id) at the top of queueRead(), in camClose for CAM.target, and in currentBox() before a stale current box is replaced. Also give the wait in readBox a timeout (e.g. Promise.race with 10 s) so an orphaned batch can never block the queue.",
+    "verdict": {
+     "real": true,
+     "severity": "high",
+     "reason": "I tried to refute this in C:\\Users\\wildr\\SideProjects\\v40-speed\\index.html and could not. The bug is real.\n\nHow it happens: preSort (1166-1171) puts an unresolved batch.done promise into S.sortP for each photo. Only flushSort resolves it (1188). There is no timer: the `timer: 0` field is never used. flushSort is called only from releaseCurrent (1005), and only after the `id !== S.current` early return on 1004; from finishCurrent (1013); and from camDone (1067). readBox waits on that promise with no timeout (1304). With PARALLEL = 1 (1255), pump keeps its one slot until readBox returns (1278-1279).\n\nPath (a), confirmed: openCamera(id) sets CAM.target (901). Each shot runs attachToBox(CAM.target, ...), which sets status 'new' (1203), then preSort(p), keyed by p.box = target (984, 988). camClose (1063) only calls closeCamera and render (938-944), so the batch is never flushed. The box is not S.current and its status is 'new', so readWaiting's filter (2298) picks it up on the next visibilitychange or online event (2304-2305) and calls queueRead. readBox then waits forever and every later box stays 'queued' until the app is reloaded. Tapping \"Read again\" on that card hits the same hang: releaseCurrent returns at 1004 before it flushes (2139).\n\nPath (b), confirmed: when the day changes, currentBox (998) replaces S.current without flushing. The old box keeps its pending batch and status 'new', so readWaiting queues it and the same hang follows.\n\nPath (c), only partly right: lbMoveBtn (2229-2239) queues both boxes. The moved photo's S.sortP entry still points at the old box's batch. That batch is flushed when the box in progress is finished, so the queue blocks until the user taps Finish or Next box rather than forever. It still freezes every other read in the meantime.\n\nThe note-change path at 2194 skips the current box, so it does not trigger this.\n\nThe proposed fix fits the code: call flushSort(id) at the top of queueRead, in camClose for CAM.target, and in currentBox before it replaces a stale box, plus a Promise.race timeout on line 1304."
+    }
+   },
+   {
+    "job": "SPEED",
+    "lens": "compat",
+    "title": "Debounced card edits save raw, unnormalized, partly typed values that autoSend can write to the live sheet",
+    "file": "index.html",
+    "line": 2172,
+    "severity": "high",
+    "detail": "The new input listener calls saveFieldRaw() 700 ms after typing stops. saveFieldRaw (2162-2166) stores f.value as typed into x.row[field] and sets edited, skipping the change handler's normalization (normTrack for tracking, roundWeight for weight, caps for customer and shipper, the /// join for contents). cells() (1564) writes b.row straight to the sheet, also unnormalized. Example: a box held at 'check' only for 'No weight'. The operator types '1' toward '12' and pauses. weight='1' is saved, reasons() becomes empty and viewStatus becomes 'ready'. The next pump() completion calls autoSend(), which appends the row with weight 1. Before this change, values were saved only on change (blur or Enter). The pagehide flush (2178) also stores raw values. If no change event fires, those raw values stay and later go out through 'Update changed rows'.",
+    "fix": "Have the debounced save store a draft only (e.g. b.draft[field]) and leave b.row and edited unchanged, or run the same normalization the change handler uses. Make sendable()/autoSend skip a box while an edit timer for it is pending or one of its fields has focus.",
+    "verdict": {
+     "real": true,
+     "severity": "high",
+     "reason": "I tried to refute this and couldn't. The code backs up the claim.\n\n1. The new input listener (index.html:2167-2173) runs saveFieldRaw 700 ms after typing stops. saveFieldRaw (2162-2166) writes f.value unchanged into x.row[field] and sets x.edited[field] = true. That skips everything the change handler does at 2197-2200: normTrack for tracking, roundWeight for weight, the /// join for contents, and caps for the other fields. Base main has no input listener and no saveFieldRaw, so this behavior is new in the branch.\n\n2. Nothing protects a box while it is being edited:\n- reasons() (1533) only checks whether row.weight is empty. A partial value like '1' clears the 'No weight' warning.\n- viewStatus (1561) then returns 'ready'.\n- sendable() (1586) leaves out only S.current, boxes already in the sheet, and boxes not on this day. It has no check for a pending edit timer or a focused field.\n- autoSend() (1649) skips held boxes, boxes with warnings, and watch-list names. None of these covers a half-typed value.\n\n3. autoSend runs often. It fires after every read finishes (pump, 1283), after every send (1678), at boot (2447), and when the setting is turned on. During normal batch work, another box's read can finish while the operator is paused mid-entry. That box then goes out through rowsOf → cells(b) (1564), which copies b.row as stored, so weight '1' or a lowercase tracking number with spaces lands in the live sheet. finishSend saves sentCells as the raw values that were sent.\n\n4. The pagehide flush (2174-2181) also saves raw values with edited set. After a reload no change event fires, so those values stay. The boot-time autoSend (2447) can send them, and on boxes already in the sheet they show as dirty and go out through 'Update changed rows'.\n\nNothing I found blocks this. Raw tracking text also feeds the dupe index and the UPS/TBA length checks, but those catch only some cases."
+    }
+   },
+   {
+    "job": "SPEED",
+    "lens": "compat",
+    "title": "A note typed on a card no longer triggers the re-read, so the box can be auto-sent with a read that ignored the note",
+    "file": "index.html",
+    "line": 2188,
+    "severity": "medium",
+    "detail": "The debounced input save (saveFieldRaw with field 'note') sets b.note to the new text before the change event fires. In the change handler, was = b.note already equals v.trim() (it differs only by surrounding whitespace), so the check (b.note || '') !== was is false and queueRead(id) is skipped. The box stays 'read' or 'ready' with a result that ignored the operator's correction, for example the right customer or quantities. autoSend can then send it. Only the send1 path on the box in progress compares the note against read.note.",
+    "fix": "In the change handler, compare against b.read.note (the note the last read used) instead of the note value at the moment the event fires. Or keep the debounce from writing b.note and only store a draft.",
+    "verdict": {
+     "real": true,
+     "severity": "medium",
+     "reason": "The claim holds; I couldn't refute it. The problem is new in the SPEED branch. In v40-speed\\index.html, the input listener at lines 2167-2173 saves the field 700 ms after the last keystroke through saveFieldRaw. For the note field, line 2164 sets x.note = value. patchBox (line 768) changes the same object stored in S.boxes, and it does so right away. The change event for an input only fires on blur or Enter. So if the operator types a note and pauses for more than 700 ms before leaving the field, which is normal, b.note already holds the new text when the change handler runs. In that case, line 2188 sets was = b.note, which is the new text. Line 2189 sets it to v.trim(). Line 2194 checks (b.note||'') !== was, and that check is false unless the only difference is surrounding spaces, so queueRead is skipped. Nothing else catches this. The check against read.note at line 1387 only runs while a read is in progress. Only the send1 path on the box in progress (line 2143) compares the note with read.note. viewStatus and reasons (lines 1533-1561) never compare b.note with b.read.note. So the box stays 'ready' with a read that ignored the note. The next time autoSend runs, for example after another box finishes reading (line 1283) or after a send (line 1678), sendable() can pick this box and send it. autoSend is on by default (line 535). On main (700-islands-intake\\index.html, lines 2133-2141) the change handler is the same, but there is no debounced input save for card fields, so b.note was still the old value and the re-read fired. The branch introduced this regression. The suggested fix works: compare v.trim() with (b.read||{}).note, or keep the debounce from writing b.note."
+    }
+   },
+   {
+    "job": "SPEED",
+    "lens": "compat",
+    "title": "After Finish, every item photo's read starts at once: one Apps Script execution per photo, against the 30-simultaneous limit",
+    "file": "index.html",
+    "line": 1470,
+    "severity": "medium",
+    "detail": "preRead() was removed and sorting is deferred until Finish, so pre.items is always empty when readAhead runs. Line 1470 then starts one itemRead (a separate doPost to Apps Script) per item photo, plus the label read and the verify call, all at the same moment. A box with 20 contents photos makes about 22 concurrent executions from one phone. With an 'execute as me' deployment, every phone and the label printer's ~20 s printWait long-polls share the owner's limit of about 30 simultaneous executions. When the limit is hit, calls fail with 'too many simultaneous invocations', readAhead throws, and the read falls back to a full readOnce, so the box takes longer and costs more. Before, these calls were spread over the time spent shooting. The Haiku sort round trip is now also on the critical path after Finish.",
+    "fix": "Cap concurrent itemRead calls (e.g. 4 at a time, as resizeSlot does for decoding). Or, for a box with more than a few item photos, send the items in one claude call through itemsPrompt, as readOnce does for extra photos.",
+    "verdict": {
+     "real": true,
+     "severity": "medium",
+     "reason": "I tried to refute this and could not. The code in C:\\Users\\wildr\\SideProjects\\v40-speed\\index.html supports the claim.\n\n- **Sorting waits for Finish.** preSort (line 1166) only queues photos, and flushSort runs one classify for the whole box. readBox waits for it at line 1304 before reading.\n- **No item read starts early any more.** preRead is gone. In the speed branch, the only line that fills pre.items is 1470. In main, preRead (main line 1421/1428) started each item read as soon as that photo was sorted, while the operator was still shooting.\n- **So every item read starts at once.** When readAhead runs, pre.items is empty, and line 1470 starts one itemRead for every contents photo in the same instant. Each one goes claude() -> api('claude') -> its own fetch POST. Nothing limits how many run: claude() and post() have no cap, and resizeSlot only limits image decoding to 3 at a time, not network calls. The label read and the verify call start at the same moment, so a box with N contents photos makes N+2 simultaneous Apps Script executions.\n- **Only one box is read at a time** (PARALLEL = 1, line 1255), so one phone's peak is about N+2. A 20-photo box gives about 22.\n- **The shared limit is real.** backend/appsscript.json sets executeAs USER_DEPLOYING, so every phone counts against the owner's limit of about 30 simultaneous executions. That includes printWait_ (Code.gs line 253), which holds an execution open for up to 25 s in a sleep loop.\n- **A failure throws the whole read away.** If any one item call fails (quota or otherwise), the Promise.all at line 1471 rejects. Line 1334's .catch(() => null) then falls back to a full readOnce, so all the item reads already paid for are wasted and the box takes longer.\n- **The sort is now on the wait.** The Haiku sort request now runs after Finish, before any read starts.\n\nWhat softens it: most boxes probably have only a few contents photos. Also, main could overlap many reads too if photos were shot quickly. So it only bites on large boxes, or with several phones plus the printer running. That is a capacity and cost problem, not data loss, so medium is right. The suggested fixes would work: cap concurrent itemRead calls, or send many items in one itemsPrompt call as readOnce does."
+    }
+   }
+  ],
+  "lows": [
+   {
+    "title": "The new backend-version check rewrites every ping error, which breaks the RELIAB-9 auto-retry and hides access-code errors",
+    "file": "index.html",
+    "line": 791,
+    "severity": "low",
+    "detail": "backendV() now replaces any ping failure with 'Couldn’t check the backend version. Check your signal…'. readWaiting (2298, 2300) retries only readErrors that match /No connection to the backend/. On a phone that has not cached bv3 yet (a newly linked device, or a changed URL), a read started offline stores the backendV message and is never retried automatically. An auth error from doPost (a bad or unlinked access code) is also turned into a 'check your signal' message, so the operator is not told the device needs re-linking.",
+    "fix": "Rethrow the original error, e.g. .catch(e => { bvP = null; throw e; }), or include e.message. Or extend the readWaiting regex to also match the backendV message."
+   },
+   {
+    "title": "Service worker: install caches the shell without bypassing the HTTP cache, and navigation is now cache-first, so a deploy can keep serving the old page",
+    "file": "sw.js",
+    "line": 23,
+    "severity": "low",
+    "detail": "Navigation now answers from the cache first (23-26). The install handler (7) still calls c.addAll(SHELL), which uses the browser HTTP cache; the old code's comment notes GitHub Pages' 10-minute cache hid updates. When the merger bumps CACHE to intake-v40, the new worker can store the stale v39 index.html as its shell, and cache-first navigation then serves that copy. Phones keep running the old page under the new worker until the background refresh succeeds and the app is reopened.",
+    "fix": "In install, fetch the shell with no-cache, e.g. c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))), so a new worker never starts from a stale page."
+   },
+   {
+    "title": "tests/h.js is added by both SPEED and TESTS with different content (add/add conflict)",
+    "file": "tests/h.js",
+    "line": 1,
+    "severity": "low",
+    "detail": "git merge-tree v40/speed v40/tests reports 'CONFLICT (add/add): Merge conflict in tests/h.js'. backend/Code.gs merges cleanly. The v40_speed_*.js tests require this helper, so the merged copy must still provide whatever those tests use.",
+    "fix": "When merging, keep one h.js that is a superset of both versions, then run the v40_speed_* and TESTS tests against it."
+   }
+  ],
+  "dropped": 3
+ }
+]
