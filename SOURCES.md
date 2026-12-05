@@ -19,3 +19,10 @@ A phone uses a different address only if one was typed in the app's Settings →
 
 Other Apps Script projects in the account (not part of the app): "Camera test (old, not used)", an empty "Untitled project",
 "Recorded Macros" (2022 sheet macros), "Historical Data".
+
+## Test ground (set up 4-5 Dec 2026)
+- Test app: https://mikeb101026.github.io/intake-test/ (repo MikeB101026/intake-test, built with `tools/make_test_build.py`;
+  own phone storage, own offline cache, red TEST bar).
+- Test backend: Apps Script "700 Islands Intake backend TEST" in Drive folder "700 Islands Intake TEST"; web app
+  `AKfycbxN2JLG…/exec` (doGet answers `"app":"700 Islands Intake backend TEST"`). Writes only to the TEST LOG sheet
+  (a copy of the live log) and the TEST Photos folder. Its access code is a separate test code Michael chose.
