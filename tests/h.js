@@ -31,9 +31,11 @@ async function start({ repo = process.env.REPO || require('path').resolve(__dirn
   const ctx = await browser.newContext({ viewport: { width: 412, height: 915 }, permissions: ['camera'] });
   const page = await ctx.newPage();
   const errs = [], calls = [];
-  const fake = { tab: 'MAIN LOG (MBS)', rows: { 'MAIN LOG (MBS)': [], MARC: [] }, jobs: [] };
+  const fake = { tab: 'MAIN LOG (MBS)', rows: { 'MAIN LOG (MBS)': [], MARC: [] }, jobs: [], printSeen: 0 };
   page.on('pageerror', e => errs.push('pageerror: ' + e.message));
   page.on('console', m => { if (m.type() === 'error') errs.push('console: ' + m.text()); });
+  await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ status: 200, contentType: 'text/css', body: '' }));
+  await page.route('https://fonts.gstatic.com/**', route => route.fulfill({ status: 200, contentType: 'font/woff2', body: '' }));
   if (linked) await page.addInitScript(() => { localStorage.setItem('backendUrl', 'https://backend.test/exec'); localStorage.setItem('backendToken', 'tok'); });
   await page.route('https://backend.test/**', async route => {
     let body = {}; try { body = JSON.parse(route.request().postData() || '{}'); } catch (e) {}
@@ -49,6 +51,31 @@ async function start({ repo = process.env.REPO || require('path').resolve(__dirn
   const ev = s => page.evaluate(s2 => window.__ev(s2), s);
   return { page, ctx, browser, ev, errs, calls, close: async () => { await browser.close(); srv.close(); fs.rmSync(SITE, { recursive: true, force: true }); } };
 }
+function trackingKey(value) {
+  const text = String(value == null ? '' : value).trim().toUpperCase();
+  const alnum = s => String(s).replace(/[^a-z0-9]/ig, '').toUpperCase();
+  if (!/\d{4}/.test(text)) return '';
+  if (/^(DELIVERED BY|PICK ?UP BY|PICKED UP)/.test(text)) {
+    const m = text.match(/\b(?:BOL|PRO|PROBILL|BILL OF LADING)\b\s*(?:#|NO\.?|NUMBER)?\s*:?\s*([A-Z0-9][A-Z0-9-]*)\s*$/) || text.match(/\(([^()]*)\)\s*$/);
+    const freight = m ? alnum(m[1].replace(/\b(PROBILL|PRO|BOL|BILL OF LADING|REF|NO|NUMBER)\b/g, '')) : '';
+    return freight.length >= 4 ? 'F' + freight : '';
+  }
+  let key = alnum(text);
+  if (/^96\d{32}$/.test(key)) key = key.slice(-12);
+  else if (/^96\d{20}$/.test(key)) key = key.slice(-15);
+  else if (/^420\d{27}$/.test(key) || /^420\d{31}$/.test(key)) key = key.slice(-22);
+  return key.length >= 8 ? key : '';
+}
+function duplicateError(info, what) {
+  const month = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+  return Object.keys(info).map(track => {
+    const i = info[track], name = String(i.name || '').toUpperCase();
+    const tab = i.tab === 'MAIN LOG (MBS)' ? i.tab : i.tab + '’S LOG';
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(i.day || '') ? `${+i.day.slice(8)} ${month[+i.day.slice(5, 7) - 1]} ${i.day.slice(0, 4)}` : String(i.day || '');
+    return `ALREADY LOGGED in ${tab}, row ${i.row}${name ? ` (${name}${day ? ', ' + day : ''})` : ''}: ${track}`;
+  }).join('; ') + `. ${what} Check the tracking number.`;
+}
+function hasAccess(token) { return token === 'tok' || /^dev_[0-9a-f]{12}_[0-9a-f]{64}$/i.test(String(token || '')); }
 function defaultReply(body, fake) {
   const tab = body.token && String(body.token).startsWith('dev_') ? 'MARC' : fake.tab;
   switch (body.op) {
@@ -58,7 +85,8 @@ function defaultReply(body, fake) {
     case 'dupes': {
       const hits = {}, info = {};
       Object.keys(fake.rows).forEach(t => fake.rows[t].forEach((r, i) => (body.trackings || []).forEach(x => {
-        if (String(r.cells[1]).replace(/[^a-z0-9]/ig, '').toUpperCase() === String(x).replace(/[^a-z0-9]/ig, '').toUpperCase()) {
+        const key = trackingKey(x);
+        if (key && trackingKey(r.cells[1]) === key) {
           hits[x] = i + 10; info[x] = { tab: t, row: i + 10, name: r.cells[0], day: r.day };
         }
       })));
@@ -71,22 +99,28 @@ function defaultReply(body, fake) {
     }
     case 'warm': return { ok: true };
     case 'watch': return { names: [] };
-    case 'dayRows': return { rows: fake.rows[tab].filter(r => r.day === body.day), tab };
+    case 'dayRows': return { rows: fake.rows[tab].filter(r => r.day === body.day), tab, from: 10 };
     case 'append': {
       const trackings = (body.rows || []).map(r => String(r.cells[1] || ''));
       const d = defaultReply({ op: 'dupes', trackings, token: body.token }, fake);
-      if (Object.keys(d.hits).length) return { dupes: d.hits, dupeInfo: d.info, placed: [], tab };
+      if (Object.keys(d.hits).length) {
+        const other = Object.keys(d.info).some(x => d.info[x].tab !== tab);
+        const reply = { dupes: d.hits, dupeInfo: d.info, placed: [], tab };
+        if (body.checkDupes && ((+body.cv || 0) >= 38 || !other)) return reply;
+        return Object.assign({ error: duplicateError(d.info, 'Not sent.') }, reply);
+      }
       const placed = (body.rows || []).map(r => { fake.rows[tab].push(r); return { id: r.id, row: 9 + fake.rows[tab].length }; });
       return { placed, tab, nextRow: 10 + fake.rows[tab].length };
     }
     case 'printAdd': {
+      if (!hasAccess(body.token)) return { error: 'Wrong access code.' };
       const job = { id: 'fake-label-' + (fake.jobs.length + 1), name: body.name, piece: body.piece || '1 / 1', copies: body.copies || 1, tag: tab === 'MARC' ? 'MRK' : 'MBS' };
-      fake.jobs.push(job); return { ok: true, id: job.id, waiting: fake.jobs.length, printerOnline: false };
+      fake.jobs.push(job); return { ok: true, id: job.id, waiting: fake.jobs.length, printerOnline: Date.now() - fake.printSeen < 60000 };
     }
-    case 'printPeek': return body.token ? { n: fake.jobs.length } : { error: 'Wrong access code.' };
-    case 'printTake': return body.token ? { jobs: fake.jobs.splice(0) } : { error: 'Wrong access code.' };
-    case 'printWait': return body.token ? { jobs: [] } : { error: 'Wrong access code.' };
-    case 'printDone': return { ok: true };
+    case 'printPeek': if (!hasAccess(body.token)) return { error: 'Wrong access code.' }; fake.printSeen = Date.now(); return { n: fake.jobs.length };
+    case 'printTake': if (!hasAccess(body.token)) return { error: 'Wrong access code.' }; fake.printSeen = Date.now(); return { jobs: fake.jobs.splice(0) };
+    case 'printWait': if (!hasAccess(body.token)) return { error: 'Wrong access code.' }; fake.printSeen = Date.now(); return { jobs: [] };
+    case 'printDone': return hasAccess(body.token) ? { ok: true } : { error: 'Wrong access code.' };
     default: return { ok: true };
   }
 }
