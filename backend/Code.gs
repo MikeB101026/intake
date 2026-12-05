@@ -51,8 +51,8 @@
  *   LOGS               optional, default "MARC": other people's tabs a device can be linked to, '|' between
  *                      names. Setting it replaces the default list, so adding a person is "MARC|KEVIN".
  *
- * Update: paste this whole file over Code.gs → Save → Deploy → Manage deployments → ✏️ Edit
- *         → Version: New version → Deploy. The /exec address stays the same.
+ * Update all three deployments together: create one New version, then set the other two to that same version.
+ * Open script.google.com → My projects and confirm this project lists all three deployments before editing.
  */
 
 const DEFAULTS = {
@@ -75,8 +75,6 @@ function doGet() { return out({ ok: true, app: '700 Islands Intake backend', v: 
 function doPost(e) {
   try {
     const req = JSON.parse(e.postData.contents);
-    // The label printer asks "anything waiting?" every few seconds; the answer is only a count.
-    if (req.op === 'printPeek') return out(printPeek_());
     const token = PROPS.getProperty('INTAKE_TOKEN');
     if (!token) return out({ error: 'INTAKE_TOKEN is not set in the script’s Script properties.' });
     // Linking a new device needs no access code: it only gets one after a linked device types its number.
@@ -102,6 +100,7 @@ function doPost(e) {
       case 'dayRows': return out(dayRows_(req, who));
       case 'photoGet': return out(photoGet_(req));
       case 'printAdd': return out(printAdd_(req, who));
+      case 'printPeek': return out(printPeek_());
       case 'printTake': return out(printTake_());
       case 'printWait': return out(printWait_(req));
       case 'printDone': return out(printDone_(req));
@@ -146,7 +145,9 @@ function withLock_(fn) {
  *  (Don't use the word s-h-o-w in comments here: Apps Script then asks for an extra UI permission and the web app stops.) */
 function pairStart_(req) {
   return withLock_(() => {
-    const c = cache_(), bucket = 'pairStarts:' + Math.floor(Date.now() / 600000);
+    // Apps Script does not expose the caller IP; use its device name so one caller cannot spend every slot.
+    const caller = sha_(String(req.name || 'Unnamed device').trim().toLowerCase()).slice(0, 16);
+    const c = cache_(), bucket = 'pairStarts:' + caller + ':' + Math.floor(Date.now() / 600000);
     const n = +(c.get(bucket) || 0);
     if (n >= PAIR_STARTS) throw new Error('Too many link requests. Wait 10 minutes and try again.');
     c.put(bucket, String(n + 1), 600);
@@ -251,12 +252,12 @@ function printTake_() {
 /** Label printer, v6: one request that waits up to ~20 s and answers the moment a label is waiting
  *  (instead of asking every few seconds), so a label starts printing right after "Print" is tapped. */
 function printWait_(req) {
-  const c = cache_(), until = Date.now() + Math.min(25, Math.max(1, +req.wait || 20)) * 1000;
+  const c = cache_(), until = Date.now() + Math.min(20, Math.max(1, +req.wait || 20)) * 1000;
   c.put('printSeen', String(Date.now()), PRINT_TTL);
   while (Date.now() < until) {
     const now = Date.now();
     if (printQ_(c).some(j => !j.taken || now - j.taken > 120000)) return printTake_();
-    Utilities.sleep(400);
+    Utilities.sleep(1000);
   }
   return { jobs: [] };
 }
@@ -485,23 +486,27 @@ function nextFree_(sh, row, n, stop, tab) {
   throw new Error('Not enough empty rows above the watch list block (row ' + (stop + 1) + '). Insert rows in the sheet first.');
 }
 
-/** Every row logged on one day, from any device or typed by hand (read-only; looks back 500 rows). */
+/** Every row logged on one day, from any device or typed by hand (read-only; pages back up to 3,000 rows). */
 function dayRows_(req, who) {
   const day = String(req.day || '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('Bad day.');
-  const tab = tabOf_(who), sh = sheetOf_(tab), end = findEnd_(sh, tab), from = Math.max(2, end.L - 500);
+  const tab = tabOf_(who), sh = sheetOf_(tab), end = findEnd_(sh, tab), floor = Math.max(2, end.L - 3000);
   const to = Math.min(end.L + 50, stopOf_(sh, tab));                     // a few past the end: rows typed without a tracking number
-  const rows = [], links = sh.getRange(from, +prop('PHOTO_COL'), to - from + 1, 15).getFormulas();
-  // The main log: each row's own date (H). Another person's log: the day of the separator above the row
-  // (their H is pre-filled with one date for every row).
-  let sepDay = null;
-  if (!isMain_(tab)) { const s = sepAbove_(sh, from); sepDay = s && s.day; }
-  sh.getRange(from, 1, to - from + 1, 8).getDisplayValues().forEach((r, i) => {
-    if (!String(r[0]).trim() && dayOf_(r[1])) { sepDay = dayOf_(r[1]); return; }   // the day's separator row
-    if ((isMain_(tab) ? dayOf_(r[7]) : sepDay || dayOf_(r[7])) !== day) return;
-    if (!freeRow_(r, tab)) rows.push({ row: from + i, cells: r.slice(0, 8), pics: picsIn_(links[i]) });
+  let from = Math.max(2, end.L - 500), vals = sh.getRange(from, 1, to - from + 1, 8).getDisplayValues();
+  const started = () => vals.some(r => !String(r[0]).trim() && dayOf_(r[1]) && dayOf_(r[1]) <= day);
+  while (from > floor && !started()) {
+    const lo = Math.max(floor, from - 500);
+    vals = sh.getRange(lo, 1, from - lo, 8).getDisplayValues().concat(vals);
+    from = lo;
+  }
+  const hit = [];
+  vals.forEach((r, i) => {
+    if (!String(r[0]).trim() && dayOf_(r[1])) return;                 // separator rows have a date but are not boxes
+    if (dayOf_(r[7]) === day && !freeRow_(r, tab)) hit.push(i);
   });
-  return { rows, tab };
+  const links = hit.length ? sh.getRange(from + hit[0], +prop('PHOTO_COL'), hit[hit.length - 1] - hit[0] + 1, 15).getFormulas() : [];
+  const rows = hit.map(i => ({ row: from + i, cells: vals[i].slice(0, 8), pics: picsIn_(links[i - hit[0]]) }));
+  return { rows, tab, from };
 }
 /** The photo links a box's row holds in AV… → [{id, label}] of the Drive files. */
 function picsIn_(formulas) {
