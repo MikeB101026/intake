@@ -14,7 +14,7 @@ async function start(ctl, boxes) {
     if (op === 'dayRows') return { rows: [] };
     if (op === 'append') {
       const repeats = (body.rows || []).filter(r => r.cells[1] === REPEAT);
-      if (repeats.length) return { dupes: { [REPEAT]: 700 }, dupeInfo: { [REPEAT]: { tab: 'MARC', row: 700 } }, tab: 'MAIN LOG (MBS)', placed: [] };
+      if (repeats.length) { const own = (body.rows || []).some(r => r.id === 'repeat-mark'); return { dupes: { [REPEAT]: 700 }, dupeInfo: { [REPEAT]: { tab: own ? 'MAIN LOG (MBS)' : 'MARC', row: 700, day: (body.rows || [])[0]?.day } }, tab: own ? 'MAIN LOG (MBS)' : 'MAIN LOG (MBS)', placed: [] }; }
       const placed = (body.rows || []).map(r => {
         const row = ctl.next++; ctl.sheet.set(row, { day: r.day, cells: r.cells.slice(), pics: [] }); return { id: r.id, row };
       });

@@ -1,0 +1,10 @@
+const fs = require('fs'), assert = require('assert'), path = require('path');
+const html = fs.readFileSync(path.resolve(__dirname, '..', 'index.html'), 'utf8');
+const failed = html.slice(html.indexOf('async function sendFailed'), html.indexOf('/* Item 7:'));
+assert(/x\.status = 'read'; x\.sendError =/.test(failed), 'automatic send failures must leave a completed read intact');
+assert(!/x\.status = 'error'|x\.readError/.test(failed), 'send failures must not become read failures');
+assert(/S\.held\.add\(b\.id\)/.test(failed), 'the failing automatic-send box must stay held');
+assert(/Automatic send failed: \$\{esc\(b\.sendError\)\}/.test(html), 'the send failure must remain visible on its card');
+assert(/delete x\.sendError/.test(html), 'successful or manual sends must clear the send error');
+assert(/Auto-send is paused until the app is reopened\./.test(html), 'the settings switch must explain an in-memory pause');
+console.log('PASS v40_rows_auto_send');

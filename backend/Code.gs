@@ -29,7 +29,7 @@
  * (pairStart, no code needed), shows it and waits (pairPoll); an already-linked device types the number
  * (pairApprove). The new device then gets its OWN access code, stored here only as a hash under
  * DEV_<id>, so one device can be unlinked without changing INTAKE_TOKEN. Numbers are single-use, live
- * 5 minutes, at most 10 are handed out per 10 minutes, and 5 wrong numbers lock linking for 15 minutes.
+ * 5 minutes, at most 10 per device name and 50 total are handed out per 10 minutes, and 5 wrong numbers lock linking for 15 minutes.
  *
  * v3: the app trusts "append" with checkDupes only from v3 or later, because an earlier v2 build
  * ignored checkDupes. Fast mode switches itself off for an hour if the account can't use it.
@@ -114,7 +114,7 @@ function out(o) { return ContentService.createTextOutput(JSON.stringify(o)).setM
 
 /* ---------------- Access codes and linked devices ---------------- */
 const PAIR_TTL = 300;                 // a link number lives 5 minutes
-const PAIR_STARTS = 10;               // link numbers handed out per 10 minutes
+const PAIR_STARTS = 10;               // per name; shared cap is 50 in 10 minutes
 const PAIR_BAD = 5;                   // wrong numbers before linking locks for 15 minutes
 const hex_ = bytes => bytes.map(b => ((b + 256) % 256).toString(16).padStart(2, '0')).join('');
 const sha_ = s => hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s, Utilities.Charset.UTF_8));
@@ -444,7 +444,7 @@ function watchRange_(sh) {
   } catch (e) {}
   return r;
 }
-function watchStop_() { const w = watchRange_(sheet_()); return (w ? w.getRow() : (+prop('WATCH_START') || 999999)) - 1; }
+function watchStop_() { let w = null; try { w = watchRange_(sheet_()); } catch (e) {} return (w ? w.getRow() : (+prop('WATCH_START') || 999999)) - 1; }
 
 /** Last row with something in column B (above the watch-list block on the main tab), plus the column values
  *  read on the way. Starts from the log's stored NEXT_ROW; a log the app never wrote to is searched upwards
@@ -512,16 +512,16 @@ function dayRows_(req, who) {
   const tab = tabOf_(who), sh = sheetOf_(tab), end = findEnd_(sh, tab), floor = Math.max(2, end.L - 3000);
   const to = Math.min(end.L + 50, stopOf_(sh, tab));                     // a few past the end: rows typed without a tracking number
   let from = Math.max(2, end.L - 500), vals = sh.getRange(from, 1, to - from + 1, 8).getDisplayValues();
-  const started = () => vals.some(r => !String(r[0]).trim() && dayOf_(r[1]) && dayOf_(r[1]) <= day);
+  const started = () => vals.some(r => !String(r[0]).trim() && dayOf_(r[1]) && (isMain_(tab) ? dayOf_(r[1]) <= day : dayOf_(r[1]) === day));
   while (from > floor && !started()) {
     const lo = Math.max(floor, from - 500);
     vals = sh.getRange(lo, 1, from - lo, 8).getDisplayValues().concat(vals);
     from = lo;
   }
-  const hit = []; let separatorDay = '';
+  const hit = []; let separatorDay = !isMain_(tab) ? ((sepAbove_(sh, from) || {}).day || '') : '';
   vals.forEach((r, i) => {
     if (!String(r[0]).trim() && dayOf_(r[1])) { separatorDay = dayOf_(r[1]); return; } // MARC hand-entered rows use their separator day
-    const rowDay = dayOf_(r[7]) || (!isMain_(tab) ? separatorDay : '');
+    const rowDay = isMain_(tab) ? dayOf_(r[7]) : (separatorDay || dayOf_(r[7]));
     if (rowDay === day && !freeRow_(r, tab)) hit.push(i);
   });
   const links = hit.length ? sh.getRange(from + hit[0], +prop('PHOTO_COL'), hit[hit.length - 1] - hit[0] + 1, 15).getFormulas() : [];
@@ -751,13 +751,15 @@ function savePhotos_(req, who) {
   const saved = photos.map(p => {
     const name = String(p.name || 'photo.jpg');
     const found = p.photoId ? folder.getFilesByName(name) : { hasNext: () => false };
-    const file = found.hasNext() ? found.next() : folder.createFile(Utilities.newBlob(Utilities.base64Decode(p.b64), 'image/jpeg', name));
+    let file = null;
+    while (found.hasNext()) { const candidate = found.next(); if (!candidate.isTrashed()) { file = candidate; break; } }
+    if (!file) file = folder.createFile(Utilities.newBlob(Utilities.base64Decode(p.b64), 'image/jpeg', name));
     return { label: p.label, id: file.getId(), url: file.getUrl() };
   });
   const links = saved.slice(0, 15);
   const cells = links.map(l => '=HYPERLINK("' + l.url + '","' + l.label + '")');
   while (cells.length < 15) cells.push('');
-withLock_(function() {
+  withLock_(function() {
     if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking)) throw new Error('Sheet row ' + row + ' changed while photos were uploading. Links were not written.');
     sh.getRange(row, +prop('PHOTO_COL'), 1, 15).setValues([cells]);
   });

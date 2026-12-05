@@ -11,7 +11,7 @@ async function attempt(infoTab, includeInfo) {
     if (op === 'ping') return { ok: true, v: 10, nextRow: 100 };
     if (op === 'watch') return { names: [] };
     if (op === 'dayRows') return { rows: armed ? [{ row: ROW, cells: ['JOHN SMITH', TRACKING, '1', '4', 'AMAZON', 'NO INVOICE', 'ALPHA SHOE (1 TOTAL)', G.disp(day)], pics: [] }] : [] };
-    if (op === 'append') return { dupes: { [TRACKING]: ROW }, ...(includeInfo ? { dupeInfo: { [TRACKING]: { tab: infoTab, row: ROW } } } : {}), tab: 'MAIN LOG (MBS)', placed: [] };
+    if (op === 'append') return { dupes: { [TRACKING]: ROW }, ...(includeInfo ? { dupeInfo: { [TRACKING]: { tab: infoTab, row: ROW, day } } } : {}), tab: 'MAIN LOG (MBS)', placed: [] };
     if (op === 'photos') return { links: [] };
     return { ok: true };
   };

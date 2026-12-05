@@ -106,7 +106,7 @@ function makeCache() {
 function makeDrive() {
   const files = new Map(); let n = 0;
   const handle = (id, f) => ({
-    getId: () => id, getName: () => f.name, getUrl: () => `https://drive.google.com/file/d/${id}/view?usp=drivesdk`,
+    getId: () => id, getName: () => f.name, isTrashed: () => !!f.trashed, getUrl: () => `https://drive.google.com/file/d/${id}/view?usp=drivesdk`,
     getBlob: () => ({ getBytes: () => f.bytes }),
     getParents: () => { let done = false; return { hasNext: () => !done, next: () => { done = true; return { getId: () => f.folder }; } }; },
   });

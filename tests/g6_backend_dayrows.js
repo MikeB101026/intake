@@ -49,5 +49,17 @@ try {
   const tm = G6.dateOf(D); tm.setDate(tm.getDate() + 1);
   const rn = ask(`${tm.getFullYear()}-${String(tm.getMonth() + 1).padStart(2, '0')}-${String(tm.getDate()).padStart(2, '0')}`);
   if ((rn.rows || []).length || !(rn.from >= 2)) fail('tomorrow: ' + JSON.stringify(rn).slice(0, 120));
+  const marc = G6.loadBackend({ props: { LOGS: 'MARC' } }), ms = marc.ss.getSheetByName('MARC');
+  ms.set(2, 2, G6.shownDay(D)); ms.set(3, 1, 'MARC HAND ROW'); ms.set(3, 2, '1Z1234567890123456'); ms.set(3, 8, G6.shownDay(D1));
+  const md = marc.ctx.dayRows_({ day: D }, { log: 'MARC' }), mh = marc.ctx.dayRows_({ day: D1 }, { log: 'MARC' });
+  if (!(md.rows || []).some(r => r.row === 3)) fail('MARC row with pre-filled H did not follow separator day');
+  if ((mh.rows || []).some(r => r.row === 3)) fail('MARC H date overrode separator day');
+  const late = G6.loadBackend({ props: { LOGS: 'MARC', 'NEXT_ROW:MARC': '901' } }), ls = late.ss.getSheetByName('MARC');
+  G6.sepRow(ls, 2, D); G6.boxRow(ls, 3, D, ['OLDER DAY TARGET', '1Z0000000000TARGET01', '1', '2', 'UPS', 'NO INVOICE', 'TARGET (1 TOTAL)']);
+  for (let row = 4; row < 450; row++) ls.set(row, 2, `1Z${String(row).padStart(16, '0')}`);
+  G6.sepRow(ls, 450, D1);
+  for (let row = 451; row <= 900; row++) ls.set(row, 2, `1Z${String(row).padStart(16, '0')}`);
+  const lateDay = late.ctx.dayRows_({ day: D }, { log: 'MARC' });
+  if (!(lateDay.rows || []).some(r => r.row === 3)) fail('MARC pagination stopped at a later old-day separator before the requested day');
 } catch (e) { fail('exception ' + (e.stack || e.message)); }
 G6.report(NAME, ok, why);

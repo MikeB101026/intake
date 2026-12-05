@@ -17,11 +17,23 @@ try {
   if (be.call({ op: 'pairStart', name: 'Caller B' }).error) fail('caller A consumed caller B limit');
   for (let i = 1; i < 40; i++) be.call({ op: 'pairStart', name: 'Caller ' + i });
   if (!be.call({ op: 'pairStart', name: 'Caller beyond global cap' }).error) fail('global pair-start cap was bypassed by changing device names');
+  const badWatch = G.loadBackend({ props: { WATCH_RANGE: 'bad??', WATCH_START: '102', NEXT_ROW: '99' } });
+  badWatch.sh.set(99, 2, '1Z0000000000000099');
+  if (!badWatch.call({ op: 'watch' }).error) fail('watch reply did not report an invalid watch range');
+  const stillWrites = badWatch.call({ op: 'append', rows: [{ id: 'watch-fallback', day: G.today(), cells: ['SAFE ROW', 'TBA123123123123', '1', '2', 'UPS', 'NO INVOICE', 'BOX (1 TOTAL)'] }] });
+  if (stillWrites.error || stillWrites.placed?.length !== 1) fail('invalid watch range blocked the sheet write: ' + JSON.stringify(stillWrites));
   const marc = G.loadBackend({ props: { LOGS: 'MARC' } }), day = G.today(), marcSheet = marc.ss.getSheetByName('MARC');
   marcSheet.set(2, 2, G.shownDay(day));
-  marcSheet.set(3, 1, 'MARC MANUAL ROW'); marcSheet.set(3, 2, '1Z1234567890123456');
+  marcSheet.set(3, 1, 'MARC MANUAL ROW'); marcSheet.set(3, 2, '1Z1234567890123456'); marcSheet.set(3, 8, G.shownDay(G.daysAgo(1)));
   const marcRows = marc.ctx.dayRows_({ day }, { log: 'MARC' });
   if (!(marcRows.rows || []).some(r => r.row === 3)) fail('MARC hand-entered row did not inherit separator day');
+  if ((marc.ctx.dayRows_({ day: G.daysAgo(1) }, { log: 'MARC' }).rows || []).some(r => r.row === 3)) fail('MARC separator day did not override pre-filled H');
+  marcSheet.set(4, 2, 'TBA123456789');
+  const photoBody = { row: 4, expectTracking: 'TBA123456789', photos: [{ photoId: 'photo-old', name: 'intake box photo-old.jpg', label: 'LABEL 1', b64: Buffer.from('new').toString('base64') }] };
+  marc.ctx.savePhotos_(photoBody, { log: 'MARC' });
+  const f = [...marc.drive.files.entries()][0]; f[1].trashed = true;
+  const fresh = marc.ctx.savePhotos_(photoBody, { log: 'MARC' });
+  if (marc.drive.files.size !== 2 || !fresh.saved || fresh.saved[0].id === f[0]) fail('trashed Drive file was reused');
   const fs = require('fs'), src = fs.readFileSync(require('path').join(process.env.REPO || require('path').resolve(__dirname, '..'), 'backend/Code.gs'), 'utf8');
   if (!/Math\.min\(20, Math\.max\(1, \+req\.wait \|\| 20\)\)/.test(src) || !/Utilities\.sleep\(1000\)/.test(src)) fail('printWait polling/cap regression');
 } catch (e) { fail(e.stack || e.message); }

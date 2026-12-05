@@ -21,14 +21,14 @@ try {
   if (inFolder.length !== 17) fail(`17 photos sent, ${inFolder.length} in the Drive folder`);
   const names = inFolder.map(f => f.name);
   if (!labels.every(l => names.includes(`${day} box 1 JOHN SMITH ${l}.jpg`))) fail('files not named as sent: ' + names.slice(-3).join(', '));
-  if (r.saved !== 17) fail('reply saved = ' + r.saved);
+  if (!Array.isArray(r.saved) || r.saved.length !== 17) fail('reply saved = ' + (r.saved && r.saved.length));
   if (!r.links || r.links.length !== 15 || r.links.map(l => l.label).join() !== labels.slice(0, 15).join()) fail('links: ' + JSON.stringify((r.links || []).map(l => l.label)));
-  if (!r.more || r.more.length !== 2 || r.more.map(l => l.label).join() !== 'INSIDE 14,INSIDE 15') fail('more: ' + JSON.stringify(r.more));
+  if (r.saved && r.saved.slice(15).map(l => l.label).join() !== 'INSIDE 14,INSIDE 15') fail('extra Drive files: ' + JSON.stringify(r.saved && r.saved.slice(15)));
   const av = sh.getRange(101, 48, 1, 16).getFormulas()[0];
   if (av.slice(0, 15).some(f => !/^=HYPERLINK\("https:\/\/drive\.google\.com\/file\/d\//.test(f)) || av[15]) fail('AV–BJ: ' + JSON.stringify(av.map(f => f.slice(-12))));
   if (!av[14].endsWith('"INSIDE 13")')) fail('BJ holds ' + av[14]);
   // The file of photo 17 is a real intake photo: photoGet hands it over.
-  const m = String((r.more || [])[1] && r.more[1].url).match(/\/d\/([\w-]{20,})/);
+  const m = String((r.saved || [])[16] && r.saved[16].url).match(/\/d\/([\w-]{20,})/);
   const g = m ? be.call({ op: 'photoGet', id: m[1] }) : { error: 'no id' };
   if (g.error || Buffer.from(g.b64, 'base64').toString() !== 'photo 16 INSIDE 15') fail('photoGet of photo 17: ' + JSON.stringify(g).slice(0, 80));
   // The day's rows still list the 15 linked photos for other phones.
@@ -38,7 +38,7 @@ try {
   // 10 photos: exactly as before.
   const n0 = be.drive.files.size;
   const r10 = be.call({ op: 'photos', row: 102, expectTracking: 'TBA222222222222', photos: labels.slice(0, 10).map(photo) });
-  if (r10.error || r10.links.length !== 10 || be.drive.files.size - n0 !== 10 || r10.saved !== 10 || (r10.more || []).length) fail('10 photos: ' + JSON.stringify({ links: r10.links && r10.links.length, made: be.drive.files.size - n0, saved: r10.saved }));
+  if (r10.error || r10.links.length !== 10 || be.drive.files.size - n0 !== 10 || !Array.isArray(r10.saved) || r10.saved.length !== 10) fail('10 photos: ' + JSON.stringify({ links: r10.links && r10.links.length, made: be.drive.files.size - n0, saved: r10.saved }));
   const av2 = sh.getRange(102, 48, 1, 15).getFormulas()[0];
   if (av2.filter(Boolean).length !== 10) fail('AV–BJ of 10 photos: ' + av2.filter(Boolean).length);
   // A row that no longer holds the box: nothing saved.

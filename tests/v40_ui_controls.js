@@ -10,7 +10,7 @@ const card = html.slice(html.indexOf('function cardHtml(b)'), html.indexOf('cons
 assert(card.indexOf('card-primary') < card.indexOf('card-pair'));
 assert(card.indexOf('card-pair') < card.indexOf('card-more'));
 assert(card.indexOf('card-more') < card.indexOf('card-delete'));
-has('<!-- ROWS job: put Undo update here. -->', 'Undo update slot');
+has('data-act="upd-undo"', 'Undo update action in More');
 has('data-act="printn"', 'numbered print action in More');
 has("const notePhrases = ['Damaged box', 'Count by colour', 'Opened by customs']", 'note phrase chips');
 has('data-act="lineqty-input"', 'editable proof count');

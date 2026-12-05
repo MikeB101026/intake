@@ -31,7 +31,7 @@ const NAME = 'g2_upload_race';
     const b1 = await G.box(t, id), row1 = b1.sheetRow, last = ctl.uploads.filter(u => u.row === row1).pop();
     if (!last || !last.who.includes('B') || last.n !== 3) fail('the photo that came in during the save never went to Drive: ' + JSON.stringify(ctl.uploads.map(u => [u.row, u.who])));
     if (!b1.linked) fail('box not marked saved after its second save: ' + JSON.stringify(b1));
-    // 2) "Send as a new row" while the old row's save is still running
+// 2) Skip holds a repeat from an earlier row; it does not create a second row.
     ctl.hold = ctl.photoCalls + 1;
     await L.phonePhoto(t, 'L2'); await L.phonePhoto(t, 'C');
     await L.waitFor(t, '!S.sortP.size');
@@ -45,16 +45,15 @@ const NAME = 'g2_upload_race';
     await G.expand(t, id2);
     await t.page.click(`[data-id="${id2}"] [data-act="resend"]`);
     await L.waitFor(t, '!document.querySelector("#plan").hidden', 10000);       // the tracking is in the sheet already
-    await t.page.click('#planAll');                                              // Send all anyway: a new row
-    await L.waitFor(t, `S.boxes.get(${q2}).sheetRow && S.boxes.get(${q2}).sheetRow !== ${rowA}`, 10000);
-    const rowB = (await G.box(t, id2)).sheetRow;
+    await t.page.click('#planSkip');
+    await G.idle(t);
     release(); release = null;                                                   // the old row's save ends only now
     await t.ev('syncBusy = false, 1');
     await t.page.waitForTimeout(500);
     await G.idle(t);
-    const b2 = await G.box(t, id2), upB = ctl.uploads.filter(u => u.row === rowB).pop();
-    if (!upB || upB.n !== 2) fail(`the new row ${rowB} got no photos: ` + JSON.stringify(ctl.uploads.map(u => [u.row, u.who])));
-    if (!b2.linked || b2.sheetRow !== rowB) fail('box after resend ' + JSON.stringify(b2));
+    const b2 = await G.box(t, id2);
+    if (b2.sheetRow !== rowA || !(await t.ev(`S.held.has(${q2})`))) fail('Skip did not hold the repeated box at its original row');
+    if (ctl.sheet.rows.filter(r => r.row === rowA).length !== 1) fail('Skip wrote another row for the repeat');
     if (t.errs.length) fail('page errors ' + JSON.stringify(t.errs));
   } catch (e) { fail('exception ' + e.message); }
   finally { if (release) release(); await t.close(); }

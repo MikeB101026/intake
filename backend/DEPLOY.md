@@ -1,4 +1,4 @@
-# Deploying backend v10
+# Deploying backend v11
 
 Deploy `backend/Code.gs` as one Apps Script version, then point all three existing web app deployments at that same version. This guide contains no access codes or other secret values.
 
@@ -11,7 +11,7 @@ Deploy `backend/Code.gs` as one Apps Script version, then point all three existi
 
 ## Check all three addresses
 
-Open each existing `/exec` address in a browser. Each must return JSON containing `"ok":true` and `"v":10`. Compare all three; a single old version means that deployment still needs editing. Then open the app's Settings and save the existing connection. It should report backend v10.
+Open each existing `/exec` address in a browser. Each must return JSON containing `"ok":true` and `"v":11`. Compare all three; a single old version means that deployment still needs editing. Deploy the backend before the v40 app so existing v39 phones keep their legacy photo-upload behavior while the new app turns on exact Drive-ID confirmation after its ping refreshes the cached version. Then open the app's Settings and save the existing connection. It should report backend v11.
 
 Keep a local record of the Apps Script version number and which three deployments were updated. Do not copy access codes into the record.
 
