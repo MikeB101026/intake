@@ -84,7 +84,7 @@ button{cursor:pointer}
 .card-actions{display:flex;flex-direction:column;gap:8px}
 .card-actions .btn{min-height:48px}
 .card-actions .btn.small{font-size:15px}
-.card-primary{width:100%}
+.card-primary{width:100%;min-height:52px}
 .card-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .card-more{border-top:1px solid var(--line2);padding-top:8px}
 .more-label{font:700 12px/1 var(--f-display);letter-spacing:.1em;color:var(--muted);margin-bottom:6px}
@@ -2202,7 +2202,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('change', e => {
   const qty = e.target.closest('[data-act="lineqty-input"]');
-  if (qty) { const n = Math.max(1, parseInt(qty.value, 10) || 1), card = qty.closest('[data-id]'); if (card) setProof(card.dataset.id, p => { const i = +qty.dataset.i; if (p[i]) p[i] = { ...p[i], line: contentsLine({ item: p[i].line, qty: n }) }; return p; }); return; }
+  if (qty) { const n = Math.max(1, parseInt(qty.value, 10) || 1), card = qty.closest('[data-id]'); qty.blur(); if (card) setProof(card.dataset.id, p => { const i = +qty.dataset.i; if (p[i]) p[i] = { ...p[i], line: contentsLine({ item: p[i].line, qty: n }) }; return p; }); return; }
   const f = e.target.closest('[data-field]'); if (!f) return;
   const card = f.closest('[data-id]'); if (!card) return;
   const field = f.dataset.field; let v = f.value;
