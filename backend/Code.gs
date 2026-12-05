@@ -327,8 +327,9 @@ function post_(body) {
   const code = res.getResponseCode();
   let j = {};
   try { j = JSON.parse(res.getContentText()); } catch (e) {}
-  if (code !== 200 && body.speed === 'fast') {            // fast mode is a research preview: never let it break a read
-    if (code !== 429) CacheService.getScriptCache().put('fastOff', '1', 3600);   // not available to this account: off for an hour
+  if (code !== 200 && body.speed === 'fast') {            // retry reads without fast mode; only an account restriction lasts an hour
+    const msg = String(j.error && j.error.message || '');
+    if (/fast.?mode.{0,45}(not available|unavailable|unsupported).{0,35}(account|organization)|(?:account|organization).{0,35}(cannot|can.t|not eligible|not allowed).{0,20}fast.?mode/i.test(msg)) CacheService.getScriptCache().put('fastOff', '1', 3600);
     delete body.speed; return post_(body);
   }
   if (code === 429) throw new Error('Claude is busy (rate limit). Try again in a minute.');
@@ -352,7 +353,9 @@ function callClaude_(req) {
   };
   // The rules never change, so they sit in a cached system block: after the first box they cost a fraction and read faster.
   if (req.system) body.system = [{ type: 'text', text: String(req.system), cache_control: { type: 'ephemeral' } }];
-  if (!fast && (PROPS.getProperty('SPEED') || 'fast') === 'fast' && /opus/.test(model) && !CacheService.getScriptCache().get('fastOff')) body.speed = 'fast';
+  // Older phones omit waiting and keep the old default; v40 pays for speed only when a worker waits.
+  const speedPref = PROPS.getProperty('SPEED') || 'fast';
+  if (!fast && speedPref === 'fast' && /opus/.test(model) && !CacheService.getScriptCache().get('fastOff') && (req.waiting === undefined || req.waiting)) body.speed = 'fast';
   const j = post_(body);
   if (j.stop_reason === 'refusal') throw new Error('Claude declined to read these photos.');
   const text = (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n');
