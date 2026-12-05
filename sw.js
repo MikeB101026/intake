@@ -14,11 +14,17 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;                         // backend calls are POSTs: never cached
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;               // fonts etc. go straight to the network
-  e.respondWith(
-    fetch(req.mode === 'navigate' ? req.url : req, { cache: 'no-cache' }).then(res => {   // always ask GitHub: its 10-minute cache hid updates
-      const copy = res.clone();
-      caches.open(CACHE).then(c => c.put(req, copy));
-      return res;
-    }).catch(() => caches.match(req).then(r => r || caches.match('./index.html')))
-  );
+  const refresh = fetch(req.mode === 'navigate' ? req.url : req, { cache: 'no-cache' }).then(async res => {
+    if (res.ok) await caches.open(CACHE).then(c => c.put(req, res.clone()));
+    return res;
+  });
+  e.waitUntil(refresh.then(() => {}).catch(() => {}));
+  if (req.mode === 'navigate') {
+    e.respondWith(caches.match(req).then(hit => {
+      if (hit) return hit;
+      return refresh.catch(() => caches.match('./index.html'));
+    }));
+  } else {
+    e.respondWith(refresh.catch(() => caches.match(req)));
+  }
 });

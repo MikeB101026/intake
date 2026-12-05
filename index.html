@@ -10,7 +10,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&family=IBM+Plex+Mono:wght@500;600&display=swap">
+<link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&family=IBM+Plex+Mono:wght@500;600&display=swap">
 <style>
 :root{
   --bg:#E2E5E1; --card:#FBFBF8; --ink:#15191B; --muted:#596266; --line:#C9CECB; --line2:#DEE2DF;
@@ -516,7 +516,12 @@ async function tx(store, mode, fn) {
 const reqP = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 const putPhoto = p => tx('photos', 'readwrite', s => { s.put(p); });
 const delPhoto = id => tx('photos', 'readwrite', s => { s.delete(id); });
-const allPhotosMeta = () => tx('photos', 'readonly', s => reqP(s.getAll()));
+const allPhotosMeta = () => tx('photos', 'readonly', s => new Promise((res, rej) => {
+  const out = [], r = s.openCursor();
+  r.onsuccess = () => { const c = r.result; if (!c) return res(out); const p = c.value; delete p.blob; out.push(p); c.continue(); };
+  r.onerror = () => rej(r.error);
+}));
+const getPhoto = id => tx('photos', 'readonly', s => reqP(s.get(id)));
 const putBox = b => tx('boxes', 'readwrite', s => { s.put(b); });
 const delBoxDb = id => tx('boxes', 'readwrite', s => { s.delete(id); });
 const allBoxesDb = () => tx('boxes', 'readonly', s => reqP(s.getAll()));
@@ -535,9 +540,17 @@ const S = {
 const photoUrl = id => {
   if (S.urls.has(id)) return S.urls.get(id);
   const p = S.photos.get(id);
-  if (!p || !p.blob) return '';
+  if (!p) return '';
+  if (!p.blob) { loadPhoto(id).catch(() => {}); return ''; }
   const u = URL.createObjectURL(p.blob); S.urls.set(id, u); return u;
 };
+const photoLoads = new Map();
+function loadPhoto(id) {
+  if (photoLoads.has(id)) return photoLoads.get(id);
+  const job = getPhoto(id).then(p => { if (p && p.blob) { S.photos.set(id, p); if (S.lb && S.lb.pid === id) $('#lbImg').src = photoUrl(id); render(); } }).finally(() => photoLoads.delete(id));
+  photoLoads.set(id, job); return job;
+}
+async function ensurePhotos(list) { await Promise.all(list.filter(p => p && !p.blob).map(p => loadPhoto(p.id))); return list.map(p => S.photos.get(p.id)).filter(p => p && p.blob); }
 let trkIdx = null;                                   // tracking → boxes index for repeat checks (see dupesOf)
 const allBoxes = () => [...S.boxes.values()];
 const pendingPhotos = () => [...S.photos.values()].filter(p => !p.box).sort((a, b) => a.t - b.t);
@@ -775,13 +788,13 @@ let bvP = null;
 function backendV() {                                                  // asked once per app start, shared by every caller
   if (S.bv) return Promise.resolve(S.bv);
   if (+ls.get('bv3:' + S.cfg.url) >= 3) return Promise.resolve(S.bv = +ls.get('bv3:' + S.cfg.url));   // known v3+ backend: skip the round trip
-  return bvP || (bvP = api('ping').then(j => { S.bv = j.v || 1; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv)); return S.bv; }, () => { bvP = null; return 1; }));
+  return bvP || (bvP = api('ping').catch(() => new Promise(r => setTimeout(r, 500)).then(() => api('ping'))).then(j => { S.bv = j.v || 1; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv)); return S.bv; }).catch(() => { bvP = null; throw new Error('Couldn’t check the backend version. Check your signal and try again.'); }));
 }
 /** o: {prompt, images:[{blob, max}], effort, careful, fast, system} */
 async function claude(o) {
   const v = await backendV();
   const images = await Promise.all((o.images || []).map(x => toApiB64(x.blob, x.max)));
-  const body = { prompt: o.prompt, images, effort: o.effort || 'low', careful: !!o.careful, fast: !!o.fast };
+  const body = { prompt: o.prompt, images, effort: o.effort || 'low', careful: !!o.careful, fast: !!o.fast, waiting: !!o.waiting };
   if (o.system) { if (v >= 2) body.system = o.system; else body.prompt = o.system + '\n\n' + o.prompt; }   // old backend: rules inline
   const j = await api('claude', body);
   return parseJson(j.text);
@@ -791,15 +804,30 @@ function warmCache() { backendV().then(v => { if (v >= 2) api('warm', { system: 
 /* No barcode scanning (operator's choice, 08 OCT 2026): Claude sorts and reads every photo. */
 
 /* ================= images ================= */
-async function bitmap(blob) { return createImageBitmap(blob, { imageOrientation: 'from-image' }); }
+const decoded = new WeakMap();
+function bitmap(blob) {
+  let p = decoded.get(blob);
+  if (!p) {
+    p = createImageBitmap(blob, { imageOrientation: 'from-image' }); decoded.set(blob, p);
+    p.then(bmp => setTimeout(() => { if (decoded.get(blob) === p) { decoded.delete(blob); if (bmp.close) bmp.close(); } }, 15000), () => decoded.delete(blob));
+  }
+  return p;
+}
+let resizeActive = 0; const resizeWait = [];
+async function resizeSlot(fn) {
+  if (resizeActive >= 3) await new Promise(resolve => resizeWait.push(resolve));
+  resizeActive++;
+  try { return await fn(); } finally { resizeActive--; const next = resizeWait.shift(); if (next) next(); }
+}
 async function scaleTo(blob, max, q) {
+  return resizeSlot(async () => {
   const bmp = await bitmap(blob);
   const s = Math.min(1, max / Math.max(bmp.width, bmp.height));
   const w = Math.round(bmp.width * s), h = Math.round(bmp.height * s);
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   c.getContext('2d').drawImage(bmp, 0, 0, w, h);
-  if (bmp.close) bmp.close();
   return new Promise((res, rej) => c.toBlob(b => b ? res({ blob: b, w, h }) : rej(new Error('Could not save the photo.')), 'image/jpeg', q || 0.88));
+  });
 }
 /* Encoded pictures are kept per photo and size, and made ahead of time while you shoot,
    so a finished box goes to Claude without any waiting on the phone. */
@@ -838,7 +866,6 @@ async function cropBlob(blob, box) {
   const sw = Math.max(32, Math.floor((x1 - x0) * bmp.width)), sh = Math.max(32, Math.floor((y1 - y0) * bmp.height));
   const c = document.createElement('canvas'); c.width = sw; c.height = sh;
   c.getContext('2d').drawImage(bmp, sx, sy, sw, sh, 0, 0, sw, sh);
-  if (bmp.close) bmp.close();
   return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('crop')), 'image/jpeg', 0.92));
 }
 async function shotTime(file) {
@@ -980,7 +1007,7 @@ function releaseCurrent(id) {
 function finishCurrent() {
   saveCurNote();                                     // a note still being typed goes with the box (sets b.note at once)
   const b = S.current && S.boxes.get(S.current);
-  if (b && b.photos.length && !b.sheetRow) queueRead(b.id);
+  if (b && b.photos.length && !b.sheetRow) queueRead(b.id, { waiting: true });
   S.current = null; ls.set('curBox', '');
   render(); camBoxLabel();
 }
@@ -1130,26 +1157,30 @@ async function classify(blobs) {
   }
   return out;
 }
-/* Sort each photo the moment it's saved (Haiku, ~1 s, up to 3 at once), so a finished box is read straight away. */
-let sortRunning = 0; const sortWait = [];
+/* A short queue window groups shots from one box into one sort call without slowing later work. */
+const sortBatches = new Map();
 function preSort(p) {
   if (p.kind || S.sortP.has(p.id) || !S.cfg.url || !S.cfg.token) return;
-  const job = new Promise(res => sortWait.push(res)).then(async () => {
+  const key = p.box || 'pending', batch = sortBatches.get(key) || { photos: [], timer: 0, done: null };
+  if (!batch.done) batch.done = new Promise(resolve => { batch.resolve = resolve; });
+  batch.photos.push(p); S.sortP.set(p.id, batch.done); sortBatches.set(key, batch);
+  clearTimeout(batch.timer);
+  batch.timer = setTimeout(async () => {
+    sortBatches.delete(key);
+    const photos = batch.photos.filter(x => !x.kind && S.photos.has(x.id));
     try {
-      if (p.kind) return;                                    // sorted meanwhile (or set by hand)
-      const r = await claude({ prompt: SORT_ONE, images: [{ blob: p.blob, max: SIZE.sort }], effort: 'low', fast: true });
-      if (p.kind || !S.photos.has(p.id)) return;
-      const lab = /label/i.test((r && r.kind) || '');
-      p.kind = lab ? 'label' : 'item'; p.trk4 = alnum((r && (r.trk5 || r.trk4)) || '').slice(-5); p.lbox = lab ? okBox(r && r.box) : null;
-      await putPhoto(p); render(); prepare(p);
-      preRead(p);                                            // start reading it now, while the operator keeps shooting
-    } catch (e) { /* the read sorts it instead */ }
-    finally { sortRunning--; S.sortP.delete(p.id); nextSort(); }
-  });
-  S.sortP.set(p.id, job);
-  nextSort();
+      const kinds = await classify(photos.map(x => x.blob));
+      for (let i = 0; i < photos.length; i++) {
+        const x = photos[i], k = kinds[i];
+        if (x.kind || !S.photos.has(x.id)) continue;
+        Object.assign(x, { kind: k.kind, trk4: k.trk4, lbox: k.box });
+        await putPhoto(x); prepare(x); preRead(x);
+      }
+      render();
+    } catch (e) { /* the box read sorts it if this call fails */ }
+    finally { batch.photos.forEach(x => S.sortP.delete(x.id)); batch.resolve(); }
+  }, 100);
 }
-function nextSort() { while (sortRunning < 3 && sortWait.length) { sortRunning++; sortWait.shift()(); } }
 async function newBox() {
   const day = TODAY();
   const seq = 1 + Math.max(0, ...allBoxes().filter(b => b.day === day).map(b => b.seq || 0));
@@ -1179,6 +1210,7 @@ async function sortPending() {
 async function sortPhotos(list) {
   list = list.filter(p => !p.box);
   if (!list.length) return;
+  list = await ensurePhotos(list);
   const t0 = performance.now();
   const undecided = list.filter(p => !p.kind);
   if (undecided.length) {
@@ -1218,8 +1250,6 @@ S.active = new Set(); S.readStart = new Map(); S.again = new Map();   // box id 
 setInterval(() => { if (S.active.size) readProg(); }, 1000);   // live seconds counter while a box reads
 function queueRead(id, opts) {
   opts = opts || {};
-  const bx = S.boxes.get(id);                                                    // after a "Read again", later reads of that box stay careful
-  if (!opts.effort && bx && bx.read && bx.read.careful) opts = Object.assign({ effort: 'high', careful: true }, opts);
   const q = S.readQ.find(j => j.id === id);
   if (q) Object.assign(q.opts, opts);                                            // already waiting: keep the stronger request (Read again = high)
   else if (S.active.has(id)) S.again.set(id, Object.assign({}, S.again.get(id), opts));   // being read now: read it again right after (pump)
@@ -1242,7 +1272,7 @@ function pump() {
       S.active.delete(job.id);
       const more = S.again.get(job.id); S.again.delete(job.id);
       // The note changed, a photo was added or "Read again" was tapped during the read: read it again before it can be sent.
-      if ((again || more) && !S.readQ.some(j => j.id === job.id)) S.readQ.unshift({ id: job.id, opts: Object.assign({}, job.opts, more || {}) });   // a careful read stays careful
+      if ((again || more) && !S.readQ.some(j => j.id === job.id)) S.readQ.unshift({ id: job.id, opts: Object.assign({}, job.opts, more || {}) });
       render(); readProg(); pump(); autoSend();
     });
   }
@@ -1250,9 +1280,13 @@ function pump() {
 }
 async function readBox(id, opts) {
   const b0 = S.boxes.get(id); if (!b0) return;
-  const ph = b0.photos.map(pid => S.photos.get(pid)).filter(Boolean);
-  if (!ph.length) return;
+  const meta = b0.photos.map(pid => S.photos.get(pid)).filter(Boolean);
+  if (!meta.length) return;
   if (!S.cfg.url || !S.cfg.token) { await patchBox(id, b => { if (!b.sheetRow) b.status = 'new'; }); return; }   // not linked: the photos wait, read when it is
+  let ph;
+  try { ph = await ensurePhotos(meta); }
+  catch (e) { await patchBox(id, b => { if (!b.sheetRow) b.status = 'error'; b.readError = 'Couldn’t load this box’s photos from phone storage.'; }); return; }
+  if (!ph.length) return;
   const T0 = performance.now(), ms = {};
   S.readStart.set(id, Date.now());
   const wasSent = !!b0.sheetRow;
@@ -1295,7 +1329,7 @@ async function readBox(id, opts) {
     if (r) {
       // Only the LABEL is re-read at high when it looks unsure; the contents stay as read.
       if (unsure(r) && labels.length && performance.now() - T0 < READ_BUDGET_MS / 2) {
-        const lab = await startLabelRead(preOf(b0.id), labels, 'high', b0.note).catch(() => null);
+        const lab = await startLabelRead(preOf(b0.id), labels, 'high', b0.note, !!opts.waiting).catch(() => null);
         if (lab && lab.res && typeof lab.res === 'object') {
           const extraFlags = (Array.isArray(lab.res.flags) ? lab.res.flags : []).map(caps).filter(Boolean);
           r = byNote(Object.assign({}, r, { res: Object.assign({}, lab.res, { invoice: !!(r.res.invoice || lab.res.invoice) }), verify: verifyOf(lab.res, lab.v), flags: [...new Set([...r.flags, ...extraFlags])] }));
@@ -1303,10 +1337,10 @@ async function readBox(id, opts) {
         }
       }
     } else {
-      r = byNote(await readOnce(b0, labels, items, first, careful));
+      r = byNote(await readOnce(b0, labels, items, first, careful, !!opts.waiting));
       // 20-second target: a second, high-effort read only when the first one left enough time for it.
       // Otherwise the box shows "Check" with the reason, and "Read again" does the careful read on demand.
-      if (first !== 'high' && unsure(r) && performance.now() - T0 < READ_BUDGET_MS / 2) { r = byNote(await readOnce(b0, labels, items, 'high', careful)); escalated = true; }
+      if (first !== 'high' && unsure(r) && performance.now() - T0 < READ_BUDGET_MS / 2) { r = byNote(await readOnce(b0, labels, items, 'high', careful, !!opts.waiting)); escalated = true; }
     }
     ms.read = Math.round(performance.now() - t1);
     ms.total = Math.round(performance.now() - T0);
@@ -1337,7 +1371,7 @@ async function readBox(id, opts) {
       b.flags = [...new Set([...flags, ...extra])];
       b.badges = [...new Set((Array.isArray(res.badges) ? res.badges : []).map(caps).filter(Boolean))];
       b.read = { at: Date.now(), effort: escalated ? 'high' : first, escalated, careful, ahead: !!r.ahead, labelPhoto: parseInt(res.label_photo, 10) || null, weightPrinted: wp, unit: res.weight_unit || '', verify, ms, note: noteUsed };
-      b.readError = ''; b.ok = false;
+      b.readError = ''; b.ok = false; readRetries.delete(id);
       if (b.status !== 'sent') b.status = 'read';
     });
   } catch (e) {
@@ -1348,22 +1382,22 @@ async function readBox(id, opts) {
 }
 /* One full read at one effort level. The main read, the extra contents photos and the independent
    tracking check all run AT THE SAME TIME, so the check adds no waiting. */
-async function readOnce(b0, labels, items, effort, careful) {
+async function readOnce(b0, labels, items, effort, careful, waiting) {
   const MAX = 20;
   const lb = labels.slice(0, MAX), firstN = Math.max(0, Math.min(items.length, MAX - lb.length));
-  const mainP = claude({ system: SYS, prompt: mainPrompt(lb.length, firstN, b0.note, capsDate(TODAY())), effort, careful,
+  const mainP = claude({ system: SYS, prompt: mainPrompt(lb.length, firstN, b0.note, capsDate(TODAY())), effort, careful, waiting,
     images: [...lb.map(p => ({ blob: p.blob, max: SIZE.label })), ...items.slice(0, firstN).map(p => ({ blob: p.blob, max: SIZE.inside }))] });
   const extraP = [];
   for (let i = firstN; i < items.length; i += MAX) {
     const chunk = items.slice(i, i + MAX), off = i;
-    extraP.push(claude({ system: SYS, prompt: itemsPrompt(chunk.length, b0.note), effort, careful, images: chunk.map(p => ({ blob: p.blob, max: SIZE.inside })) })
+    extraP.push(claude({ system: SYS, prompt: itemsPrompt(chunk.length, b0.note), effort, careful, waiting, images: chunk.map(p => ({ blob: p.blob, max: SIZE.inside })) })
       .then(r => ({ r, off })));
   }
   // The check reads the label photo the sorter marked (tight crop at full resolution when it gave a box).
   const lp = lb.find(p => p.lbox) || lb[0];
   const checkP = lp ? (async () => {
     const img = await labelCrop(lp);
-    return claude({ prompt: VERIFY_PROMPT, images: [{ blob: img, max: SIZE.label }], effort, careful });
+    return claude({ prompt: VERIFY_PROMPT, images: [{ blob: img, max: SIZE.label }], effort, careful, waiting });
   })().catch(() => null) : Promise.resolve(null);
   const [res, v, extras] = await Promise.all([mainP, checkP, Promise.all(extraP)]);
   if (!res || typeof res !== 'object') throw new Error('Claude answered in the wrong format. Tap Read again.');
@@ -1400,22 +1434,22 @@ async function readOnce(b0, labels, items, effort, careful) {
 S.pre = new Map();                                     // boxId -> { labelKey, labelP, items: Map(photoId -> promise) }
 function preOf(boxId) { let x = S.pre.get(boxId); if (!x) { x = { labelKey: '', labelP: null, checkKey: '', checkP: null, items: new Map() }; S.pre.set(boxId, x); } return x; }
 const labelKeyOf = (labels, effort, note) => labels.map(x => x.id).join(',') + '|' + effort + '|' + (note || '');
-function labelRead(pre, labels, effort, note) {
+function labelRead(pre, labels, effort, note, waiting) {
   const lb = labels.slice(0, 6), lp = lb.find(p => p.lbox) || lb[0];
-  const mainP = claude({ system: SYS, prompt: LABEL_PROMPT(lb.length, capsDate(TODAY()), note), effort, images: lb.map(p => ({ blob: p.blob, max: SIZE.label })) });
+  const mainP = claude({ system: SYS, prompt: LABEL_PROMPT(lb.length, capsDate(TODAY()), note), effort, waiting, images: lb.map(p => ({ blob: p.blob, max: SIZE.label })) });
   // The tracking check never sees the note, so a new note reuses it (a failed check is tried again next time).
   const ck = lb.map(p => p.id + ':' + (p.lbox || '')).join(',') + '|' + effort;
   if (pre.checkKey !== ck || !pre.checkP) {
     pre.checkKey = ck;
-    const cp = pre.checkP = (async () => claude({ prompt: VERIFY_PROMPT, images: [{ blob: await labelCrop(lp), max: SIZE.label }], effort }))()
+    const cp = pre.checkP = (async () => claude({ prompt: VERIFY_PROMPT, images: [{ blob: await labelCrop(lp), max: SIZE.label }], effort, waiting }))()
       .catch(() => { if (pre.checkP === cp) pre.checkKey = ''; return null; });
   }
   return Promise.all([mainP, pre.checkP]).then(([res, v]) => ({ res, v }));
 }
 function itemRead(p) { return claude({ system: SYS, prompt: ITEM_PROMPT, effort: 'low', images: [{ blob: p.blob, max: SIZE.inside }] }); }
-function startLabelRead(pre, labels, effort, note) {
+function startLabelRead(pre, labels, effort, note, waiting) {
   pre.labelKey = labelKeyOf(labels, effort, note);
-  pre.labelP = labelRead(pre, labels, effort, note); pre.labelP.catch(() => {});
+  pre.labelP = labelRead(pre, labels, effort, note, waiting); pre.labelP.catch(() => {});
   return pre.labelP;
 }
 function preRead(p) {
@@ -1668,7 +1702,7 @@ async function runLinks() {
 }
 async function linkPhotos(b) {
   if (!b || !b.sheetRow || b.photosLinked) return;
-  const ph = b.photos.map(id => S.photos.get(id)).filter(Boolean);
+  const ph = await ensurePhotos(b.photos.map(id => S.photos.get(id)).filter(Boolean));
   const ordered = [...ph.filter(p => p.kind === 'label'), ...ph.filter(p => p.kind !== 'label')].slice(0, 15);
   if (!ordered.length) { await patchBox(b.id, x => { x.photosLinked = true; }); return; }
   S.linking = b.id; render();
@@ -2105,11 +2139,11 @@ document.addEventListener('click', e => {
     case 'toggle': S.expanded.has(id) ? S.expanded.delete(id) : (S.expanded.add(id), loadPics(b)); render(); break;
     case 'inv': patchBox(id, x => { x.row.invoice = !x.row.invoice; x.edited.invoice = true; }); break;
     case 'ok': patchBox(id, x => { x.ok = true; }); break;
-    case 'reread': releaseCurrent(id); S.held.delete(id); queueRead(id, { effort: 'high', careful: true }); break;   // "Read again" always reads at high
+    case 'reread': releaseCurrent(id); S.held.delete(id); queueRead(id, { effort: 'high', careful: true, waiting: true }); break;   // careful mode applies to this read only
     case 'cam': openCamera(id); break;
     case 'send1':
       // The box in progress: finish it; a note typed since its read is read first (it then goes by itself when clean).
-      if (releaseCurrent(id) && (b.note || '') !== ((b.read || {}).note || '')) { queueRead(id); render(); break; }
+      if (releaseCurrent(id) && (b.note || '') !== ((b.read || {}).note || '')) { queueRead(id, { waiting: true }); render(); break; }
       planSend([b]); break;
     case 'resend':
       patchBox(id, x => { x.sheetRow = null; x.sentCells = null; x.wrongRow = false; x.status = 'read'; x.ok = true; x.photosLinked = false; delete x.sendTry; })
@@ -2126,10 +2160,33 @@ document.addEventListener('click', e => {
     case 'del-yes': deleteBox(id); break;
   }
 });
+const editTimers = new Map();
+function editKey(id, field) { return id + ':' + field; }
+function saveFieldRaw(id, field, value) {
+  const b = S.boxes.get(id); if (!b || !b.row) return;
+  if (field === 'note') patchBox(id, x => { x.note = value; });
+  else patchBox(id, x => { x.row[field] = value; x.edited[field] = true; });
+}
+document.addEventListener('input', e => {
+  const f = e.target.closest('[data-field]'); if (!f) return;
+  const card = f.closest('[data-id]'); if (!card) return;
+  const key = editKey(card.dataset.id, f.dataset.field);
+  clearTimeout(editTimers.get(key));
+  editTimers.set(key, setTimeout(() => { editTimers.delete(key); saveFieldRaw(card.dataset.id, f.dataset.field, f.value); }, 700));
+});
+window.addEventListener('pagehide', () => {
+  for (const [key, timer] of editTimers) {
+    clearTimeout(timer); const i = key.indexOf(':'), id = key.slice(0, i), field = key.slice(i + 1);
+    const el = document.querySelector(`[data-id="${CSS.escape(id)}"] [data-field="${field}"]`);
+    if (el) saveFieldRaw(id, field, el.value);
+  }
+  editTimers.clear();
+});
 document.addEventListener('change', e => {
   const f = e.target.closest('[data-field]'); if (!f) return;
   const card = f.closest('[data-id]'); if (!card) return;
   const field = f.dataset.field; let v = f.value;
+  const key = editKey(card.dataset.id, field); clearTimeout(editTimers.get(key)); editTimers.delete(key);
   if (field === 'note') {
     const id = card.dataset.id, b = S.boxes.get(id), was = b ? (b.note || '') : '';
     patchBox(id, x => { x.note = v.trim(); });
@@ -2239,10 +2296,16 @@ async function saveCfg(url, token, first) {
     readWaiting(); syncDay();
   } catch (e) { st.textContent = first + e.message; }
 }
-function readWaiting() {   // boxes shot while the device wasn't linked read by themselves now, in box order
-  const wait = b => !b.sheetRow && b.photos.length && b.id !== S.current && (b.status === 'new' || (b.status === 'error' && /Set up the backend|isn’t connected/.test(b.readError || '')));
-  for (const b of allBoxes().filter(wait).sort((a, c) => (a.createdAt || 0) - (c.createdAt || 0))) queueRead(b.id);
+const readRetries = new Map();
+function readWaiting() {   // Retry failed offline reads a few times when the phone reconnects.
+  const wait = b => !b.sheetRow && b.photos.length && b.id !== S.current && (b.status === 'new' || (b.status === 'error' && (/Set up the backend|isn’t connected/.test(b.readError || '') || (/No connection to the backend/.test(b.readError || '') && (readRetries.get(b.id) || 0) < 3))));
+  for (const b of allBoxes().filter(wait).sort((a, c) => (a.createdAt || 0) - (c.createdAt || 0))) {
+    if (b.status === 'error' && /No connection to the backend/.test(b.readError || '')) readRetries.set(b.id, (readRetries.get(b.id) || 0) + 1);
+    queueRead(b.id);
+  }
 }
+window.addEventListener('online', () => { readWaiting(); syncDay(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { readWaiting(); syncDay(); } });
 
 /* Linking a device: the new one shows a 6-digit number, an already-set-up one types it, and the new one
    receives its own access code from the backend. Nobody types or sees a code; it never goes in a URL. */
