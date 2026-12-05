@@ -14,3 +14,10 @@ Decisions
 
 Still open (defaults if not answered): sheet check every 30 s vs 2 min when idle (keep 30 s), the shared limit on link
 requests (keep), Print 1/N… stays on the card's More row.
+
+## Dec 5 2026 (after the ROWS/TESTS review)
+- UI job: redo it locally (the cloud result's index.html was cut to 100 lines on its way to GitHub; PR #1 closed, branch kept).
+- printPeek (BACKEND-M2): keep it safe. Without the access code a print check still works but cannot mark the printer
+  online; with the code, it can. Nothing the laptop's printer program does today may break.
+- Auto-send after 3 failures in a row: pause until the app is reopened (do not save auto-send = off). Hold the failing
+  box with its error shown on its card so clean boxes behind it still go out.

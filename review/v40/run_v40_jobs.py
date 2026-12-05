@@ -16,8 +16,10 @@ def main():
         if not wt.exists():
             subprocess.run(["git", "-C", str(REPO), "worktree", "add", "-q", "-b", f"v40/{job.lower()}", str(wt), "main"], check=True)
         prompt = (f"You are the {job} builder for app v40. Read review/v40/RULES.md, then review/v40/JOB-{job}.md, "
-                  f"and do that job completely in this folder ({wt}). Work until every id is done or you can say why "
-                  f"not, with tests. Finish with review/v40/DONE-{job}.md as the rules say.")
+                  f"and do that job completely in this folder ({wt}). An earlier run's partial work is the commit "
+                  f"'WIP {job}' on this branch: keep what is right and finish the rest. Work until every id is done "
+                  f"or you can say why not, with tests. Finish with review/v40/DONE-{job}.md as the rules say, then "
+                  f"commit everything on this branch (do not push).")
         log = open(REPO / "review" / "v40" / f"{job}.log", "w", encoding="utf-8")
         procs[job] = (subprocess.Popen(
             [CODEX, "exec", "-m", "gpt-6-luna", "-c", "model_reasoning_effort=high", "-C", str(wt),

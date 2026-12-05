@@ -1,0 +1,330 @@
+[
+ {
+  "job": "ROWS",
+  "lens": "correct",
+  "verified": [
+   {
+    "job": "ROWS",
+    "lens": "correct",
+    "title": "Plan still offers 'mark as sent' for a repeat found in another person's tab, and cv:39 now sends those repeats to the plan",
+    "file": "index.html",
+    "line": 2090,
+    "severity": "high",
+    "detail": "renderPlan draws a '#N is row R — mark as sent' button for every repeat and never checks which tab the match is in. The plan holds only {b, row}, and the dupeInfo/tab that planSend received is not kept. This job added cv: 39 to both append calls (index.html:1577, 1644). Before that, a match in another person's log came back as an error. Now the backend returns it as a normal repeat list (Code.gs:656, cv >= 38), so a manual send whose box is already in Marc's tab opens the plan with an adopt button for Marc's row number. Tapping it runs adoptRows: sheetRow = R and status 'sent' on this device, but row R in this device's own tab is some other box or empty. The box is never written to its own log, and photo linking and updates then point at the wrong row. The same happens with the plan built in executeSend (index.html:1645-1649). This is exactly what V38-5/V38-M1 ('a phone must never claim another person's row as its own') was meant to stop. The fix was applied only to the automatic own-row filter in planSend.",
+    "fix": "Keep dupeInfo and the response tab in S.plan (planSend and executeSend). In renderPlan, show the adopt button only for repeats whose dupeInfo[tracking].tab equals the device's tab, and name the other person's tab for the rest. adoptRows should refuse a row from another tab.",
+    "verdict": {
+     "real": true,
+     "severity": "high",
+     "reason": "I tried to refute this and couldn't. The claim holds against the code in C:\\Users\\wildr\\SideProjects\\review-rows.\n\n1. **The new cv: 39 is what opens the path.** On main, `api('append', { rows, checkDupes: true })` sent no cv. In backend/Code.gs:655-657, a match in another person's tab with cv < 38 comes back as `{error}`, and `post()` (index.html:769) turns that into a thrown error. Now both append calls send cv: 39 (index.html:1573 and 1644), so the backend returns `{dupes, dupeInfo, tab}` with no error and the match is treated as a normal repeat.\n\n2. **planSend only guards the automatic path.** The tab check at index.html:1587-1592 (`info.tab === ownTab`) filters only the `own` list it adopts on its own. A repeat that fails that check stays in `dupes`. The plan then stores `S.plan = { list, dupes }` (line 1608), and `dupeInfo` and `responseTab` are dropped. executeSend (1645-1648) builds the plan from `r.dupes` and drops `r.dupeInfo` and `r.tab` the same way.\n\n3. **The plan offers the button for every repeat.** renderPlan (2087-2090) draws \"#N is row R — mark as sent\" for each repeat with no tab check. The line above it reads \"Sent before and the app just didn't hear back? Tap 'Mark as sent'\", which invites the tap.\n\n4. **adoptRows doesn't check the tab either.** At 1618-1623 it sets `sheetRow = R` and `status = 'sent'`, then calls `queueLinks`. So the box counts as sent at another person's row number, but the box's own row was never written (the backend never writes a tracking number that is already in any log).\n\n5. **It gets worse afterwards.** The plan calls syncDay right after the tap. At 1781-1785, if row R in this device's own tab is a different box from today, syncDay overwrites the adopted box's row and sentCells with that other box's cells. The wrong-row check (1804) catches only rows above the day's first row, so it doesn't fire here. Later updates and photo links would point at row R in this device's own tab.\n\n6. **No test covers this.** tests/v40_rows_cross_tab.js only checks that planSend doesn't adopt on its own. It never exercises the plan's manual adopt button.\n\nThe fix is still needed: keep dupeInfo and the response tab in S.plan in both planSend and executeSend, show the adopt button only when the repeat's tab equals this device's tab (name the other person's tab otherwise), and have adoptRows refuse a row from another tab."
+    }
+   },
+   {
+    "job": "ROWS",
+    "lens": "correct",
+    "title": "BACKEND-3 group: a box that fails auto-send is not held; three failures turn auto-send off for good",
+    "file": "index.html",
+    "line": 1625,
+    "severity": "medium",
+    "detail": "The agreed change for BACKEND-3/BACKEND-M4/CLEAN-M1/CLEAN-M2 was: 'When an automatic send fails, put that box on hold and show the error on its card. Pause auto-send with a message after 3 failures in a row.' sendFailed only counts failures. It never adds the box to S.held and never records the error on the box. autoSend picks the lowest-seq ready box again (index.html:1636), so the same failing box is retried and the clean boxes behind it never go out. After 3 failures the code also sets ls autoSend='0', which switches auto-send off permanently across restarts, not just pauses it. Three flaky network replies in a row are enough to stop all automatic sending until someone finds the Settings toggle. Failures in executeSend called from the automatic path (index.html:1604 → 1652, sendFailed without the flag) are not counted at all. DONE-ROWS.md says this group is complete.",
+    "fix": "In sendFailed for automatic sends, add the box ids to S.held and save e.message on the box (for example linkError/sendError shown on the card). Pause auto-send for the session (S.autoSend=false without writing localStorage, or a separate paused flag) with the message. Pass the automatic flag through executeSend when it is called from the automatic path.",
+    "verdict": {
+     "real": true,
+     "severity": "medium",
+     "reason": "The claim holds, with two parts weaker than stated. The agreed change is on record: review\\v40\\UI.log line 360 says \"When an automatic send fails, put that box on hold and show the error on its card. Pause auto-send with a message after 3 failures in a row.\" The branch does not do the hold part. In C:\\Users\\wildr\\SideProjects\\review-rows\\index.html, sendFailed (lines 1625-1631) only clears S.sending, shows the error as a notice, and counts automatic failures. It never adds the box to S.held and never saves the error on the box, so no card shows it. autoSend (line 1636) picks the lowest-seq ready box that is not held, which is the same failing box again. Each later trigger (a read finishing at line 1246, line 1553, startup at line 2441) retries that box first, and clean boxes behind it never go out on their own. After 3 counted failures, line 1629 sets S.autoSend=false and also writes ls autoSend='0'. That keeps auto-send off after a restart until someone turns it back on in Settings, so it is a switch-off, not a pause. The notice does tell the operator to do that, so this part looks deliberate and is minor. The uncounted-failure point is narrower than claimed. With a v3+ backend, the normal automatic send happens inside planSend (line 1573), and its catch at line 1609 passes auto, so those failures are counted. Only executeSend calls on the automatic path go uncounted: line 1599 (older backends without the one-step check) and line 1604 (the clean boxes sent after repeats are held). Their catch at line 1653 calls sendFailed(list, e) without the flag. DONE-ROWS.md line 7 marks this group done but describes only the repeat-holding part, so the hold-on-failure half of the agreed change is missing. The harm is limited because auto-send stops after 3 counted failures and shows a message. But one box that keeps failing still blocks automatic sending of everything behind it, and in the end turns auto-send off for later sessions too."
+    }
+   },
+   {
+    "job": "ROWS",
+    "lens": "correct",
+    "title": "Undo update cannot restore a cell that was blank before the update",
+    "file": "index.html",
+    "line": 1910,
+    "severity": "medium",
+    "detail": "undoUpdate puts the stored pre-update cells on the card and runs updateRows(id, true). The merge rule 'a blank here never empties a filled cell there' still applies on that path. If the update filled a cell that was blank before (for example shipper or weight '' → 'X'), then for undo: v='' (the old value), was='X' (sentCells), now='X' (sheet). The code returns now, so 'X' stays in the sheet. patchBox then sets x.row = rowFromCells(out), so the card shows 'X' again, and the bar reports 'Updated 1 row'. The undo looks successful but the cell is not restored (FEATURES-6).",
+    "fix": "On the undo path (isUndo), write the stored previous value even when it is blank, as long as the sheet still holds the value this device wrote (now === was). Keep the conflict prompt only for cells hand-edited since the update.",
+    "verdict": {
+     "real": true,
+     "severity": "medium",
+     "reason": "I couldn't refute it. The code behaves as the reviewer says. undoUpdate (index.html:1937-1941) puts u.cells, the pre-update sheet cells, back on the card and calls updateRows(id, true). Take a cell that was '' before the update and 'X' after it. In the out mapping (1906-1912), v='' and was='X' (sentCells from the update). now='X' as long as nobody has hand-edited that cell since. Line 1908 finds no conflict because now equals was. Line 1909 doesn't apply because v differs from was. Line 1910 applies because v is blank and now isn't, so it returns now='X'. Nothing on this path checks isUndo, so the 'blank never empties a filled cell' rule still runs during an undo. isDirty is still true ('' vs 'X'), so the box gets as far as updateRows. The api('update') call writes 'X' again. patchBox (1921-1924) then sets x.row = rowFromCells(out), so the card shows 'X' again. done++ makes the bar say 'Updated 1 row'. undoUpdate was already deleted at 1940, so the user can't try again. Weight, shipper and contents can all realistically start blank. So can the invoice cell (c[5] is '' when no invoice is included), so undoing an 'invoice included' tick fails the same way. Pieces can't hit this, because parseInt('')||1 never gives a blank. In these cases the undo quietly fails while reporting success, but nothing is lost or corrupted. The sheet just keeps the newer value, so I rated it medium. The reviewer's fix is sound: on the isUndo path, when now === was, write v even if it is blank."
+    }
+   }
+  ],
+  "lows": [
+   {
+    "title": "Undo update discards its undo data when the update cannot run (busy or another day)",
+    "file": "index.html",
+    "line": 1937,
+    "severity": "low",
+    "detail": "undoUpdate first patches the box: it sets row to the old cells and deletes undoUpdate. Only then does it call updateRows(id, true). updateRows returns at once with no message when S.busy is true, which is common while auto-send or photo-related sends run. It also does nothing when the box is not on S.day, because dirtyBoxes filters on b.day === S.day. The Undo button still renders in both cases (index.html:2033, no !S.busy check). The card then shows the old values as 'Changed', the sheet keeps the new values, and the Undo button and its data are gone. If a conflict is declined, the undo data is likewise already deleted.",
+    "fix": "Check S.busy and the box's day before touching the box. Delete undoUpdate only after updateRows reports a successful write, and hide or disable the Undo button while S.busy."
+   },
+   {
+    "title": "A failed periodic watch-list reload throws away a good list, so watch-list badges disappear",
+    "file": "index.html",
+    "line": 1554,
+    "severity": "low",
+    "detail": "loadWatch now runs every 3 minutes and on every return to the app. Any failure, such as a slow Google reply, sets S.watch = null. watchHits returns [] when S.watch is not an array (index.html:1498). Cards stop showing their 'ON WATCH LIST' notes (index.html:1993), so the operator can send a watch-list customer by hand without the warning. Auto-send is blocked correctly. Before this change, a loaded list was never discarded. While the list is unloaded, autoSend also replaces whatever notice is showing with the red 'Watch list not loaded' notice on every pump/read completion (index.html:1635, 1246). That hides send or photo error messages, and it shows briefly at every app start (index.html:2441 runs before loadWatch resolves).",
+    "fix": "On a reload failure, keep the last good list for card warnings. Track a separate S.watchOk flag for blocking auto-send. Show the paused notice once, not on every autoSend call."
+   },
+   {
+    "title": "WATCH_LIST named range is never created when WATCH_RANGE comes from DEFAULTS",
+    "file": "backend/Code.gs",
+    "line": 430,
+    "severity": "low",
+    "detail": "watchRange_ seeds the named range only from PROPS.getProperty('WATCH_RANGE'), not prop('WATCH_RANGE'). Code.gs:61-62 keeps DEFAULTS for WATCH_RANGE/WATCH_START so the script works when those properties are not set. In that setup r stays null, watchStop_ and watchList_ fall back to the fixed default cells, and the list still does not follow inserted rows (V38-M3) until the owner creates the named range by hand. The only hint is in the 'not enough empty rows' error. On first use the named range is also built from whatever A1 is stored. If rows were already inserted above the list, it is created on the wrong cells and kept there.",
+    "fix": "Use prop('WATCH_RANGE') (which includes the default) when seeding the named range, and consider checking that the seeded range actually holds names before saving it."
+   }
+  ],
+  "dropped": 0
+ },
+ {
+  "job": "ROWS",
+  "lens": "compat",
+  "verified": [
+   {
+    "job": "ROWS",
+    "lens": "compat",
+    "title": "A watch-list setup error now blocks every sheet write, not just the watch request",
+    "file": "backend/Code.gs",
+    "line": 435,
+    "severity": "medium",
+    "detail": "watchStop_ (line 443) now calls watchRange_, and stopOf_ (line 410) calls watchStop_ for the main tab. findEnd_, appendRows_, dayRows_ and updateRow_ all go through stopOf_. dupesAll_ also calls findEnd_ on the main tab for MARC-linked devices, and it re-throws anything other than 'not found' or 'find the end'. So any of these sheet conditions now makes append, dupes, dayRows and update fail for every phone, including v39 phones and MARC phones: the named range WATCH_LIST is moved or cut to another tab (throw at line 435), or WATCH_RANGE holds a bad A1 (throw at line 432). Before this change, watchStop_ only read the WATCH_START property, and a broken watch range only broke the 'watch' request.",
+    "fix": "In watchStop_, wrap watchRange_ in try/catch and fall back to +prop('WATCH_START') (log the error, or show it only in the 'watch' reply). The append, update and dayRows paths must never fail because of the watch-list named range.",
+    "verdict": {
+     "real": true,
+     "severity": "medium",
+     "reason": "Confirmed in the code (C:\\Users\\wildr\\SideProjects\\review-rows\\backend\\Code.gs); I could not refute it. On main, `watchStop_` is `return (+prop('WATCH_START') || 999999) - 1;` and cannot throw. On the branch (line 443), `watchStop_` calls `watchRange_(sheet_())`, and `watchRange_` can throw in two places: line 432 when the WATCH_RANGE script property is set to an A1 string that is not valid, and line 435 when the named range WATCH_LIST is not on the main tab. That reaches every sheet write. `stopOf_` (line 410) calls `watchStop_` for the main tab. `findEnd_` (line 450), `appendRows_` (line 638), `dayRows_` (line 509) and `updateRow_` (through `findEnd_` at line 718, when the tracking number changes) all go through `stopOf_`. A MARC-linked phone is hit too: `dupesAll_` calls `findEnd_` on the main tab (line 587), and the catch at lines 588-590 swallows only 'not found in the sheet' or 'find the end of the log' and re-throws everything else. So a MARC phone's append and dupes requests fail because of the main tab's watch list, which they never write near. Limits on the claim: the bad-A1 path needs WATCH_RANGE set as a real script property, because the DEFAULTS value is never read by `watchRange_`, which uses PROPS.getProperty. A named range that ends up on another tab after a cut-and-paste is a realistic sheet edit, though. For main-tab writes, failing closed is defensible, since the stop row is then unknown. But for MARC phones, and for read-only `dayRows_`, this is pure collateral damage from a setup error that used to break only the 'watch' request. The fix is to catch the error in `watchStop_` and fall back to WATCH_START. The error is not silent (it says exactly what is wrong), and it needs the sheet set up wrongly to happen, so medium."
+    }
+   },
+   {
+    "job": "ROWS",
+    "lens": "compat",
+    "title": "watchRange_ quietly rewrites live script properties and adds a named range to the live sheet",
+    "file": "backend/Code.gs",
+    "line": 439,
+    "severity": "medium",
+    "detail": "The first request after deploy that reaches watchStop_ or watchList_ runs ss.setNamedRange('WATCH_LIST', ...) on the live spreadsheet (line 433). It then overwrites the WATCH_START property with the first row of the WATCH_RANGE property (line 439). The old code treated WATCH_START (the stop row for logs) and WATCH_RANGE (the names) as separate settings. If the live WATCH_START differs from WATCH_RANGE's first row, for example a header row above the names, the main-log stop row moves without notice. The app could then write log rows into the watch block's header or blank rows. WATCH_RANGE is also overwritten with the named range's A1 (line 438). Nothing logs or reports this one-way migration.",
+    "fix": "Do not overwrite WATCH_START. Keep the offset between WATCH_START and the original WATCH_RANGE row, and compute stop = namedRange.getRow() - offset - 1. Or migrate only when the two properties are equal. Report the migration in the ping or watch reply so the owner knows the live sheet was changed.",
+    "verdict": {
+     "real": false,
+     "severity": "low",
+     "reason": "I read the code and the claim mostly does not hold up. The code facts are right: watchRange_ (backend/Code.gs lines 428-442) calls setNamedRange and silently syncs the WATCH_RANGE and WATCH_START properties. The harm it predicts does not follow, for four reasons.\n\n1. The migration only runs if WATCH_RANGE is set explicitly as a script property. Line 430 uses PROPS.getProperty('WATCH_RANGE'), not prop(), so the DEFAULTS value does not count. The file header (lines 43-52) never tells the owner to set WATCH_RANGE or WATCH_START. With them unset, no named range is created, no property is written, and watchStop_ falls back to the WATCH_START default (9070), same as before.\n\n2. The shipped defaults agree with each other: WATCH_RANGE 'B9070:B9110' and WATCH_START '9070'. So WATCH_START was always meant to be the first row of WATCH_RANGE. The mismatch scenario needs a hand-set pair that disagrees, and nothing shows the live sheet has one.\n\n3. Even if such a mismatch existed, the app could not write over a header. nextFree_ only uses rows where freeRow_ (line 414) finds all of columns A-G empty. A header row with any text in A-G is skipped and never overwritten. If the header is in column B, findEnd_ treats it as the last filled row, so nextFree_ throws the loud 'Not enough empty rows' error and nothing is corrupted. At worst, a fully blank spacer row could take a log row.\n\n4. Creating the WATCH_LIST named range is deliberate. It is the V38-M3 fix that lets the stop row follow inserted rows, and tests/v40_rows_backend_watch_range.js tests it. Rewriting WATCH_START afterwards only keeps the fallback in line with the named range.\n\nWhat is left is a minor transparency issue: the one-time setup is not reported anywhere. It neither blocks the merge nor puts data at risk."
+    }
+   },
+   {
+    "job": "ROWS",
+    "lens": "compat",
+    "title": "The BACKEND-6 photo-row recheck runs outside the script lock and conflicts with the PHOTOS branch",
+    "file": "backend/Code.gs",
+    "line": 748,
+    "severity": "medium",
+    "detail": "The new check before writing photo links runs without LockService. updateRow_ and appendRows_ hold the script lock, so a row can still change between this check and setValues on line 749, and the race BACKEND-6 targets stays open. A merge-tree against v40/photos already gives a content conflict at exactly these lines. PHOTOS puts the same recheck and the setValues inside withLock_(...) and also returns `saved`.",
+    "fix": "At merge, take the PHOTOS version (recheck plus write inside withLock_) and drop this unlocked line. Keep the clearer error text 'changed while photos were uploading' if wanted.",
+    "verdict": {
+     "real": true,
+     "severity": "medium",
+     "reason": "I tried to refute this and couldn't. The finding holds.\n\n**The check is not locked.** In `C:\\Users\\wildr\\SideProjects\\review-rows\\backend\\Code.gs`, `savePhotos_` repeats the tracking-number check at line 748 and then calls `setValues` at line 749, with no lock around either. The functions that write to rows do take the script lock: `updateRow_` (line 704) and `appendRows_` (line 635) both call `LockService.getScriptLock` and `waitLock`. So one of them can still change the row between the check and the write. The window is now much shorter than on main, where only the check before the Drive upload exists, but it is not closed.\n\n**The merge conflicts at exactly these lines.** I ran `git merge-tree --write-tree v40/photos <rows HEAD>`. It reports a content conflict in `backend/Code.gs` (merged lines 751-761) at exactly this block, plus a separate add/add conflict in `tests/h.js`.\n- The `v40/photos` side wraps the check and `setValues` in `withLock_(function(){...})`. `withLock_` (line 139) uses `tryLock(20000)` on the script lock.\n- It also returns `{ links, saved }`.\n- `saved` comes from the PHOTOS rework that reuses existing files by name. That rework is not in ROWS.\n\n**Fix at merge.** Take the PHOTOS side (the locked check and write, and the `saved` return), optionally keeping the ROWS error text ('changed while photos were uploading. Links were not written.'). Keeping the ROWS side would drop both the lock and the `saved` field.\n\nMedium is right. The race is narrow but it is a real gap in the BACKEND-6 fix, and the conflict will need someone to resolve it at merge."
+    }
+   }
+  ],
+  "lows": [
+   {
+    "title": "An empty WATCH_LIST named range now returns an error, which pauses auto-send indefinitely",
+    "file": "backend/Code.gs",
+    "line": 544,
+    "severity": "low",
+    "detail": "watchList_ now throws 'The watch list (named range WATCH_LIST) has no names in it.' when the named range exists but has no names. An empty watch list used to be a valid answer ([]). On v40 phones, loadWatch's catch sets S.watch = null (index.html 1554), and autoSend refuses to run while S.watch is not an array (index.html 1635). Clearing the watch list in the sheet therefore stops auto-send on every phone, with a red notice every 3 minutes. v39 phones swallow the error, so for them nothing changes.",
+    "fix": "Return [] for an empty list (as before). Keep errors for real failures only."
+   },
+   {
+    "title": "One failed watch-list refresh deletes the list that was already loaded",
+    "file": "index.html",
+    "line": 1554,
+    "severity": "low",
+    "detail": "loadWatch now runs every 3 minutes (line 1556) and on every visibilitychange (line 1832). When a refresh fails, for example a brief signal loss, the catch sets S.watch = null. watchHits (line 1498) then returns [] for every box, so cards lose their 'WATCH LIST' banner (cardHtml line 1993) until a later refresh succeeds. Manual sends during that time show no watch warning. Before this change, a failure left the last good list in place.",
+    "fix": "Keep the last good S.watch on failure and track load success in a separate flag, e.g. S.watchOk = false. Gate autoSend on that flag, and keep showing watch hits from the cached list."
+   },
+   {
+    "title": "Three automatic send failures now switch auto-send off in saved settings",
+    "file": "index.html",
+    "line": 1629,
+    "severity": "low",
+    "detail": "sendFailed now sets S.autoSend = false and saves autoSend '0' to localStorage after three automatic failures. This includes plain connection errors ('No connection to the backend'). A short signal outage therefore turns auto-send off for good on that phone until someone notices and turns it back on in Settings. None of the ROWS ids ask for this; RELIAB-2 asks for auto-send to restart, not to stop. The UI job is also reorganising the auto-send switch in Settings, so this saved-setting change can collide with that work.",
+    "fix": "Pause only for the current session (S.autoSendPausedUntil, or skip the ls.set), or do not count connection errors. Do not change the saved setting."
+   },
+   {
+    "title": "The Undo update button causes a merge conflict in cardHtml with v40/ui",
+    "file": "index.html",
+    "line": 2033,
+    "severity": "low",
+    "detail": "A merge-tree of HEAD with v40/ui gives a content conflict over the whole card action block. ROWS adds the 'Undo update' button inside the old flat row-actions div, using 'btn small' classes. UI replaces that block with card-actions, card-pair and card-more, and leaves a '<!-- ROWS job: put Undo update here. -->' placeholder.",
+    "fix": "Resolve by taking the UI layout and putting the ROWS undo line (`${b.undoUpdate && b.undoUpdate.until > Date.now() ? ...data-act=\"upd-undo\"... : ''}`) at the placeholder in card-more, using UI's 'btn' class (not 'btn small')."
+   },
+   {
+    "title": "The ROWS work is not on the v40/rows branch",
+    "file": "review/v40/DONE-ROWS.md",
+    "line": 37,
+    "severity": "low",
+    "detail": "The worktree HEAD (0d576dd) equals origin/codex/rows-complete. Local v40/rows and origin/v40/rows are still at 71cb666 ('Ignore the test runs' temporary site copies'), which has none of the Code.gs or index.html changes. DONE-ROWS says the changes are 'prepared for a pull request targeting v40/rows', so merging v40/rows into the v40 merge brings in nothing from this job.",
+    "fix": "The merger must merge codex/rows-complete (0d576dd), or fast-forward v40/rows to it first."
+   },
+   {
+    "title": "Every job adds tests/h.js, so each merge gets an add/add conflict",
+    "file": "tests/h.js",
+    "line": 1,
+    "severity": "low",
+    "detail": "A merge-tree of HEAD gives an add/add conflict on tests/h.js with each of v40/ui, v40/speed, v40/photos and v40/tests, and on tests/lib_g6.js with v40/tests. Each job copied the test kit helper with different content.",
+    "fix": "Keep one shared tests/h.js (the kit version, or the v40/tests one) and check that each job's v40_*.js tests still run with it."
+   },
+   {
+    "title": "Rows-follow-the-watch-list (V38-M3) only works if WATCH_RANGE is set as a script property",
+    "file": "backend/Code.gs",
+    "line": 430,
+    "severity": "low",
+    "detail": "watchRange_ reads PROPS.getProperty('WATCH_RANGE') directly, not prop(). If the live backend relies on DEFAULTS (WATCH_RANGE 'B9070:B9110', WATCH_START '9070'), no named range is created. watchStop_ then keeps using the fixed WATCH_START, so the stop row still does not follow rows inserted above the watch list. DONE-ROWS reports V38-M3 as done.",
+    "fix": "Use prop('WATCH_RANGE') so the default range is migrated too, but only after fixing the WATCH_START overwrite above. Otherwise, write in DONE-ROWS that the owner must create the WATCH_LIST named range by hand."
+   }
+  ],
+  "dropped": 0
+ },
+ {
+  "job": "TESTS",
+  "lens": "correct",
+  "verified": [
+   {
+    "job": "TESTS",
+    "lens": "correct",
+    "title": "V38-4 dayRows_ port drops the per-tab day rule, so MARC's hand-typed rows land on the wrong day",
+    "file": "backend/Code.gs",
+    "line": 505,
+    "severity": "high",
+    "detail": "The new dayRows_ is a near-verbatim copy of v38's single-log version (v38 Code.gs:444-463). It removes the v39 logic that worked out a row's day in another person's log from the separator above it. The old code did this with sepDay, seeded by sepAbove_(sh, from) and switched at each separator row, because that tab's column H is pre-filled with one date on every row (see the comments at Code.gs:410-414, 551-552 and 637-638). Now every tab uses dayOf_(r[7]) (H) only. On the MARC tab, a row Marc types by hand keeps the pre-filled H date. dayRows for its real day leaves it out, and dayRows for the pre-filled date includes it. syncDay (index.html ~1751) then shows or imports those rows under the wrong day on Marc's phone, and planSend's dayRowSet check (index.html 1576-1580) uses the wrong row set for the MARC tab. The paging test g6_backend_dayrows.js only uses the main tab, so it misses this. A second problem: started() at line 496 stops paging at ANY separator dated on or before the requested day. On MARC, appendRows_ writes an extra older-day separator for a late box and then repeats the newer day's separator (Code.gs 641-659). That late separator can stop paging before the requested day's real start, so its earlier rows are cut off.",
+    "fix": "Keep v39's separator-based day for tabs other than the main one. While walking vals, track sepDay (seeded with sepAbove_(sh, from) when !isMain_(tab)) and match `(isMain_(tab) ? dayOf_(r[7]) : sepDay || dayOf_(r[7])) === day`. On non-main tabs, keep paging until the separator for the requested day itself (or an earlier day's separator above all of the requested day's rows) is in range, not just any separator dated on or before it. Add a MARC-tab case to g6_backend_dayrows.js with hand-typed rows whose H holds a pre-filled date.",
+    "verdict": {
+     "real": true,
+     "severity": "high",
+     "reason": "I couldn't refute it; the code confirms the claim. On main, dayRows_ (700-islands-intake/backend/Code.gs:497-501) tracks sepDay, starting from sepAbove_(sh, from) and updating at each separator row, and matches `(isMain_(tab) ? dayOf_(r[7]) : sepDay || dayOf_(r[7])) === day`. The branch's dayRows_ (review-tests/backend/Code.gs:502-506) dropped all of that. It now matches only on `dayOf_(r[7]) === day` for every tab. The branch's own code still says other people's tabs have a pre-filled H column and get their day from the separator above: see the comments at 552-553, 584 and 647-648, the separator-based day in dupesAll_, and the extra older-day/newer-day separators appendRows_ writes on non-main tabs. So on MARC, any hand-typed row keeps the pre-filled H date. dayRows then returns it under that date instead of its separator's day. The client uses dayRows in syncDay (index.html:1751), in the planSend dayRowSet check (index.html:1578) and at index.html:1874, so the wrong rows get shown or imported, and update checks run against the wrong row set. The second point also holds. started() stops paging at any separator dated on or before the requested day, and appendRows_ can write an older-day separator in the middle of a newer day. On a non-main tab, paging can therefore stop before the requested day's real start. This is a regression from main, so it matters for the merge."
+    }
+   },
+   {
+    "job": "TESTS",
+    "lens": "correct",
+    "title": "BACKEND-M3: per-caller limit keys on the caller-chosen device name, so outsiders can still block linking and also get unlimited link numbers",
+    "file": "backend/Code.gs",
+    "line": 149,
+    "severity": "medium",
+    "detail": "The rate-limit bucket is sha(req.name), and req.name comes from the caller. Real devices send deviceName() (index.html:2251-2256), which takes only a few values such as 'Chrome on Android' or 'Safari on iPhone'. An outsider who sends 10 pairStart requests for each of those few names per 10 minutes still blocks every real new device, so the finding is not fixed. An outsider who uses a new random name on every request is never limited at all. Before this change, outstanding pair codes were capped at 10 per 10 minutes. Now an outsider can fill a large part of the 1,000,000-code space for 5 minutes at a time. That raises the chance that an owner who mistypes a number in pairApprove approves the attacker's pending device, and it can make the 20-try free-code loop at lines 155-158 fail for real devices. The guard test only checks 'Caller A' against 'Caller B', which proves nothing about outsiders.",
+    "fix": "Do not key the limit on a field the caller controls. For example, keep a global cap as a ceiling and add a per-name sub-limit, or limit the number of pending (unapproved) codes and show the waiting requests and their names to the owner on approval, as plan.json suggests. At the very least, keep a global hard cap so pending codes cannot grow without limit.",
+    "verdict": {
+     "real": true,
+     "severity": "medium",
+     "reason": "I tried to refute this and could not; the main claim holds. In backend/Code.gs:149-153 on the branch, the bucket key is 'pairStarts:' + sha_(req.name).slice(0,16) + ':' + the 10-minute window. req.name is sent by the unauthenticated pairStart caller (doPost line 81 runs before any token check). Real devices send deviceName() (index.html:2251-2256), which returns '<browser> on <os>' from about 7 browser values and 7 OS values, so only a few dozen names are possible. An outsider can send 10 requests for each of those names, a few hundred requests per 10 minutes, and every real new device is still blocked. So the stated goal of the fix (\"outsiders must not be able to block linking\", JOB-TESTS.md:22) is not met. A random name per request is never limited, and the diff against main confirms the global PAIR_STARTS cap of 10 per 10 minutes was removed, not kept as a ceiling. So pending 'pair:' entries can now grow without limit, which is a regression on an endpoint anyone can call. tests/v40_backend_guards.js:14-15 only checks 'Caller A' against a second name, so it does not test the outsider case. One part is overstated: pairStart_ runs one at a time under the script lock, so in practice an attacker gets maybe a few thousand pending codes per 5-minute window, not a large part of the 1,000,000 codes. That makes the risk of an owner typo approving an attacker's device, and of the 20-try free-code loop failing, small (well under 1%) but no longer near zero. Approving a wrong device would give it a full access code. The blocking problem that remains plus the new unlimited growth make this a real merge issue. Medium is the right severity."
+    }
+   },
+   {
+    "job": "TESTS",
+    "lens": "correct",
+    "title": "run-all.js reports every failure of a listed test as KNOWN-BUG, whatever the cause",
+    "file": "tests/run-all.js",
+    "line": 98,
+    "severity": "medium",
+    "detail": "For any file in the `known` map, any non-PASS outcome becomes KNOWN-BUG (exit 0) unless the output contains 'spawn EPERM' or 'browserType.launch'. A missing NODE_PATH ('Cannot find module playwright'), a syntax or setup error in a lib_g* helper, a page error caused by a new regression in index.html, or an assertion that fails for a different reason than the mapped finding all show as KNOWN-BUG, and the suite still exits 0. So a regression in exactly the flows these 74 tests cover (sending, photos, day changes) cannot turn the suite red. The reported result of 7 PASS / 74 KNOWN-BUG suggests the a/b/c sort the job asked for was not really done. Nine tests map to null ('no matching verified finding'), which means they fail with no known cause. g4_window_from.js and r_R28_bar.js are mapped to V38-4, the same id this job claims is fixed, and r_R20 was retired on the grounds that V38-4 is fixed.",
+    "fix": "Count a test as KNOWN-BUG only when its FAIL line matches an expected failure reason recorded per test (for example, a regex on the FAIL detail). Treat a crash, a missing module, page errors and any unexpected reason as FAIL. Look at the null-mapped tests and the V38-4-mapped tests individually and either fix, retire or explain each one.",
+    "verdict": {
+     "real": true,
+     "severity": "medium",
+     "reason": "I could not refute it. In tests/run-all.js, lines 96-98 mark any non-PASS result as KNOWN-BUG when the file is in the `known` map (lines 7-82) and the output lacks 'spawn EPERM' or 'browserType.launch'. Nothing checks the FAIL text against an expected reason. So a missing module, a syntax error in a lib_g* helper, page errors or a new index.html regression in a mapped test all count as KNOWN-BUG, and line 109 exits 0. Only a timeout or a failure to start the process (run.error, line 94) still counts as FAIL. Nine entries map to null ('no matching verified finding'), so they are not part of category (b) in JOB-TESTS.md, which requires a matching finding id. They are unexplained failures that pass silently. The V38-4 mappings also look wrong. verified.json defines V38-4 as the backend dayRows 500-row window, and DONE-TESTS.md says it is fixed, with g6_backend_dayrows.js passing. Yet g4_window_from.js (app-side handling of 'from' and the 'Not in sheet' flag) and r_R28_bar.js (bottom-button text and mode for a box of another day, nothing to do with paging) are mapped to it. retired/README.md also retires r_R20 because V38-4 is fixed. The result of 7 PASS / 74 KNOWN-BUG / 0 FAIL is therefore not evidence that the a/b/c sort was done, and the suite cannot go red for regressions in the flows it covers. The problem affects the test harness and whether the merge can trust the suite, not the app at runtime, so medium severity fits."
+    }
+   }
+  ],
+  "lows": [
+   {
+    "title": "DEPLOY.md checks cannot tell an updated or rolled-back deployment from an old one, because VERSION stays 10",
+    "file": "backend/DEPLOY.md",
+    "line": 14,
+    "severity": "low",
+    "detail": "The guide tells the reader to confirm each /exec returns \"v\":10 and that 'a single old version means that deployment still needs editing'. Rollback also says to 'confirm they report the prior version'. But Code.gs still has `const VERSION = 10` (line 71), the same as the live backend. doGet therefore returns v:10 both before and after the update and after a rollback, so the steps cannot detect a deployment that was missed. The rest of the work (printPeek behind auth, the dayRows `from` field, paging) is a behaviour change, so the checks give false assurance.",
+    "fix": "Bump VERSION (for example to 11) so doGet tells the versions apart, or tell the reader to check the Apps Script version number shown for each deployment in Manage deployments, and say clearly that the /exec response cannot tell old from new."
+   },
+   {
+    "title": "A timed-out browser test can leave Chromium running and its site copy on disk",
+    "file": "tests/run-all.js",
+    "line": 88,
+    "severity": "low",
+    "detail": "spawnSync with a timeout kills only the node child. On Windows that is TerminateProcess, so Playwright's exit handlers and t.close() never run. The Chromium processes started by the test stay alive, and tests/site-<port> is not removed. Over a long run with several timeouts (the 90 s per-test cap), leftover browsers pile up on a PC already short of memory (the first run was stopped for low memory), and later tests slow down or time out. That breaks the 'tests must not depend on each other' requirement.",
+    "fix": "Run each test with spawn and kill the whole process tree on timeout (for example `taskkill /T /F /PID` on Windows). After each test, remove any leftover tests/site-* folders."
+   }
+  ],
+  "dropped": 0
+ },
+ {
+  "job": "TESTS",
+  "lens": "compat",
+  "verified": [
+   {
+    "job": "TESTS",
+    "lens": "compat",
+    "title": "dayRows_ no longer reads MARC's day from the separator row, so MARC phones get the wrong rows",
+    "file": "backend/Code.gs",
+    "line": 505,
+    "severity": "high",
+    "detail": "The old dayRows_ took a row's day from the separator above it on any tab other than the main log (sepDay / sepAbove_). It did this because MARC's column H is pre-filled with one date on every row (header lines 10-11; dupesAll_ line 584 still works this way). The rewrite drops sepDay and filters every tab by `dayOf_(r[7]) === day` (line 505). On the MARC tab, dayRows then returns either no rows, or every MARC row in the window when the asked day equals the pre-filled H date. This breaks v39 MARC phones against the live backend. (1) syncDay (index.html:1751) stops seeing the day's rows, or imports a pile of other days' rows as boxes of that day, and the wrongRow flagging misfires. (2) planSend (index.html:1578) can never confirm a lost-reply row as the box's own, so those boxes are held as repeats. (3) Update merging (index.html:1874) finds no `cur` row and writes the device's own cells over hand edits made in the sheet, which breaks the rule that hand edits are kept. g6_backend_dayrows.js only tests the main tab, and the fake backend in tests/h.js:102 filters by r.day for every tab, so the suite cannot catch this.",
+    "fix": "Keep the paging, but restore the tab rule while filtering. Walk `vals` in order and track sepDay from separator rows. For a non-main tab, seed it with sepAbove_(sh, from) when the first rows come before any separator. Then match on `isMain_(tab) ? dayOf_(r[7]) : (sepDay || dayOf_(r[7]))`. Add a MARC-tab case to g6_backend_dayrows.js in which H holds one pre-filled date.",
+    "verdict": {
+     "real": true,
+     "severity": "medium",
+     "reason": "The regression is real, but it is narrower than the reviewer says. Base main's dayRows_ (700-islands-intake/backend/Code.gs:497-501) takes a non-main tab's day from sepDay, using sepAbove_ and the separator rows. The branch's dayRows_ (review-tests/backend/Code.gs:503-506) drops that and filters every tab by dayOf_(r[7]) === day. Yet the branch's own header (lines 10-11), sepAbove_'s comment (552-553), dupesAll_ (584-586) and append (647) all still say a MARC row's day comes from its separator, because H is pre-filled with one date. Nothing in review/verified.json asks for that rule to be dropped; the paging change (item ~751) only asked to copy v38's paging. So this is an accidental regression, and the tests can't see it: g6 covers only the main tab, and the fake backend filters by r.day.\n\nTwo of the three effects are mostly refuted. Append writes H = dateOf_(day) on every row a device writes, on every tab (branch line 657, main line 652, so v39-written rows too). Device-written MARC rows therefore still match by H. So (2) planSend still finds lost-reply rows, and (3) update merging still finds `cur` for device rows, as long as nobody changed H by hand.\n\nEffect (1) holds for rows typed by hand on the MARC tab, which is a hand-typed log (comment at line 641), and those rows keep the pre-filled H. For any other day, syncDay (index.html:1751) never sees Marc's hand-typed rows. When the asked day equals the pre-filled date, every hand-typed row in the 500-3000 row window comes back and is saved as an imported box of that day, a lasting wrong import. That also moves `first` and changes wrongRow flagging. The suggested fix is right: keep the paging, track sepDay from separator rows, seed it with sepAbove_(sh, from), match on isMain_ ? H : (sepDay || H), and add a MARC case with one pre-filled H date to g6. It should be fixed before merge. Severity is medium, not high, because device-sent boxes keep working."
+    }
+   },
+   {
+    "job": "TESTS",
+    "lens": "compat",
+    "title": "pairStart_ limit is keyed on the caller-chosen device name, so the limit is easy to bypass and the global cap is gone",
+    "file": "backend/Code.gs",
+    "line": 149,
+    "severity": "medium",
+    "detail": "The new bucket is `'pairStarts:' + sha_(req.name)`. req.name comes from the unauthenticated caller. An outsider who sends a different name on each request gets a fresh bucket every time. The old shared limit of 10 per 10 minutes no longer exists, so the number of waiting link numbers has no limit. pairApprove_ accepts any 6-digit code in the 'wait' state. With thousands of attacker codes live (5 min each), the chance that an owner's mistyped number links the attacker's device and gives it a full access code rises from about 10 in 1,000,000 to a few in 1,000. The v4 header promise ('at most 10 are handed out per 10 minutes', line 33) is also no longer true. v40_backend_guards.js only checks one fixed name.",
+    "fix": "Keep a global ceiling, such as the old shared bucket with a higher limit like 30, next to the per-name bucket. Or key the per-caller limit on something the caller cannot choose freely, and cap the number of codes waiting at once. Update the v4 header text.",
+    "verdict": {
+     "real": true,
+     "severity": "medium",
+     "reason": "I tried to refute this by reading the code and could not. On main, backend/Code.gs:149 uses one shared bucket for everyone: `'pairStarts:' + Math.floor(Date.now()/600000)`. On the TESTS branch, lines 149-150 replace it with `'pairStarts:' + sha_(String(req.name||'Unnamed device').trim().toLowerCase()).slice(0,16) + ':' + window`. The git diff shows the global bucket was removed, not kept alongside the new one. req.name comes from pairStart_, which runs before any auth check (line 81). An outsider who changes the name on each request gets a new bucket every time, so nothing limits how many link numbers are waiting at once. Each one lives 5 minutes (PAIR_TTL) in the shared script cache.\n\npairApprove_ (lines 194-209) accepts any 6-digit code in state 'wait'. It does not check who is asking for the code or how many codes exist. If an owner mistypes a number that matches one of the outsider's codes, that device is linked and gets a full dev_ access code through pairPoll_.\n\nTwo things limit the damage, and neither removes the problem:\n- The 5-wrong-number lockout (pairBad) is shared by all callers. It limits how often an owner can mistype, not how many codes the outsider can have live. A flood of codes also fills the cache, and the cache can drop the pairBad entry, which would undo the lockout.\n- The withLock_ lock and Apps Script quotas slow the flood down. They still let thousands of codes be live at once, compared with at most 10 before.\n\nThe v4 header (line 32), \"at most 10 are handed out per 10 minutes\", is now false. PAIR_STARTS (line 117), \"link numbers handed out per 10 minutes\", is also misleading. tests/v40_backend_guards.js only checks that names 'Caller A' and 'Caller B' get separate limits, so it does not cover the bypass.\n\nThe change does fix a real issue: under the old global cap, anyone could use up all 10 slots and block linking for everyone. But dropping the cap entirely is a step back for security. The exploit needs the deployment URL and an owner mistype during a flood, so medium rather than high. The fix suggested is sound: keep a global ceiling (for example 30-50) next to the per-name bucket, cap how many codes can wait at once, and update the header text."
+    }
+   },
+   {
+    "job": "TESTS",
+    "lens": "compat",
+    "title": "Every v40 job adds its own tests/h.js, so this branch's rewritten fake backend conflicts with all four other branches",
+    "file": "tests/h.js",
+    "line": 102,
+    "severity": "medium",
+    "detail": "A trial `git merge-tree` of v40/tests (5f61b7d) gives CONFLICT (add/add) in tests/h.js against each of v40/photos, v40/rows, v40/speed and v40/ui. It also gives a tests/lib_g6.js conflict against v40/rows and codex/rows-complete. RULES.md told every builder to copy h.js into tests/. This branch's h.js is a different fake backend (v10 tabs, dupeInfo, MRK/MBS), while the other jobs' v40_* tests were written against the kit's v38 h.js. Whichever side the merger keeps, one set of tests may fail. backend/Code.gs itself auto-merges cleanly against all of them.",
+    "fix": "Merge v40/tests first and make its tests/h.js and lib_g6.js canonical. Then re-run each other job's v40_<job>_*.js against it and adjust those tests instead of their h.js copies. Do not resolve the conflict by keeping both versions.",
+    "verdict": {
+     "real": true,
+     "severity": "low",
+     "reason": "The conflict is real, but it is easy to resolve and only affects tests. The claim that one set of tests will fail whichever side the merger keeps is overstated.\n\nConfirmed by reading git objects (nothing edited, no tests run):\n- The reviewed worktree is at 5f61b7d, which is origin/codex/tests-complete. Local v40/tests is at 699c7fb.\n- main has no tests/ folder. v40/photos, v40/rows, v40/speed and v40/ui all add the same tests/h.js (blob a2db07f, the kit's v38 fake backend). 5f61b7d adds a different one (blob ad2a210), and 699c7fb has a third version (824796f). With no common base and different contents, git must report an add/add conflict in tests/h.js for each of those four branches.\n- tests/lib_g6.js: v40/rows and codex/rows-complete have blob 62ab51d, and the TESTS branch has 018804c. The only difference is one added line in loadBackend that creates a MARC sheet, so that is also an add/add conflict.\n- codex/rows-complete's h.js (9fa5db7) also differs, so it conflicts too.\n- The four other branches share the same h.js, so they merge with each other cleanly. The conflict only shows up against TESTS.\n\nThe overstated part: I checked every v40_* test on the four other branches. None depends on the old v9 defaults that TESTS changed:\n- v40_speed_core and v40_speed_shell only run regex checks on source files.\n- v40_ui_controls only checks HTML and CSS strings.\n- v40_rows_app uses its own fake backend (lib_g4 G.begin), not the h.js defaults.\n- v40_rows_backend uses lib_g6 loadBackend. The TESTS version only adds an empty MARC sheet (Spreadsheet.addSheet exists in that version). I don't expect that to change the append/dupes checks, but I didn't run the test.\n- Three photos tests start with linked:false, so they never call the backend.\n- v40_photos_upload_all answers ping (already v:10), watch, dayRows and photos itself. Anything else falls through to the default reply, which is harmless.\n\nThe TESTS h.js is therefore effectively a superset. Keeping it (the TESTS side) should leave the other jobs' tests working, while keeping the kit's h.js would break the TESTS branch's own v10 tests. So the \"keep the TESTS copy\" fix is correct, and the \"re-run each job's tests\" step is a reasonable precaution rather than a known breakage.\n\nNo app impact: h.js and lib_g6.js are test-only. The cost is a manual \"keep the TESTS version\" choice on each of the four or five merges."
+    }
+   }
+  ],
+  "lows": [
+   {
+    "title": "DEPLOY.md check and rollback steps cannot tell old and new deployments apart because VERSION stays 10",
+    "file": "backend/DEPLOY.md",
+    "line": 14,
+    "severity": "low",
+    "detail": "The guide says to confirm each /exec returns \"v\":10 and that 'a single old version means that deployment still needs editing'. Rollback says to 'confirm they report the prior version'. Code.gs still has `const VERSION = 10` (line 71), the same as the live backend, and RULES forbid bumping it. doGet therefore returns v:10 before the update, after it and after a rollback. A deployment left on the old Apps Script version passes the check unnoticed and keeps serving the old printPeek, pairStart and dayRows behaviour to the phones or printer that use that address.",
+    "fix": "Have the check compare the Apps Script version number shown for each deployment in Manage deployments, not the JSON `v`. Or note that the merger must bump VERSION (for example to 11) and make the guide check for that value."
+   },
+   {
+    "title": "printPeek now needs the access code; any print-helper call without a token stops working",
+    "file": "backend/Code.gs",
+    "line": 103,
+    "severity": "low",
+    "detail": "printPeek used to be answered before the token check and was documented as needing no code (header line 26, 'a count only'). It now sits behind authed_(), so a request without a valid token gets {error:'Wrong access code.'} instead of {n}. The print helper (tools/print_agent.py) is not in this repo, so it could not be confirmed that its printPeek request carries the token. printTake, printWait and printDone already required it, so it probably does. If an older helper polls printPeek without a token, it would read every answer as an error and never pick up labels.",
+    "fix": "Before merging, confirm that tools/print_agent.py sends the token on printPeek. The other fix allowed by BACKEND-M2 is to leave printPeek open but stop it refreshing printSeen."
+   }
+  ],
+  "dropped": 0
+ }
+]
