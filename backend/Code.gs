@@ -512,7 +512,18 @@ function dayRows_(req, who) {
   const tab = tabOf_(who), sh = sheetOf_(tab), end = findEnd_(sh, tab), floor = Math.max(2, end.L - 3000);
   const to = Math.min(end.L + 50, stopOf_(sh, tab));                     // a few past the end: rows typed without a tracking number
   let from = Math.max(2, end.L - 500), vals = sh.getRange(from, 1, to - from + 1, 8).getDisplayValues();
-  const started = () => isMain_(tab) && vals.some(r => !String(r[0]).trim() && dayOf_(r[1]) && dayOf_(r[1]) <= day);
+  // Another person's log: a row's day is the separator above it, and a late box for an earlier day X adds "sep X, its
+  // row, sep of the newest day again" at the bottom (appendRows_). So the topmost separator read for the day starts its
+  // first block only when the one before it is an earlier day's that is no late box's (the one before THAT is not later
+  // than it); or nothing of the day is above when every separator read is an earlier day's (a late block always ends
+  // with the newest day's separator). Otherwise it reads further back, as before (up to 3,000 rows).
+  const started = () => {
+    const seps = vals.map(r => !String(r[0]).trim() && dayOf_(r[1])).filter(Boolean);
+    if (isMain_(tab)) return seps.some(d => d <= day);
+    const i = seps.indexOf(day);
+    if (i < 0) return seps.length > 0 && seps.every(d => d < day);
+    return i >= 2 && seps[i - 1] < day && seps[i - 2] <= seps[i - 1];
+  };
   while (from > floor && !started()) {
     const lo = Math.max(floor, from - 500);
     vals = sh.getRange(lo, 1, from - lo, 8).getDisplayValues().concat(vals);
@@ -741,12 +752,24 @@ function updateRow_(req, who) {
   }
 }
 
+/** A–G of a row the way the app compares them (its rowFromCells): pieces as a number, the invoice cell as yes/no,
+ *  the rest without case, spaces or punctuation. */
+const cellKey_ = (v, i) => i === 2 ? String(parseInt(v, 10) || 1) : i === 5 ? (/INVOICE INCLUDED/i.test(String(v == null ? '' : v)) ? 'Y' : 'N') : alnum_(v);
+/** The row still holds the A–G the phone last synced for the box (expectCells, sent by app v40+): a vendor's name or one
+ *  BOL on two rows matches a neighbour's tracking too. A phone that sends none is checked by the tracking only. */
+function holdsCells_(sh, row, req) {
+  if (req.expectCells == null) return true;
+  if (!Array.isArray(req.expectCells) || req.expectCells.length !== 7) return false;
+  const live = sh.getRange(row, 1, 1, 7).getDisplayValues()[0];
+  return live.every((v, i) => cellKey_(v, i) === cellKey_(req.expectCells[i], i));
+}
+
 /** photos: [{label, name, b64}] → files in Drive; only the first 15 get sheet links. */
 function savePhotos_(req, who) {
   const row = Number(req.row), photos = req.photos || [];
   if (!(row >= 2) || !photos.length) return { links: [] };
   const sh = sheetOf_(tabOf_(who));
-  if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking)) throw new Error('Sheet row ' + row + ' no longer holds this box.');
+  if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking) || !holdsCells_(sh, row, req)) throw new Error('Sheet row ' + row + ' no longer holds this box.');
   const folder = DriveApp.getFolderById(prop('PHOTO_FOLDER_ID'));
   const saved = photos.map(p => {
     const name = String(p.name || 'photo.jpg');
@@ -758,7 +781,7 @@ function savePhotos_(req, who) {
   });
   const links = saved.slice(0, 15);
   withLock_(function() {
-    if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking)) throw new Error('Sheet row ' + row + ' changed while photos were uploading. Links were not written.');
+    if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking) || !holdsCells_(sh, row, req)) throw new Error('Sheet row ' + row + ' changed while photos were uploading. Links were not written.');
     const cells = sh.getRange(row, +prop('PHOTO_COL'), 1, 15).getFormulas()[0];
     // Keep links from earlier sends; a phone may only have the newly added photos.
     let slot = 0;

@@ -1,6 +1,7 @@
-// After an automatic send fails, that box stays held with its error on the card while clean boxes continue. The worker
-// retries it with a tap after the connection returns. A box whose earlier send may already be in the sheet and whose
-// tracking can't find that row again (a short number) also waits for a tap to avoid a duplicate.
+// An automatic send that gets no answer (no signal) is no fault of the box (recheck 3): it isn't held and shows no error,
+// and it goes by itself at the next sheet check once the signal is back, or when the phone says it is back online.
+// (A send the backend refuses holds its box with its error: v40_rows_offline_send.) A box whose earlier send may already
+// be in the sheet and whose tracking can't find that row again (a short number) waits for a tap to avoid a duplicate.
 const G = require('./lib_g3.js'), L = G.L;
 const NAME = 'g3_send_retry';
 (async () => {
@@ -10,18 +11,16 @@ const NAME = 'g3_send_retry';
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
   try {
-    // 1) no signal when the box goes; it stays held when signal returns until the worker taps Send
+    // 1) no signal when the box goes: not held, no error; it goes by itself at the next sheet check once signal returns
     ctl.appendFail = true;
     await G.shot(t, 'L1'); await G.shot(t, 'A'); await G.finish(t);
     if (G.rowsWith(ctl, 'TBA111111111111').length) fail('written while offline?');
-    const n1 = ctl.appends;
+    const held0 = await t.ev(`(() => { const b = allBoxes().find(x => x.row.tracking === 'TBA111111111111'); return !!(b && (S.held.has(b.id) || b.sendError)); })()`);
+    if (held0) fail('a box with no answer from the backend was held with an error');
     ctl.appendFail = false;
     await t.page.clock.fastForward('02:01');
     await t.page.waitForTimeout(300); await L.waitIdle(t, 30000);
-    const held1 = await t.ev(`(() => { const b = allBoxes().find(x => x.row.tracking === 'TBA111111111111'); return !!(b && S.held.has(b.id) && b.sendError); })()`);
-    if (G.rowsWith(ctl, 'TBA111111111111').length || !held1) fail('failed box was not held with its error');
-    await t.page.click('#sendBtn'); await t.page.waitForTimeout(300); await L.waitIdle(t, 30000);
-    if (G.rowsWith(ctl, 'TBA111111111111').length !== 1) fail(`manual retry did not send it (${ctl.appends - n1} tries)`);
+    if (G.rowsWith(ctl, 'TBA111111111111').length !== 1) fail('not sent by itself once the signal returned: ' + G.rowsWith(ctl, 'TBA111111111111').length + ' rows');
     // 2) fails again; the phone says it is back online
     ctl.appendFail = true;
     await G.shot(t, 'L2'); await G.shot(t, 'B'); await G.finish(t);
