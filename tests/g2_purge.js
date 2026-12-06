@@ -43,7 +43,7 @@ const NAME = 'g2_purge';
     if (!/Deleted 20 photos\. Kept 31 that aren’t saved to Drive\./.test(info)) fail('message: ' + info);
     const bLeft = (await G.box(t, 'B')).photos;
     if (JSON.stringify(bLeft) !== '["B15","B16"]') fail('B kept ' + JSON.stringify(bLeft));
-    await t.page.click('#setClose');
+    await t.page.click('#setBack');   // v40: Close moved into Advanced; Back closes Settings
     // a photo added later to a box the purge cleared (B, and J from the old purge): not sent, kept, and the card says so
     ctl.offline = false;
     const addPhoto = async (box, pid, shape) => {
@@ -54,8 +54,11 @@ const NAME = 'g2_purge';
     };
     await addPhoto('B', 'Bnew', 'E'); await addPhoto('J', 'Jnew', 'F'); await addPhoto('K', 'Knew', 'G');
     await t.page.waitForTimeout(1000); await G.idle(t);
-    const freshB = ctl.uploads.filter(u => u.row === 102).pop();
-    if (!freshB || freshB.n !== 3 || !ctl.uploads.some(u => u.row === 110 && u.n === 1) || ctl.uploads.some(u => u.row === 111)) fail('relink included old or another phone’s photos: ' + JSON.stringify(ctl.uploads.map(u => [u.row, u.who])));
+    // the backend writes AV–BJ with exactly the photos sent: a cleared box is never rewritten without its cleared photos,
+    // and another phone's cleared box loads its Drive photos back first
+    if (ctl.uploads.some(u => u.row === 102 || u.row === 110)) fail('a cleared box had its AV–BJ rewritten: ' + JSON.stringify(ctl.uploads.map(u => [u.row, u.who])));
+    const uk = ctl.uploads.filter(u => u.row === 111).pop();
+    if (!uk || JSON.stringify(uk.who.slice().sort()) !== '["A","G","L4"]') fail('another phone’s cleared box: its Drive photos not loaded before the save ' + JSON.stringify(uk && uk.who));
     await t.page.selectOption('#daySel', day);
     await G.expand(t, 'B');
     const txt = await G.cardText(t, 'B');
@@ -64,16 +67,18 @@ const NAME = 'g2_purge';
     await L.waitFor(t, '/Deleted 0 photos/.test(document.querySelector("#storeInfo").textContent)', 10000).catch(() => {});
     const st2 = await t.ev('S.boxes.get("B").photos.filter(id => S.photos.has(id)).length + "," + S.boxes.get("J").photos.filter(id => S.photos.has(id)).length');
     if (st2 !== '3,1') fail('second purge left B,J = ' + st2);
-    await t.page.click('#setClose');
-    // B turns out to sit on an earlier day's row: "Send as a new row" — the new row is empty, so it gets the 3 photos still here
+    await t.page.click('#setBack');   // v40: Close moved into Advanced; Back closes Settings
+    // B turns out to sit on an earlier day's row: v40's Skip (owner decision, instead of "Send all anyway") holds it at its row
     await t.ev('syncBusy = true, 1');
     await t.ev('patchBox("B", x => { x.wrongRow = true; }).then(() => 1)');
     await t.page.click('[data-id="B"] [data-act="resend"]');
     await L.waitFor(t, '!document.querySelector("#plan").hidden', 10000);
     await t.page.click('#planSkip');
-    await L.waitFor(t, 'S.boxes.get("B").sheetRow && S.boxes.get("B").sheetRow !== 102 && S.boxes.get("B").photosLinked', 10000).catch(() => {});
-    const nb = await G.box(t, 'B'), ub = ctl.uploads.filter(u => u.row === nb.sheetRow).pop();
-    if (!ub || ub.n !== 3 || ctl.uploads.some(u => u.row === 102)) fail('after Send as a new row ' + JSON.stringify({ row: nb.sheetRow, ups: ctl.uploads.map(u => [u.row, u.n]) }));
+    await L.waitFor(t, 'document.querySelector("#plan").hidden && S.held.has("B")', 10000).catch(() => {});
+    await t.page.waitForTimeout(500); await t.ev('syncBusy = false, 1'); await G.idle(t);
+    const nb = await G.box(t, 'B');
+    if (nb.sheetRow !== 102 || !(await t.ev('S.held.has("B")')) || ctl.sheet.rows.filter(r => r.cells[1] === 'TBA111111111111' && r.row > 111).length) fail('Skip did not hold B at its row ' + JSON.stringify({ row: nb.sheetRow, rows: ctl.sheet.rows.map(r => r.row) }));
+    if (ctl.uploads.some(u => u.row === 102)) fail('B’s AV–BJ was rewritten without its cleared photos ' + JSON.stringify(ctl.uploads.map(u => [u.row, u.n])));
     if (t.errs.filter(e => !/Failed to load resource/.test(e)).length) fail('page errors ' + JSON.stringify(t.errs));
   } catch (e) { fail('exception ' + e.message); }
   finally { await t.close(); }

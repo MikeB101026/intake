@@ -38,7 +38,7 @@ const NAME = 'g2_cam_on_sent';
     // A week later: Settings → Delete photos of boxes already in the sheet. Only photos that are in Drive may go.
     await t.ev(`(b => { b.createdAt = Date.now() - 8 * 86400000; return putBox(b).then(() => 1); })(S.boxes.get(${JSON.stringify(id)}))`);
     const before = await t.ev(`JSON.stringify(S.boxes.get(${JSON.stringify(id)}).photos)`).then(JSON.parse);
-    await t.page.click('#gearBtn'); await t.page.click('#purgeBtn');
+    await t.page.click('#gearBtn'); await t.page.click('#purgeBtn'); await t.page.click('#purgeBtn');   // v40: "Tap again" confirms
     await L.waitFor(t, '/Deleted/.test(document.querySelector("#storeInfo").textContent)', 10000);
     const left = await t.ev(`JSON.stringify(S.boxes.get(${JSON.stringify(id)}).photos)`).then(JSON.parse);
     const deleted = before.filter(pid => !left.includes(pid)).length, inDrive = last ? last.n : 0;
