@@ -3045,9 +3045,10 @@ async function syncIds(day, rows, tab, from, asked) {
     else await importCard(day, tab, rs[0], { rid: bid, rowState: 'ok', accepted: rs[0].cells.slice(0, 7).map(v => String(v ?? '')) });
   }
   // 5. rows with no code: typed by hand (or written before codes)
-  const legacyK = new Set(allBoxes().filter(b => b.day === day && !b.imported && b.rowState === 'legacy' && b.sentCells).map(b => keyOf(b.sentCells)));
+  const legacy = allBoxes().filter(b => (b.rowDay || b.day) === day && here(b) && !b.imported && b.rowState === 'legacy');
+  const legacyK = new Set(legacy.flatMap(b => [b.sentCells, b.wrote].filter(Boolean).map(keyOf)));
   const unsentK = new Set(allBoxes().filter(b => b.day === day && !b.sheetRow && b.sendTry).map(b => keyOf(cells(b))));
-  await syncTyped(day, rows, tab, from, asked, c => legacyK.has(c) || unsentK.has(c));
+  await syncTyped(day, rows, tab, from, asked, (c, r) => legacyK.has(c) || unsentK.has(c) || oldCardAt(legacy, r));
   // 6. a box bound (or sent) before this check whose code isn't among these rows: where is it now? (20 a request; a box
   // at most every 2 minutes while something of it waits, else every 10)
   const inAnswer = new Set(byBid.keys()), now = Date.now();
@@ -3098,6 +3099,7 @@ async function syncTyped(day, rows, tab, from, asked, hide) {
   const byRow = new Map(plain.map(r => [+r.row, typedKeyOf(day, r.cells)]));
   const isGone = goneCheck(day);
   for (const r of plain) {
+    if (hide(keyOf(r.cells), r)) continue;
     const key = byRow.get(+r.row), matches = byKey.get(key) || [];
     const t = matches.find(b => !seen.has(b.id) && +b.sheetRow === +r.row)
       || matches.find(b => !seen.has(b.id) && byRow.get(+b.sheetRow) !== key);
@@ -3110,7 +3112,7 @@ async function syncTyped(day, rows, tab, from, asked, hide) {
       if (S.linking !== t.id && LINK.cur !== t.id && !picsBusy(t.id) && !(t.picsAt > asked) && JSON.stringify(t.pics || []) !== JSON.stringify(r.pics || [])) await takePics(t.id, r.pics || [], asked);
       continue;
     }
-    if (!hide(keyOf(r.cells)) && !isGone(r)) await importCard(day, tab, r, { rowState: 'typed', typedKey: key });
+    if (!isGone(r)) await importCard(day, tab, r, { rowState: 'typed', typedKey: key });
   }
   let removed = false;
   for (const t of typed) if (!seen.has(t.id) && (!from || +t.sheetRow >= +from)) {
@@ -3120,8 +3122,16 @@ async function syncTyped(day, rows, tab, from, asked, hide) {
 }
 /* WAIT leaves the phone's own boxes alone and keeps the office's cards in step with the sheet. */
 async function syncWait(day, rows, tab, from, asked) {
-  const local = new Set(allBoxes().filter(b => b.day === day && b.rowState !== 'typed').flatMap(b => [b.sentCells, cells(b)].filter(Boolean).map(keyOf)));
-  await syncTyped(day, rows, tab, from, asked, c => local.has(c));
+  const boxes = allBoxes().filter(b => (b.rowDay || b.day) === day && b.rowState !== 'typed' && (!b.tab || !tab || b.tab === tab));
+  const local = new Set(boxes.flatMap(b => [b.sentCells, b.wrote, cells(b)].filter(Boolean).map(keyOf)));
+  await syncTyped(day, rows, tab, from, asked, (c, r) => local.has(c) || oldCardAt(boxes, r));
+}
+/* Keep an office edit to a known numbered row from making a second display card. A write still needs its code. */
+function oldCardAt(boxes, r) {
+  return boxes.some(b => {
+    const sent = b.accepted || b.sentCells || b.wrote;
+    return !b.imported && +b.sheetRow === +r.row && sent && strongTrk(sent[1]) && gateOk(r.cells, sent);
+  });
 }
 /* Photos of a box that was shot on another device, from the Drive files linked in its sheet row. */
 /* Returns the download still running for that box (a read of the box waits for it). */
@@ -3437,15 +3447,17 @@ function stateHtml(b) {
     const diffs = names.map((f, i) => cellKey(was[i], i) !== cellKey(now[i], i) ? { f, a: String(was[i] ?? ''), z: String(now[i] ?? '') } : null).filter(Boolean);
     const say = si.why === 'moved' ? movedText(b, si.row || row) + ' Its photos and changes wait until you check it.'
       : `Row ${si.row || row} was changed in the sheet: ${diffs.map(d => `${d.f} ${d.a || '(empty)'} → ${d.z || '(empty)'}`).join('; ') || 'its cells'}. Its photos and changes wait until you check it.`;
-    if (!w) return h + `<div class="muted">Row ${si.row || row} changed in the sheet (${diffs.map(d => d.f).join(', ') || 'moved'}).</div>`;
-    return h + `<div class="reasons">${esc(say)}<div class="row-actions">${btn('still', 'Still this box')}${btn('notthis', 'Not this box')}</div></div>`;
+    const actions = `<div class="row-actions">${btn('still', 'Still this box')}${btn('notthis', 'Not this box')}</div>`;
+    if (!w) return h + `<div class="muted">Row ${si.row || row} changed in the sheet (${diffs.map(d => d.f).join(', ') || 'moved'}).${b.imported ? '' : actions}</div>`;
+    return h + `<div class="reasons">${esc(say)}${actions}</div>`;
   }
   if (st === 'gone') {
     const c = si.cells || b.accepted || (b.sentCells || []).slice(0, 7);
-    const say = si.why === 'removed-before-answer' ? `Its row went into the sheet but was removed before this phone got the answer. Nothing is written for this box. ${kept}`
+    const say = si.why === 'wrong-old-row' ? `The previous app marked this box on another delivery’s row ${si.row}. This box still needs its own row. ${kept}`
+      : si.why === 'removed-before-answer' ? `Its row went into the sheet but was removed before this phone got the answer. Nothing is written for this box. ${kept}`
       : si.why === 'released' ? `Row ${si.row || row} is not this box (you said so; its box code was taken off). Nothing is written for this box. ${kept}`
       : `Its row is no longer in the sheet — deleted or emptied by hand (it was row ${si.row || row}: ${rowAt(c)}). Nothing is written for this box. ${kept}`;
-    if (!w) return h + `<div class="muted">${esc(say)}</div>`;
+    if (!w && si.why !== 'wrong-old-row') return h + `<div class="muted">${esc(say)}</div>`;
     const hint = si.hint ? `<div style="margin-top:6px">Row ${si.hint} holds exactly this box (moved by hand?) ${btn('attach-hint', `Attach to row ${si.hint}`, ` data-row="${si.hint}"`)}</div>` : '';
     return h + `<div class="err">${esc(say)}${hint}<div class="row-actions">${b.imported ? '' : btn('resend', 'Send as a new row')}${btn('attach', 'Attach to a row…')}${del}</div></div>` + attachHtml(b);
   }
@@ -3469,7 +3481,7 @@ function stateHtml(b) {
   if (st === 'ok' && b.rowDay && b.rowDay !== b.day) h += `<div class="muted">Row ${row} — now listed under ${esc(capsDate(b.rowDay))} in the sheet</div>`;
   return h;
 }
-/* "Attach to a row…": the day's rows that carry no box code, read fresh; the one holding exactly this box first. */
+/* "Attach to a row…": available rows of this day, with the one holding exactly this box first. */
 function attachHtml(b) {
   const A = S.attach; if (!A || A.id !== b.id) return '';
   const close = '<button type="button" class="btn small" data-act="attach-close">Cancel</button>';
@@ -3477,9 +3489,9 @@ function attachHtml(b) {
   if (A.error) return `<div class="err">${esc(A.error)} ${close}</div>`;
   const base = b.rowState === 'legacy' || !b.accepted ? (b.sentCells || cells(b)).slice(0, 7) : b.accepted, exact = A.rows.filter(r => sameKeys(r.cells, base));
   const order = exact.length === 1 ? [exact[0], ...A.rows.filter(r => r !== exact[0])] : A.rows;
-  return `<div class="reasons"><div>${exact.length === 1 ? `Row ${exact[0].row} holds exactly this box.` : `Rows of ${esc(capsDate(A.day))} with no box code — tap the one that is this box:`}</div><div class="row-actions">` +
+  return `<div class="reasons"><div>${exact.length === 1 ? `Row ${exact[0].row} holds exactly this box.` : `Rows of ${esc(capsDate(A.day))} — tap the one that is this box:`}</div><div class="row-actions">` +
     order.map(r => `<button type="button" class="btn small" data-act="attach-row" data-row="${r.row}">Row ${r.row}: ${esc(rowAt(r.cells))}</button>`).join('') +
-    (A.rows.length ? '' : '<span class="muted">No row of that day is without a box code.</span>') + close + '</div></div>';
+    (A.rows.length ? '' : '<span class="muted">No rows of that day are available to attach.</span>') + close + '</div></div>';
 }
 function cardHtml(b) {
   const vs = viewStatus(b), row = b.row, ex = S.expanded.has(b.id);
@@ -3716,6 +3728,21 @@ function renderPlan() {
 /* The box on this phone whose row carries code bid (its own box, or one it became by "mark as sent") — not box b itself,
    and not another phone's card here (that one makes way: see markSent). */
 const ownerHere = (bid, b) => !bid ? null : allBoxes().find(o => o.id !== b.id && ((o.rid === bid && !o.imported) || (o.id === idPart(bid) && idPart(bid) !== b.id))) || null;
+async function bindForeign(b, { rid, row, cells: c7, tab, day }, verify) {
+  if (verify) {
+    const at = await locateBox({ rid, tab });
+    if (at.length !== 1 || at[0].empty || !sameKeys(at[0].cells, c7) || (day && at[0].day && at[0].day !== day)) {
+      notice(`Row ${row} changed or its code is on more than one row. Open the list again to check it.`, true);
+      return 0;
+    }
+    row = +at[0].row; c7 = s7(at[0].cells); day = at[0].day || day;
+  }
+  const other = ownerHere(rid, b);
+  if (other) { notice(`#${b.seq}: row ${row} is box #${other.seq}’s on this phone — this box is a repeat of it. Skip, or delete this card.`, true); return 0; }
+  await bindTo(b, { rid, row, cells: c7, tab, day });
+  for (const o of allBoxes().filter(o => o.id !== b.id && o.imported && o.rid === rid && !ownStuff(o))) await removeQuiet(o.id);
+  return +row;
+}
 /* "Mark as sent" from the repeat bar. Its row carries a code: another phone's box (this box is that box from now on; its
    photos go beside that phone's), or this box's own. No code: a claim attaches it, only while that row of the day still
    holds exactly what the repeat check read (and no other row does). Below box codes: noted at that row as sent before
@@ -3727,18 +3754,21 @@ async function markSent(d, tab) {
   if (!info.tab || !tab || info.tab !== tab) throw refused('This repeat is in another person’s tab and cannot be marked as sent here.');
   if (info.day !== b.day) throw refused('This repeat is from another day and cannot be marked as this box.');
   const c7 = (info.cells || []).slice(0, 7).map(v => String(v ?? '')), bid = info.bid || '';
-  const other = ownerHere(bid, b);
-  if (other) { notice(`#${b.seq}: row ${d.row} is box #${other.seq}’s on this phone — this box is a repeat of it. Skip, or delete this card.`, true); return false; }
   if (bid) {
-    await bindTo(b, { rid: bid, row: d.row, cells: c7, tab, day: b.day });
-    for (const o of allBoxes().filter(o => o.id !== b.id && o.imported && o.rid === bid && !ownStuff(o))) await removeQuiet(o.id);   // one card per box
+    if (!(await bindForeign(b, { rid: bid, row: d.row, cells: c7, tab, day: b.day }))) return false;
   } else if (idMode()) {
     let res;
     try { res = await api('claim', { mode: 'attach', tab, boxId: b.id, day: b.day, expectCells: c7 }); }
     catch (e) { if (e.backend && e.code) { notice(claimText(e, d.row, b), true); return false; } throw e; }
     if (!(await claimGate(b, res, c7, tab, b.day))) return true;   // (its code on a row that holds something else: its card asks)
     await bindTo(b, { rid: res.stamp, row: res.row, cells: (res.cells || c7).slice(0, 7), tab, day: b.day });
-  } else await bindTo(b, { rid: null, row: d.row, cells: c7.length ? c7 : null, tab, day: b.day });
+  } else {
+    // Old dayRows supplies the cells missing from the repeat answer. An edit on this card remains a change.
+    const j = await api('dayRows', { day: b.day });
+    const match = (j.rows || []).find(r => +r.row === +d.row && repKey(r.cells[1]) === repKey(d.trk));
+    if (j.tab !== tab || !match) { notice(`Row ${d.row} changed since it was shown. Check the repeat again before marking it as sent.`, true); return false; }
+    await bindTo(b, { rid: null, row: d.row, cells: s7(match.cells), tab, day: b.day });
+  }
   notice(`✓ Box #${b.seq} was already in the sheet at row ${d.row} — marked as sent, nothing written twice.`);
   render();
   return true;
@@ -4371,6 +4401,11 @@ function oneCopy() {
 /* A box from before box codes: the marks of the likeness rules go; one in the sheet with no code is 'legacy' (this
    phone's own: nothing is written for it until its row is confirmed) or 'typed' (another phone's or a typed row's card). */
 function migrateBox(b) {
+  if (b.wrongRow && !b.imported) {
+    b.rowState = 'gone'; b.stateInfo = { why: 'wrong-old-row', row: b.sheetRow, at: Date.now() };
+    b.sheetRow = null; b.sentCells = null; b.photosLinked = false;
+    delete b.rid; delete b.accepted; delete b.sendTry;
+  }
   delete b.rowLost; delete b.rowUnseen; delete b.wrongRow; delete b.linkTry;
   if (b.sendTry) { delete b.sendTry.from; delete b.sendTry.cells; delete b.sendTry.later; }
   if (b.sheetRow && !b.rid && !b.rowState) {
@@ -4393,15 +4428,15 @@ async function claimTyped(b) {
   return true;
 }
 const typedIntent = id => { const b = S.boxes.get(id); if (b && b.rowState === 'typed' && b.sheetRow && idMode() && !(b.stateInfo || {}).why) claimTyped(b).catch(() => {}); };
-/* "Attach to a row…" / "This is its row…": that day's rows with no box code, read fresh. A tap asks first, then a claim
-   puts this box's code on that row — only while it holds exactly the cells shown, and no other row of the day does. */
+/* "Attach to a row…" / "This is its row…": claim a row without a code, or bind by an existing code after confirming
+   that row's cells. Keep rows belonging to other boxes on this phone out of the choices. */
 async function openAttach(id) {
   const b = S.boxes.get(id); if (!b) return;
   if (!idMode()) { notice(WAIT_TEXT, true); return; }
   S.attach = { id, day: b.day, loading: true, rows: [] }; S.expanded.add(id); render();
   try {
     const j = await api('dayRows', { day: b.day }, 20000);
-    if (S.attach && S.attach.id === id) S.attach = { id, day: b.day, tab: j.tab || null, rows: (j.rows || []).filter(r => !r.bid).map(r => ({ row: +r.row, cells: r.cells.slice(0, 7).map(v => String(v ?? '')) })) };
+    if (S.attach && S.attach.id === id) S.attach = { id, day: b.day, tab: j.tab || null, rows: (j.rows || []).filter(r => !ownerHere(r.bid, b)).map(r => ({ row: +r.row, cells: s7(r.cells), bid: r.bid })) };
   } catch (e) { if (S.attach && S.attach.id === id) S.attach = { id, day: b.day, rows: [], error: `The sheet’s rows couldn’t be read: ${e.message}` }; }
   render();
 }
@@ -4409,13 +4444,21 @@ async function attachTo(id, row) {
   const b = S.boxes.get(id), A = S.attach, r = A && A.id === id && (A.rows || []).find(x => +x.row === +row);
   if (!b || !r) return;
   if (!confirm(`Attach box #${b.seq} to row ${row} (${rowAt(r.cells)})? Its photos and changes will go to that row.`)) return;
-  let res;
-  try { res = await api('claim', { mode: 'attach', tab: A.tab || b.tab || S.tabLive, boxId: b.id, day: A.day, expectCells: r.cells }); }
+  const tab = A.tab || b.tab || S.tabLive;
+  let attached;
+  try {
+    if (r.bid) attached = await bindForeign(b, { rid: r.bid, row, cells: r.cells, tab, day: A.day }, true);
+    else {
+      const res = await api('claim', { mode: 'attach', tab, boxId: b.id, day: A.day, expectCells: r.cells });
+      if (!(await claimGate(b, res, r.cells, tab, A.day))) { S.attach = null; syncDay(); return; }
+      await bindTo(b, { rid: res.stamp, row: res.row, cells: s7(res.cells || r.cells), tab, day: A.day });
+      attached = res.row;
+    }
+  }
   catch (e) { notice(e.backend && e.code ? claimText(e, row, b) : e.message, true); return; }
+  if (!attached) return;
   S.attach = null;
-  if (!(await claimGate(b, res, r.cells, A.tab || b.tab || S.tabLive, A.day))) { syncDay(); return; }   // (its code is still on a row that holds something else: its card asks)
-  await bindTo(b, { rid: res.stamp, row: res.row, cells: (res.cells || r.cells).slice(0, 7), tab: A.tab || b.tab || S.tabLive, day: A.day });
-  notice(`✓ Box #${b.seq} is attached to row ${res.row}.`);
+  notice(`✓ Box #${b.seq} is attached to row ${attached}.`);
   render(); syncDay();
 }
 /* "Not this box": this phone's own box gives its code back (release: only while the row holds what the card showed);
@@ -4423,7 +4466,7 @@ async function attachTo(id, row) {
 async function notThisBox(id) {
   const b = S.boxes.get(id); if (!b || b.rowState !== 'check') return;
   const si = b.stateInfo || {};
-  if (!b.imported && b.rid) {
+  if (!b.imported && b.rid && idPart(b.rid) === b.id) {
     try { await api('claim', { mode: 'release', tab: b.tab, stamp: b.rid, expectCells: (si.cells || []).slice(0, 7) }); }
     catch (e) {
       if (!(e.backend && e.code === 'NO_ROW')) { notice(e.backend && e.code === 'NOT_EXACT' ? `Row ${si.row || b.sheetRow} changed in the sheet since it was shown. Nothing was changed — it is shown again at the next sheet check.` : e.message, true); syncDay(); return; }
@@ -4458,7 +4501,16 @@ async function onIdMode() {
     for (const b0 of allBoxes().filter(x => !x.imported && x.rowState === 'legacy' && x.sheetRow && Array.isArray(x.wrote) && strongTrk(x.wrote[1]) && !x.claimTried && ownTab(x))) {
       await patchBox(b0.id, x => { x.claimTried = Date.now(); });
       const b = S.boxes.get(b0.id);
-      try { const res = await api('claim', { mode: 'byTracking', tab: b.tab, boxId: b.id, expectCells: b.wrote }); if (await claimGate(b, res, b.wrote, b.tab, b.day)) await bindTo(b, { rid: res.stamp, row: res.row, cells: (res.cells || b.wrote).slice(0, 7), tab: b.tab, day: b.day }); }
+      try {
+        let res;
+        try { res = await api('claim', { mode: 'byTracking', tab: b.tab, boxId: b.id, expectCells: b.wrote }); }
+        catch (e) {
+          if (e.code !== 'TAKEN' || !(e.info || {}).bid) throw e;
+          if (!ownerHere(e.info.bid, b)) await bindForeign(b, { rid: e.info.bid, row: e.info.row, cells: b.wrote, tab: b.tab }, true);
+          continue;
+        }
+        if (await claimGate(b, res, b.wrote, b.tab, b.day)) await bindTo(b, { rid: res.stamp, row: res.row, cells: s7(res.cells || b.wrote), tab: b.tab, day: b.day });
+      }
       catch (e) { if (!e.backend) { await patchBox(b0.id, x => { delete x.claimTried; }); break; } }   // (no answer: tried again next time)
     }
   } finally { idModeBusy = false; }

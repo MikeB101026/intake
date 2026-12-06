@@ -29,13 +29,14 @@ async function start({ repo = process.env.REPO || require('path').resolve(__dirn
   let SITE, srv;
   for (let tries = 0; ; tries++) {
     SITE = path.join(__dirname, 'site-' + port);
-    build(repo, SITE);
+    // Reserve the port before touching its site directory. A parallel test may be serving that directory.
     try { srv = await serve(port, SITE); break; } catch (e) {
-      fs.rmSync(SITE, { recursive: true, force: true });
       if (e.code !== 'EADDRINUSE' || tries >= 20) throw e;
       port = 18790 + Math.floor(Math.random() * 1000);
     }
   }
+  try { build(repo, SITE); }
+  catch (e) { srv.close(); fs.rmSync(SITE, { recursive: true, force: true }); throw e; }
   const args = fakeCam ? ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] : [];
   const browser = await chromium.launch({ args, executablePath: process.env.CHROMIUM_PATH || undefined });
   const ctx = await browser.newContext({ viewport: { width: 412, height: 915 }, permissions: ['camera'] });
