@@ -51,7 +51,9 @@ async function phase(v) {
     const info = await t.page.textContent('#storeInfo'), after = await G.box(t, 'big');
     if (v === 11 && (!/Deleted 17 photos/.test(info) || after.n !== 0 || await onlyHere(t, 'big') !== 0)) fail('exactly saved photos were not purgeable: ' + after.n + ' left on the phone (' + info + ')');
     if (v === 10 && (!/Deleted 15 photos/.test(info) || after.n !== 2 || JSON.stringify(after.photos) !== '["p15","p16"]')) fail('purge: ' + info + ' left ' + JSON.stringify(after.photos));
-    if (t.errs.length) fail('page errors ' + t.errs.join(' | '));
+    // (a thumbnail still loading when the purge deletes its photo: its revoked blob URL fails to load — not an error)
+    const errs = t.errs.filter(e => !/^console: Failed to load resource: net::ERR_FILE_NOT_FOUND$/.test(e));
+    if (errs.length) fail('page errors ' + errs.join(' | '));
   } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n')[0]); }
   finally { if (t) await t.close(); }
 }
