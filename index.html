@@ -1107,7 +1107,7 @@ function shoot() {
       const p = { id: uid(), t, blob, w, h, split, box: boxId, kind: null, src: 'camera' };
       await attachToBox(boxId, [p]);
       slot.innerHTML = `<img src="${esc(photoUrl(p.id))}" alt="">` + (split ? '<span class="tag cut">NEW</span>' : '');
-      preSort(p);                                             // queued: Claude tags label / inside in one batch ~1.2 s after the last shot
+      preSort(p);                                             // queued: Claude tags label / inside in one batch (1.2 s after the last shot; sooner in a long burst)
       camBoxLabel();
     } catch (e) { slot.remove(); CAM.n--; $('#camCount').textContent = String(CAM.n); camLost(e); }
   });
@@ -3046,7 +3046,7 @@ function editEnded(id) {
   clearTimeout(editEndT.get(id));
   editEndT.set(id, setTimeout(() => {
     editEndT.delete(id);
-    if (hasPendingEdit(id) || (CAM.target === id && !$('#cam').hidden)) return;
+    if (hasPendingEdit(id) || camOn(id)) return;
     withBoxWrite(id, async () => {}).then(() => { if (!hasPendingEdit(id)) autoSend(); });
   }, 1500));
 }

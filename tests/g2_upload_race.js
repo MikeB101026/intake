@@ -74,8 +74,13 @@ const NAME = 'g2_upload_race';
     await t.ev(`patchBox('vend', x => { x.wrongRow = true; }).then(() => 1)`);  // the sync found row C is an earlier day's box
     await G.expand(t, 'vend');
     ctl.holdRows = [rowC, rowC + 1];                                              // hold the new row's save too, to look in between
+    // A tracking with no number: the app asks first (fix4/rows; the repeat check can't stop a second row). The operator
+    // has looked at row C (an earlier day's box, not this one) and answers OK.
+    const asked = [];
+    t.page.once('dialog', d => { asked.push(d.type() + ': ' + d.message()); d.accept().catch(() => {}); });
     await t.page.click('[data-id="vend"] [data-act="resend"]');
     await L.waitFor(t, `S.boxes.get('vend').sheetRow && S.boxes.get('vend').sheetRow !== ${rowC}`, 10000);
+    if (asked.length !== 1 || !/^confirm: .*no number/s.test(asked[0])) fail('"Send as a new row" for a tracking with no number did not ask first: ' + JSON.stringify(asked));
     const rowD = (await G.box(t, 'vend')).sheetRow;
     if (rowD !== rowC + 1 || ctl.sheet.rows.filter(r => r.cells[0] === 'KAY MOSS').length !== 2) fail(`"Send as a new row" did not write a new row: box at ${rowD}`);
     gates.shift().r();                                                            // the row-C save ends only now
