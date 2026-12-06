@@ -1,12 +1,27 @@
 // Helpers for the G4 tests (not a test itself): a fake Apps Script backend that keeps the shared sheet the way Code.gs
 // does — rows by number (a row deleted or inserted by hand moves every row below it, links included), the repeat check
-// that reports a tracking's LATEST row (alnum, 8+ characters), dayRows with its look-back (and "from" when asked to act
-// as v10), update and photo saves checked against column B — plus lib_g1's fake Claude and boxes written straight into
-// the app's storage.
+// that reports a tracking's LATEST row (Code.gs dupKey_: a 4-digit number needed, freight by its BOL) with the v10
+// dupeInfo (tab, row, name, day) and tab, dayRows with its look-back (and "from" when asked to), update checked against
+// column B and the cells read before it (expectCells), photo saves checked against column B — plus lib_g1's fake Claude
+// and boxes written straight into the app's storage. Not modelled: v10's cache that hands an exact resend its row back
+// (CacheService may drop it, so the app must cope without it).
 const { start } = require('./h.js');
 const L = require('./lib_g1.js');
 const G2 = require('./lib_g2.js');
 const alnum = s => String(s == null ? '' : s).toUpperCase().replace(/[^A-Z0-9]/g, '');
+// Code.gs dupKey_: what the repeat check compares (text without a 4-digit number is never a repeat; freight by its BOL/PRO).
+function dupKey(s) {
+  const t = String(s == null ? '' : s).trim().toUpperCase();
+  if (!/\d{4}/.test(t)) return '';
+  if (/^(DELIVERED BY|PICK ?UP BY|PICKED UP)/.test(t)) {
+    const m = t.match(/\b(?:BOL|PRO|PROBILL|BILL OF LADING)\b\s*(?:#|NO\.?|NUMBER)?\s*:?\s*([A-Z0-9][A-Z0-9-]*)\s*$/) || t.match(/\(([^()]*)\)\s*$/);
+    const f = m ? alnum(m[1].replace(/\b(PROBILL|PRO|BOL|BILL OF LADING|REF|NO|NUMBER)\b/g, '')) : '';
+    return f.length >= 4 ? 'F' + f : '';
+  }
+  const k = alnum(t);
+  return k.length >= 8 ? k : '';
+}
+const TAB = 'T';
 const caps = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toUpperCase();
 const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const disp = day => { const [y, m, d] = day.split('-'); return `${+d} ${MON[+m - 1][0]}${MON[+m - 1].slice(1).toLowerCase()} ${y}`; };   // the sheet shows "26 Nov 2026"
@@ -16,7 +31,7 @@ const today = () => dayKey(new Date());
 const daysAgo = n => dayKey(new Date(Date.now() - n * 86400000));
 // A–G as the sheet shows them after Code.gs wrote them (caps, pieces and weight as numbers).
 const shown = c => { const w = c[3] === '' || c[3] == null || isNaN(Number(c[3])) ? String(c[3] || '') : String(Number(c[3])); return [caps(c[0]), String(c[1] || ''), String(Number(c[2]) || 1), w, caps(c[4]), String(c[5] || ''), String(c[6] || '')]; };
-// ctl: v (backend version, 9), window (dayRows looks back this many rows; 500 like Code.gs), sendFrom (reply carries
+// ctl: v (backend version, 10), window (dayRows looks back this many rows; 500 like Code.gs), sendFrom (reply carries
 // "from", as v10 will), lose {op: n} (done, then the answer is lost), fail [ops] (never arrive), gate {op: promise}
 // (awaited before the op), delay {op: ms}, hook(op, body) (awaited first; 'ABORT' loses it). Records ctl.ops (every op
 // that arrived), ctl.writes (append/update bodies that wrote), ctl.uploads ({row, n}).
@@ -27,30 +42,32 @@ function makeBackend4(ctl = {}) {
   let fileN = 0;
   const end = () => Math.max(ctl.start || 99, ...ctl.sheet.keys());
   const ops = {
-    ping: () => ({ ok: true, v: ctl.v || 9, nextRow: end() + 1, model: 'm', fastModel: 'f', tab: 'T', hasKey: true }),
+    ping: () => ({ ok: true, v: ctl.v || 10, nextRow: end() + 1, model: 'm', fastModel: 'f', tab: TAB, mainTab: TAB, tabs: true, logs: [TAB], hasKey: true }),
     warm: () => ({ ok: true }), watch: () => ({ names: [] }), printAdd: () => ({ ok: true, printerOnline: true }),
     dayRows: body => {
       const e = end(), from = Math.max(2, e - (ctl.window || 500)), to = e + 50;
       const rows = [...ctl.sheet.entries()].filter(([n, r]) => n >= from && n <= to && r.day === body.day).sort((a, b) => a[0] - b[0])
         .map(([n, r]) => ({ row: n, cells: [...r.cells, disp(r.day)], pics: r.pics.slice() }));
-      return ctl.sendFrom ? { rows, from } : { rows };
+      return ctl.sendFrom ? { rows, tab: TAB, from } : { rows, tab: TAB };
     },
     append: body => {
       const rows = body.rows || [], e = end();
       if (body.checkDupes) {
         const seen = {};
-        for (const [n, r] of [...ctl.sheet.entries()].sort((a, b) => a[0] - b[0])) if (n >= e - 3000) { const t = alnum(r.cells[1]); if (t.length >= 8) seen[t] = n; }
-        const hits = {}; rows.forEach(r => { const k = alnum(r.cells[1]); if (seen[k]) hits[r.cells[1]] = seen[k]; });
-        if (Object.keys(hits).length) return { dupes: hits, placed: [] };
+        for (const [n, r] of [...ctl.sheet.entries()].sort((a, b) => a[0] - b[0])) if (n >= e - 3000) { const t = dupKey(r.cells[1]); if (t) seen[t] = n; }
+        const hits = {}, info = {};
+        rows.forEach(r => { const k = dupKey(r.cells[1]); if (k && seen[k]) { const x = ctl.sheet.get(seen[k]); hits[r.cells[1]] = seen[k]; info[r.cells[1]] = { tab: TAB, row: seen[k], name: x.cells[0], day: x.day }; } });
+        if (Object.keys(hits).length) return { dupes: hits, dupeInfo: info, tab: TAB, placed: [] };
       }
       let n = e; const placed = rows.map(g => { n++; ctl.sheet.set(n, { day: g.day, cells: shown(g.cells), pics: [] }); return { id: g.id, row: n }; });
       ctl.writes.push({ op: 'append', rows: placed.map(p => p.row) });
-      return { placed, nextRow: n + 1 };
+      return { placed, nextRow: n + 1, tab: TAB };
     },
     dupes: body => ({ hits: {} }),
     update: body => {
       const r = ctl.sheet.get(+body.row);
       if (!r || alnum(r.cells[1]) !== alnum(body.expectTracking)) return { error: 'Sheet row ' + body.row + ' no longer holds this box. Fix it by hand.' };
+      if (body.expectCells != null && r.cells.some((v, i) => String(v) !== String(body.expectCells[i] == null ? '' : body.expectCells[i]))) return { error: 'Sheet row ' + body.row + ' changed while it was being checked. Try again.' };
       r.cells = shown(body.cells); ctl.writes.push({ op: 'update', row: +body.row, cells: r.cells.slice() });
       return { ok: true };
     },
@@ -129,4 +146,4 @@ async function begin(ctl, opts = {}) {
   await idle(t);                                     // its start-up sync is done before a test puts rows in the sheet
   return t;
 }
-module.exports = { L, G2, start, begin, makeBackend4, deleteRow, insertRow, sheetRow, cellsOf, readyBox, seed, reload, setLs, box, boxes, noticeText, pageErrors, rowsWith, idle, today, daysAgo, disp, alnum, caps, shown };
+module.exports = { TAB, dupKey, L, G2, start, begin, makeBackend4, deleteRow, insertRow, sheetRow, cellsOf, readyBox, seed, reload, setLs, box, boxes, noticeText, pageErrors, rowsWith, idle, today, daysAgo, disp, alnum, caps, shown };
