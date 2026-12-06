@@ -45,7 +45,9 @@ const NAME = 'v40_rows_lows';
     await G.seed(T.t, [G.readyBox({ id: 'dupone1', seq: 7, row: { customer: 'DUP ONE', tracking: 'TBA202020202001', weight: '1', shipper: 'UPS', contents: 'D (1 TOTAL)' } }),
       G.readyBox({ id: 'duptwo1', seq: 8, row: { customer: 'DUP TWO', tracking: 'TBA202020202002', weight: '1', shipper: 'UPS', contents: 'D (1 TOTAL)' } })]);
     await T.t.ev('planSend(["dupone1", "duptwo1"].map(id => S.boxes.get(id))).then(() => 1)'); await G.idle(T.t, 60000);
-    await Promise.all([T.t.page.click('#plan [data-adopt="0"]'), T.t.page.click('#plan [data-adopt="1"]')]);
+    // both taps before either is answered (two Playwright mouse clicks at once share one mouse: their down/up events
+    // interleave and the first tap never reaches the page, 2 runs of 3 on 3b29244)
+    await T.t.ev(`(['0', '1'].forEach(i => document.querySelector('#plan [data-adopt="' + i + '"]').click()), 1)`);
     await T.t.page.waitForTimeout(800); await G.idle(T.t, 60000);
     const d1 = await I.st(T.t, 'dupone1'), d2 = await I.st(T.t, 'duptwo1'), plan = await T.t.ev('!!S.plan');
     if (d1.row !== 150 || d2.row !== 151 || plan) fail('(3) ' + JSON.stringify({ d1: d1.row, d2: d2.row, plan }));

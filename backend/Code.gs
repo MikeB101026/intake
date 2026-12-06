@@ -1158,7 +1158,18 @@ function againIds_(rows, who, tab, sh, c, again, gone, twoRows, elsewhere, old) 
     if (own.length >= 2) { twoRows[id] = own.map(n => ({ row: n, stamp: ids[n - 2], cells: sh.getRange(n, 1, 1, 7).getDisplayValues()[0] })); return false; }
     if (own.length === 1) {
       const n = own[0], live = sh.getRange(n, 1, 1, 8).getDisplayValues()[0], s = ids[n - 2];
-      if (!empty_(live, tab)) { again.push(old ? { id, row: n, stamp: s } : { id, row: n, stamp: s, again: true, cells: live.slice(0, 7) }); return false; }
+      // An older app has no gate of its own (the round-8 app gates the cells it gets back): its box takes that row only
+      // while the row still holds it — what it sends now, or exactly what was written there. A row emptied by hand and
+      // typed again with another delivery keeps the box's code: the code comes off, and the box is written anew (v10
+      // wrote it anew too: its row no longer matched).
+      const l7 = live.slice(0, 7), w7 = mine ? (p.fp ? String(p.fp).split('\u0001') : p.w) || null : null;
+      const theirs = old && !empty_(live, tab) && !!gate_(l7, (r.cells || []).slice(0, 7).map(v => String(v == null ? '' : v))) && !(w7 && exact_(l7, w7));
+      if (theirs) {
+        sh.getRange(n, col).setValue('');
+        ids = codesCheck_(sh, tab, ids, [n], x => x === s, a => !rowsWith_(a, s).length);   // (read back: MOVED)
+        return true;
+      }
+      if (!empty_(live, tab)) { again.push(old ? { id, row: n, stamp: s } : { id, row: n, stamp: s, again: true, cells: l7 }); return false; }
       // Its code on an emptied row goes for "Send as a new row" (fresh), for an older app, and for a send of its own cut off
       // after its code (pend); the box is then written anew, or (cut off) found as below. Otherwise it is gone.
       if (!r.fresh && !old && !(mine && p.pend)) { gone.push(id); return false; }

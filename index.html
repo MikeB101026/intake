@@ -967,6 +967,13 @@ const strongTrk = t => !!repKey(t) && !isFreightTrk(t);
    other box by every one of A–G as last accepted. A row that fails waits for the operator (rowState 'check'). */
 const gateOk = (row, acc) => !!acc && acc.length >= 7 && (strongTrk(acc[1]) ? repKey(row[1]) === repKey(acc[1]) : sameKeys(row, acc));
 const typedKeyOf = (day, c) => day + '|' + keyOf(c);
+/* What a box found by its code for the first time is gated against (its send's answer got lost, "Send as a new row" was
+   answered again, a claim's answer was lost): what it was accepted with, or sent (each try's), or (more) its own cells —
+   never nothing. A row emptied by hand and typed again with another delivery keeps the box's code (column BK). */
+const s7 = c => c.slice(0, 7).map(v => String(v ?? ''));
+const sentBases = (x, ...more) => [x.accepted, x.sentCells, x.sendTry && x.sendTry.sent, x.resendFrom && x.resendFrom.accepted, x.wrote, ...more, cells(x)]
+  .filter(c => Array.isArray(c) && c.length >= 7).map(s7);
+const foundOk = (row, bases) => bases.some(c => gateOk(row, c));
 const waits = b => ((b.photos || []).length > 0 && !b.photosLinked) || isDirty(b) || !!b.fullSave || !!(b.dropLinks || []).length;
 const ownTab = b => !!b.tab && b.tab === S.tabLive;
 /* Only such a box is written to: bound to its row by its code, nothing to check, in this phone's own log. */
@@ -2321,6 +2328,26 @@ async function bindTo(b, { rid, row, cells: c7, tab, day }) {
   if (!wasSent) autoLabel([b.id]);
   queueLinks(b.id);
 }
+/* A claim's answer (Attach, mark as sent, a typed card's first change, a box sent before codes found by its tracking):
+   its code put on the row shown — or (again) already on a filled row: an earlier claim or send of this box whose answer
+   got lost, or its code left on a row emptied and typed again by hand. That row is the box's only while it passes the
+   gate against what the operator was shown (shown, A–G). Otherwise the box waits on it for a check (Still / Not this
+   box): nothing is taken over, saved or printed. → true when the answer may be taken. */
+async function claimGate(b, res, shown, tab, day) {
+  const c7 = s7(res.cells || shown), acc = s7(shown);
+  if (!res.again || !res.cells || gateOk(c7, acc)) return true;
+  await patchBox(b.id, x => {
+    if (!x.sheetRow) { x.status = 'sent'; x.sentAt = Date.now(); x.labelDue = 1; }
+    x.sentCells = x.sentCells || [...acc, capsDate(x.day)];
+    x.rid = res.stamp; x.sheetRow = +res.row; if (tab) x.tab = tab; x.rowDay = day || x.day; x.accepted = acc;
+    x.rowState = 'check'; x.stateInfo = { why: 'changed', cells: c7, row: +res.row, at: Date.now() };
+    delete x.typedKey; delete x.sendTry; delete x.sendError; delete x.mayBeIn; delete x.heldTrk; delete x.resendFresh; delete x.resendFrom;
+  });
+  S.held.delete(b.id); S.sending.delete(b.id); S.sendAfter.delete(b.id);
+  notice(`Box #${b.seq}’s code is still on row ${res.row}, which holds something else now (changed in the sheet?). Nothing was attached — see its card.`, true);
+  render();
+  return false;
+}
 /* Auto-print: a box's label prints once, when it goes into the sheet — by its send, or by finding its own row after
    the send's answer was lost. The box remembers it, so a later send of it (or a second find) never prints another. */
 function autoLabel(ids) {
@@ -2400,7 +2427,7 @@ async function executeSend(list, automatic, retry) {
 const placedRows = () => { try { return JSON.parse(ls.get('placedRows') || '{}') || {}; } catch (e) { return {}; } };
 function placedNote(add, done) {
   const m = placedRows();
-  for (const p of add) m[p.id] = { row: +p.row, tab: p.tab || null, cells: p.cells, at: Date.now(), stamp: p.stamp || null, acc: p.acc || null };
+  for (const p of add) m[p.id] = Object.assign({ row: +p.row, tab: p.tab || null, cells: p.cells, at: Date.now(), stamp: p.stamp || null, acc: p.acc || null }, p.check ? { check: p.check } : {});
   if (done) delete m[done];
   ls.set('placedRows', JSON.stringify(m));
 }
@@ -2412,6 +2439,7 @@ async function placedBack() {                          // start-up: such a box t
     if (b && !b.sheetRow && p && p.row) {
       Object.assign(b, { sheetRow: +p.row, status: 'sent', sentCells: p.cells, sentAt: p.at, rowDay: b.day }); if (p.tab) b.tab = p.tab; delete b.sendTry; delete b.sendError;
       if (p.stamp) Object.assign(b, { rid: p.stamp, rowState: 'ok', accepted: (p.acc || p.cells || []).slice(0, 7) }); else { delete b.rid; b.rowState = 'legacy'; }
+      if (p.stamp && p.check) Object.assign(b, { rowState: 'check', stateInfo: { why: 'changed', cells: p.check.slice(0, 7), row: +p.row, at: p.at }, labelDue: 1 });   // (its row failed the gate: the operator checks)
       try { await putBox(b); } catch (e) { continue; }   // still noted: put back again at the next start
     }
     if (!b || b.sheetRow || Date.now() - (p.at || 0) > 30 * 86400000) delete m[id];
@@ -2422,27 +2450,42 @@ const boxNo = b => '#' + b.seq + (b.day && b.day !== TODAY() ? ' of ' + capsDate
 /* An append's answer, box by box. placed: written now, or (again) found by its code where an earlier try wrote it —
    with its code (rid) and what the row holds; without a code (below box codes): 'legacy'. gone: its row went into the
    sheet but is no longer there; twoRows: its code is on two rows; elsewhere: it is in another log. None of these is
-   ever sent again by itself. → {done: ids answered, lostSave}. */
+   ever sent again by itself. → {done: ids answered, lostSave, checked: ids found again on a row that failed the gate}. */
 async function noteAnswer(r, rows) {
   const tab = r.tab || null, placed = r.placed || [], done = new Set();
   const sentOf = (id, x) => { const q = (rows || []).find(z => z.id === id); return (q ? q.cells : cells(x)).slice(0, 7).map(v => String(v ?? '')); };
   // What the sheet got is what was sent, not what the box says now: a change made during the send shows as "Changed".
   // Noted outside the phone's database first: if saving a box fails now (iPhone storage connection lost, storage full),
   // it is still "in the sheet" here, and the next start puts it back on its row instead of sending it again (placedBack).
-  const noteOf = (p, x) => { const c = p.again && p.cells ? p.cells.slice(0, 7) : sentOf(p.id, x); return { id: p.id, row: p.row, tab, cells: p.again && p.cells ? sentFrom(x, c) : [...c, capsDate(x.day)], stamp: p.stamp || null, acc: c }; };
+  // Found again by its code (again): that row is the box's only while it passes the gate against what the box sent (a row
+  // emptied by hand and typed again with another delivery keeps the box's code). Otherwise the box waits on it for a check
+  // (check: the row's cells): nothing is taken over, saved or printed until the operator says (Still / Not this box).
+  const noteOf = (p, x) => {
+    if (p.again && p.cells) {
+      const c = s7(p.cells), b0 = p.stamp ? sentBases(x, sentOf(p.id, x)) : null;
+      if (b0 && !foundOk(c, b0)) return { id: p.id, row: p.row, tab, cells: [...b0[0], capsDate(x.day)], stamp: p.stamp, acc: b0[0], check: c };
+      return { id: p.id, row: p.row, tab, cells: sentFrom(x, c), stamp: p.stamp || null, acc: c };
+    }
+    const c = sentOf(p.id, x); return { id: p.id, row: p.row, tab, cells: [...c, capsDate(x.day)], stamp: p.stamp || null, acc: c };
+  };
   placedNote(placed.map(p => { const x = S.boxes.get(p.id); return x && noteOf(p, x); }).filter(Boolean));
   let lostSave = null;
+  const checked = new Set();
   for (const p of placed) {
     done.add(p.id);
     try {
       await patchBox(p.id, x => {
         const n = noteOf(p, x);
         x.sheetRow = +p.row; x.status = 'sent'; x.sentCells = n.cells; x.sentAt = Date.now(); if (tab) x.tab = tab; x.rowDay = x.day;
-        if (p.again && p.cells) takeRowFix(x, p.cells);
-        if (!x.wrote && !p.again) x.wrote = n.acc.slice();          // exactly what this phone appended (set once)
-        x.accepted = n.acc.slice();
-        if (p.stamp) { x.rid = p.stamp; x.rowState = 'ok'; } else { delete x.rid; x.rowState = 'legacy'; }
-        delete x.stateInfo; delete x.sendTry; delete x.sendError; delete x.resendFresh; delete x.resendFrom; delete x.mayBeIn;
+        if (n.check) { checked.add(p.id); x.rid = p.stamp; x.accepted = n.acc.slice(); x.rowState = 'check'; x.stateInfo = { why: 'changed', cells: n.check, row: +p.row, at: Date.now() }; x.labelDue = 1; }
+        else {
+          if (p.again && p.cells) takeRowFix(x, p.cells);
+          if (!x.wrote && !p.again) x.wrote = n.acc.slice();          // exactly what this phone appended (set once)
+          x.accepted = n.acc.slice();
+          if (p.stamp) { x.rid = p.stamp; x.rowState = 'ok'; } else { delete x.rid; x.rowState = 'legacy'; }
+          delete x.stateInfo;
+        }
+        delete x.sendTry; delete x.sendError; delete x.resendFresh; delete x.resendFrom; delete x.mayBeIn;
       });
       placedNote([], p.id);
     } catch (e) { lostSave = lostSave || e; }                // (the box in memory has its row: the rest are noted all the same)
@@ -2450,7 +2493,10 @@ async function noteAnswer(r, rows) {
   const at = Date.now();
   for (const id of r.gone || []) {
     done.add(id);
-    await patchBox(id, x => { x.rowState = 'gone'; x.stateInfo = { why: 'removed-before-answer', at }; x.sheetRow = null; delete x.rid; delete x.sendTry; delete x.resendFresh; delete x.resendFrom; }).catch(e => { lostSave = lostSave || e; });
+    await patchBox(id, x => {
+      x.accepted = sentBases(x, sentOf(id, x))[0];   // what it sent: a sheet check finding its code on a row typed again by hand gates against it (bindRow)
+      x.rowState = 'gone'; x.stateInfo = { why: 'removed-before-answer', at }; x.sheetRow = null; delete x.rid; delete x.sendTry; delete x.resendFresh; delete x.resendFrom;
+    }).catch(e => { lostSave = lostSave || e; });
   }
   for (const [id, rs] of Object.entries(r.twoRows || {})) {
     done.add(id);
@@ -2466,19 +2512,20 @@ async function noteAnswer(r, rows) {
     await patchBox(id, x => { x.rowState = 'otherlog'; x.tab = w.tab; x.sheetRow = +w.row; x.status = 'sent'; x.sentAt = at; x.stateInfo = { why: 'elsewhere', at }; if (!x.sentCells) x.sentCells = cells(x); delete x.sendTry; }).catch(e => { lostSave = lostSave || e; });
   }
   for (const id of done) { S.held.delete(id); S.sendAfter.delete(id); }
-  for (const p of placed) queueLinks(p.id);
-  autoLabel(placed.map(p => p.id));                     // setting: label(s) print as each box goes in (once per box: again too)
-  return { done, lostSave };
+  const took = placed.map(p => p.id).filter(id => !checked.has(id));
+  for (const id of took) queueLinks(id);
+  autoLabel(took);                                      // setting: label(s) print as each box goes in (once per box: again too)
+  return { done, lostSave, checked };
 }
 async function finishSend(list, r, rows) {
   S.autoSendFails = 0;
   if (r.tab) seeTab(r.tab);
-  const { lostSave } = await noteAnswer(r, rows), placed = r.placed || [];
+  const { lostSave, checked } = await noteAnswer(r, rows), placed = (r.placed || []).filter(p => !checked.has(p.id));   // (found again on a row that holds something else now: its card asks)
   for (const b of list) S.sending.delete(b.id);
   S.busy = false;
   const rs = placed.map(p => p.row), seqs = placed.map(p => boxNo(S.boxes.get(p.id) || {})).join(', ');
   const where = rs.length === 1 ? `row ${rs[0]}` : `rows ${Math.min(...rs)}–${Math.max(...rs)}`;
-  const other = [...(r.gone || []), ...Object.keys(r.twoRows || {}), ...Object.keys(r.elsewhere || {})].map(id => boxNo(S.boxes.get(id) || {}));
+  const other = [...(r.gone || []), ...checked, ...Object.keys(r.twoRows || {}), ...Object.keys(r.elsewhere || {})].map(id => boxNo(S.boxes.get(id) || {}));
   barMsg(rs.length ? `✓ Sent ${seqs} → ${where}` : '');
   if (lostSave) notice(`Box ${seqs} is in the sheet (${where}), but this phone couldn’t save that (${lostSave.message}). Close the app and open it again.`, true);
   else if (other.length) notice(`Box ${other.join(', ')} ${other.length === 1 ? 'was' : 'were'} not written again: see ${other.length === 1 ? 'its card' : 'their cards'}.${rs.length ? ` ✓ ${seqs} → ${where}.` : ''}`, true);
@@ -2662,7 +2709,19 @@ async function setState(id, st, info, rid) {
   render();
 }
 const goneState = (id, why, rid) => { const b = S.boxes.get(id); if (!b || (b.rowState === 'gone' && (b.stateInfo || {}).why === why)) return Promise.resolve();   // (already said: its hint stays)
-  return patchBox(id, x => { if (rid && x.rid !== rid) return; x.rowState = 'gone'; x.stateInfo = { why, at: Date.now(), row: x.sheetRow || null, cells: (x.accepted || x.sentCells || []).slice(0, 7) }; }).then(render); };
+  return patchBox(id, x => { if (rid && x.rid !== rid) return;
+    if (x.rowState === 'check') backToAccepted(x);     // (the card showed the row that failed the gate: it is not this box's)
+    x.rowState = 'gone'; x.stateInfo = { why, at: Date.now(), row: x.sheetRow || null, cells: (x.accepted || x.sentCells || []).slice(0, 7) }; }).then(render); };
+/* A box leaving CHECK for GONE (its row deleted or emptied meanwhile, or [Not this box]): the card shows what it was
+   accepted with again, not the row that failed the gate (a check shows the row's cells: bindRow) — "Send as a new row"
+   writes the box's own delivery. A change the operator made on the card stays. */
+function backToAccepted(x) {
+  const acc = (x.accepted || []).slice(0, 7);
+  if (acc.length < 7) return;
+  const row = rowFromCells(acc);
+  if (!isDirty(x)) { x.row = row; x.proof = proofFrom(row); }
+  x.sentCells = cells({ row, day: x.day });
+}
 async function refusedWrite(b, e) {
   const i = e.info || {}, c = e.code, rid = b.rid;
   if (c === 'NO_ROW' || c === 'CLEARED') return goneState(b.id, c === 'NO_ROW' ? 'deleted' : 'emptied', rid);
@@ -2809,12 +2868,20 @@ async function syncDay() {
    of its own still to update, or is being read), and the gate decides whether its writes may go (rowState). */
 async function bindRow(b, r, day, tab, bid, asked) {
   const c7 = r.cells.slice(0, 7).map(v => String(v ?? '')), fresh = !b.sheetRow;
+  let strange = false;
   await patchBox(b.id, x => {
+    if (x.updTry && sameKeys(c7, x.updTry.cells)) updateTook(x, x.updTry, c7);   // its own Update, whose answer got lost: it worked
+    // Found by its code for the first time (its send's answer got lost, "Send as a new row" not answered yet, a box said
+    // gone): the row is its own only while it passes the gate against what it sent — never against nothing. Otherwise it
+    // waits there for a check: nothing taken over, saved or printed.
+    const bases = fresh && !x.imported ? sentBases(x) : null;
+    strange = !!bases && !foundOk(c7, bases);
+    if (strange) { x.accepted = bases[0]; x.sentCells = [...bases[0], capsDate(x.day)]; x.labelDue = 1; }
     const base = (x.accepted || (x.sentCells || []).slice(0, 7)).map(v => String(v ?? '')), held = x.rowState === 'check' && (x.stateInfo || {}).why === 'moved';
     x.sheetRow = +r.row; x.rid = bid; x.rowDay = day; if (tab) x.tab = tab; x.boundAt = x.boundAt || Date.now();
     if (fresh) { x.status = 'sent'; x.sentAt = x.sentAt || Date.now(); delete x.sendError; delete x.mayBeIn; delete x.heldTrk; delete x.resendFresh; delete x.resendFrom; }
     const row = rowFromCells(r.cells), sc = cells({ row, day: x.day }), norm = v => caps(v).replace(/\s+/g, ' ');
-    if (fresh) takeRowFix(x, r.cells);                 // (a send whose answer was lost: see takeRowFix)
+    if (fresh && !strange) takeRowFix(x, r.cells);     // (a send whose answer was lost: see takeRowFix)
     const changed = !x.sentCells || sc.slice(0, 7).some((v, i) => norm(v) !== norm(x.sentCells[i]));
     // Fields taken over from the sheet (or another phone) count as edited, so a later read here never puts the old
     // reading back (contents keep the read's own rules for lines a photo or note adds).
@@ -2825,14 +2892,14 @@ async function bindRow(b, r, day, tab, bid, asked) {
     if (!x.sentCells) x.sentCells = sc;
     delete x.sendTry;
     if (held) return;                                   // (a write MOVED twice: the operator looks first)
-    if (!base.length || gateOk(c7, base) || (x.imported && !waits(x))) { x.rowState = 'ok'; x.accepted = c7; delete x.stateInfo; }   // (another phone's card with nothing of its own: a view of its row)
+    if (bases ? !strange : (gateOk(c7, base) || (x.imported && !waits(x)))) { x.rowState = 'ok'; x.accepted = c7; delete x.stateInfo; }   // (another phone's card with nothing of its own: a view of its row)
     else { x.rowState = 'check'; x.stateInfo = { why: 'changed', cells: c7, row: +r.row, at: Date.now() }; x.accepted = base; }
   });
   const x = S.boxes.get(b.id);
   // Another phone's box takes its row's links (see takePics) — not while this phone saves them (its own new links come with
   // the reply), nor from a reply asked for before its last save, nor while the card is busy: next round.
   if (x && x.imported && r.pics && S.linking !== x.id && LINK.cur !== x.id && !picsBusy(x.id) && !(x.picsAt > asked) && JSON.stringify(x.pics || []) !== JSON.stringify(r.pics || [])) await takePics(x.id, r.pics || [], asked);
-  if (fresh && x && !x.imported) { autoLabel([x.id]); queueLinks(x.id); }   // its send's answer got lost: in the sheet now
+  if (fresh && x && !x.imported && !strange) { autoLabel([x.id]); queueLinks(x.id); }   // its send's answer got lost: in the sheet now
 }
 async function markDup(b, rs, bid, tab) {
   await patchBox(b.id, x => { x.rid = bid; if (tab) x.tab = tab; x.rowState = 'dup'; x.sheetRow = x.sheetRow || +rs[0].row; if (!x.sentCells) x.sentCells = sentFrom(x, rs[0].cells); if (x.status !== 'sent') { x.status = 'sent'; x.sentAt = x.sentAt || Date.now(); delete x.sendTry; }
@@ -3057,6 +3124,24 @@ const unlinked = () => allBoxes().filter(b => b.sheetRow && !b.photosLinked && b
 /* Update sheet row (and Undo): by the box's code, never its row number. Its row is located first (exactly one filled
    row carries the code), checked against what the box was last accepted with (the gate), merged with hand edits as
    before, then written by code — refused, nothing is written (the box's state says why). */
+/* An Update is in the row (its answer; or, its answer lost, the row holds exactly what it asked for: u = x.updTry): the
+   sheet now holds u.cells. A cell changed on the card during the round trip stays (it shows as "Changed", its line keeps
+   its photos); one taken from the sheet counts as edited, so a later read never puts the old reading back (contents keep
+   the read's own rules). rowCells: the row as read back. */
+function updateTook(x, u, rowCells, row) {
+  const out = u.cells, mine = u.mine, base = u.base;
+  x.accepted = (rowCells || out).slice(0, 7).map(v => String(v ?? '')); if (+row >= 2) x.sheetRow = +row;
+  const sheet = rowFromCells(out), now = cells(x).slice(0, 7), took = asSent(out, x.day);
+  FIELDS.forEach((f, i) => {
+    if (caps(now[i]) !== caps(mine[i])) return;
+    if (f !== 'contents' && caps(mine[i]) === caps(base[i] ?? '') && caps(took[i]) !== caps(base[i] ?? '')) (x.edited = x.edited || {})[f] = true;
+    if (f === 'contents' && sheet.contents !== x.row.contents) x.proof = proofFrom(sheet);
+    x.row[f] = sheet[f];
+  });
+  x.sentCells = cells({ row: sheet, day: x.day });
+  if (!u.undo) x.undoUpdate = { cells: u.exp, until: (u.at || Date.now()) + 600000 };
+  delete x.updTry;
+}
 async function updateRows(onlyId, isUndo) {
   const list = allBoxes().filter(b => (onlyId ? b.id === onlyId : b.day === S.day) && b.sheetRow && isDirty(b) && (canWrite(b) || (idMode() && b.rowState === 'typed' && !(b.stateInfo || {}).why)));
   if (!list.length || S.busy) return;
@@ -3069,13 +3154,19 @@ async function updateRows(onlyId, isUndo) {
       if (b.rowState === 'typed') { if (!(await claimTyped(b))) { held.push(b); continue; } b = S.boxes.get(b.id); }   // (a typed row: attached first)
       if (!b || !canWrite(b)) { if (b) held.push(b); continue; }
       barMsg(`Updating sheet row ${b.sheetRow}…`);
-      const mine = cells(b).slice(0, 7), base = (b.sentCells || []).slice(0, 7);
+      let mine = cells(b).slice(0, 7), base = (b.sentCells || []).slice(0, 7);
       let wrote = false;
       for (let attempt = 0; attempt < 2 && !wrote; attempt++) {
         let at;
         try { at = await locateBox(b); } catch (e) { if (e.backend && e.code) { await refusedWrite(b, e); held.push(b); } else noAnswer.push(b); break; }
         if (at.length !== 1 || at[0].empty) { await located(b, at, b.tab); held.push(b); break; }
         const cur = at[0], expectCells = cur.cells.slice(0, 7).map(v => String(v ?? ''));
+        if (b.updTry && sameKeys(expectCells, b.updTry.cells)) {   // its last Update's answer got lost: the row holds exactly what it asked for — it worked
+          await patchBox(b.id, x => { if (x.updTry) updateTook(x, x.updTry, expectCells, cur.row); });
+          b = S.boxes.get(b.id);
+          if (!b || !isDirty(b)) { done++; wrote = true; const nb = b; if (nb && !nb.photosLinked && nb.photos.length) { await patchBox(nb.id, x => { delete x.linkError; }); queueLinks(nb.id); } break; }
+          mine = cells(b).slice(0, 7); base = (b.sentCells || []).slice(0, 7);   // (changed again since: that goes now)
+        }
         if (!gateOk(expectCells, b.accepted)) { await setState(b.id, 'check', { why: 'changed', cells: expectCells, row: +cur.row }); held.push(b); break; }
         const names = ['Customer', 'Tracking', 'Pieces', 'Weight', 'Shipper', 'Invoice', 'Contents'];
         const conflicts = [];
@@ -3089,30 +3180,21 @@ async function updateRows(onlyId, isUndo) {
         });
         if (conflicts.length && !confirm(`Row ${cur.row} has hand edits that conflict with this box.\n\n${conflicts.join('\n\n')}\n\nOK overwrites these cells with the card. Cancel keeps the sheet values.`)) { declined++; break; }
         let res;
+        // What this Update asks the row to hold, noted first: if its answer is lost, a row holding exactly that is this
+        // phone's own write (updateTook), not a hand edit to check.
+        const u = { cells: out.map(v => String(v ?? '')), mine, base, exp: expectCells, undo: !!isUndo, at: Date.now() };
+        await patchBox(b.id, x => { x.updTry = u; });
         try {
           res = await api('updateId', { stamp: b.rid, tab: b.tab, expect: b.accepted, expectCells, cells: out });
         } catch (e) {
+          if (e.backend) await patchBox(b.id, x => { if (x.updTry === u) delete x.updTry; });   // refused: nothing was written
           // The sheet may change after the row was read. Read it again and let the worker review any new conflict.
           if (!attempt && e.code === 'CHANGED') continue;
           if (e.backend && e.code === 'MOVED') { notice(movedText(b, +(e.info || {}).row || +b.sheetRow), true); await setState(b.id, 'check', { why: 'moved', row: +(e.info || {}).row || +b.sheetRow, cells: (b.accepted || []).slice() }); held.push(b); break; }
           if (e.backend && e.code && e.code !== 'REPEAT' && e.code !== 'CHANGED') { await refusedWrite(b, e); held.push(b); break; }
           throw e;                                       // (a repeated tracking, no answer: said as before)
         }
-        await patchBox(b.id, x => {
-          x.accepted = (res.cells || out).slice(0, 7).map(v => String(v ?? '')); if (+res.row >= 2) x.sheetRow = +res.row;
-          // The sheet now holds `out`. A cell changed on the card during the round trip stays (it shows as "Changed",
-          // its line keeps its photos); one taken from the sheet counts as edited, so a later read never puts the old
-          // reading back (contents keep the read's own rules).
-          const sheet = rowFromCells(out), now = cells(x).slice(0, 7), took = asSent(out, x.day);
-          FIELDS.forEach((f, i) => {
-            if (caps(now[i]) !== caps(mine[i])) return;
-            if (f !== 'contents' && caps(mine[i]) === caps(base[i] ?? '') && caps(took[i]) !== caps(base[i] ?? '')) (x.edited = x.edited || {})[f] = true;
-            if (f === 'contents' && sheet.contents !== x.row.contents) x.proof = proofFrom(sheet);
-            x.row[f] = sheet[f];
-          });
-          x.sentCells = cells({ row: sheet, day: x.day });
-          if (!isUndo) x.undoUpdate = { cells: expectCells, until: Date.now() + 600000 };
-        });
+        await patchBox(b.id, x => updateTook(x, u, res.cells || out, res.row));
         if (!isUndo) setTimeout(() => { const x = S.boxes.get(b.id); if (x && x.undoUpdate && x.undoUpdate.until <= Date.now()) render(); }, 600100);
         done++; wrote = true;
         const nb = S.boxes.get(b.id);
@@ -3537,6 +3619,7 @@ async function markSent(d, tab) {
     let res;
     try { res = await api('claim', { mode: 'attach', tab, boxId: b.id, day: b.day, expectCells: c7 }); }
     catch (e) { if (e.backend && e.code) { notice(claimText(e, d.row, b), true); return false; } throw e; }
+    if (!(await claimGate(b, res, c7, tab, b.day))) return true;   // (its code on a row that holds something else: its card asks)
     await bindTo(b, { rid: res.stamp, row: res.row, cells: (res.cells || c7).slice(0, 7), tab, day: b.day });
   } else await bindTo(b, { rid: null, row: d.row, cells: c7.length ? c7 : null, tab, day: b.day });
   notice(`✓ Box #${b.seq} was already in the sheet at row ${d.row} — marked as sent, nothing written twice.`);
@@ -3628,7 +3711,7 @@ document.addEventListener('click', e => {
       // "Send as a new row": only for this phone's own box whose row backend v11 said is gone. A tracking with no real
       // number: the repeat check can't stop a second row, and the row may still be this box. The operator checks first.
       if (b.rowState !== 'gone' || b.imported || !idMode()) break;
-      if (!trkId(b.row.tracking) || !trkId((b.sentCells || [])[1] ?? '')) {
+      if (!trkId(b.row.tracking) || !trkId((b.sentCells || b.accepted || cells(b))[1] ?? '')) {   // (no row answered yet: what it sent)
         if (!confirm(`Box #${b.seq}: its tracking (${b.row.tracking || 'none'}) has no number, so the sheet can’t check for a repeat. Look at ${b.sheetRow ? `row ${b.sheetRow}` : 'its day'} in the sheet first: if it is this box (its date changed), don’t send it again.\n\nOK sends it as a new row.`)) break;
       }
       patchBox(id, x => { x.resendFrom = { sheetRow: x.sheetRow, sentCells: x.sentCells, status: x.status, photosLinked: !!x.photosLinked, fullSave: x.fullSave, dropLinks: x.dropLinks, rid: x.rid, accepted: x.accepted, rowState: x.rowState, stateInfo: x.stateInfo, rowDay: x.rowDay };   // Skip / Cancel put it back
@@ -3637,14 +3720,19 @@ document.addEventListener('click', e => {
         .then(() => planSend([S.boxes.get(id)]));
       break;
     case 'still':                                     // the row as it is now is still this box: its writes go again
-      if (b.rowState === 'check') patchBox(id, x => { const si = x.stateInfo || {}; if (si.cells && si.cells.length >= 7) x.accepted = si.cells.slice(0, 7).map(v => String(v ?? '')); x.rowState = 'ok'; delete x.stateInfo; MOVED_ONCE.delete(id); }).then(() => { queueLinks(id); render(); });
+      if (b.rowState === 'check') { const lab = !!b.labelDue && !b.imported;   // (found on a row that failed the gate: its label prints once the operator says it is this box)
+        patchBox(id, x => { const si = x.stateInfo || {}; if (si.cells && si.cells.length >= 7) x.accepted = si.cells.slice(0, 7).map(v => String(v ?? '')); x.rowState = 'ok'; delete x.stateInfo; delete x.labelDue; MOVED_ONCE.delete(id); }).then(() => { if (lab) autoLabel([id]); queueLinks(id); render(); }); }
       break;
     case 'notthis': notThisBox(id); break;
     case 'keep': keepRow(id, +a.dataset.row); break;
     case 'attach': openAttach(id); break;
     case 'attach-close': S.attach = null; render(); break;
     case 'attach-row': attachTo(id, +a.dataset.row); break;
-    case 'attach-hint': openAttach(id).then(() => attachTo(id, +a.dataset.row)); break;
+    case 'attach-hint': openAttach(id).then(() => {   // the one row that holds exactly this box NOW (read fresh), never the number the hint was made with
+      const x = S.boxes.get(id), A = S.attach, base = x && (x.accepted || (x.sentCells || []).slice(0, 7));
+      const m = A && A.id === id && base && base.length >= 7 ? (A.rows || []).filter(r => sameKeys(r.cells, base)) : [];
+      if (m.length === 1) attachTo(id, m[0].row);        // (none, or two: the list stays open — the operator picks)
+    }); break;
     case 'print': openPrintPrompt(b); break;
     case 'printn': openPrintPrompt(b, true); break;
     case 'lineqty': lineStep(id, +a.dataset.i, +a.dataset.d); break;
@@ -4179,6 +4267,7 @@ async function claimTyped(b) {
   let res;
   try { res = await api('claim', { mode: 'attach', tab: b.tab || S.tabLive, boxId: b.id, day: b.rowDay || b.day, expectCells: c7 }); }
   catch (e) { if (e.backend && e.code) { await patchBox(b.id, x => { x.stateInfo = { why: 'typed-changed', code: e.code, at: Date.now() }; }); render(); return false; } throw e; }
+  if (!(await claimGate(b, res, c7, b.tab || S.tabLive, b.rowDay || b.day))) return false;   // (its code on a row that holds something else: its card asks)
   await patchBox(b.id, x => { x.rid = res.stamp; x.rowState = 'ok'; x.sheetRow = +res.row; x.tab = x.tab || S.tabLive; x.accepted = (res.cells || c7).slice(0, 7).map(v => String(v ?? '')); delete x.typedKey; delete x.stateInfo; });
   render();
   return true;
@@ -4204,6 +4293,7 @@ async function attachTo(id, row) {
   try { res = await api('claim', { mode: 'attach', tab: A.tab || b.tab || S.tabLive, boxId: b.id, day: A.day, expectCells: r.cells }); }
   catch (e) { notice(e.backend && e.code ? claimText(e, row, b) : e.message, true); return; }
   S.attach = null;
+  if (!(await claimGate(b, res, r.cells, A.tab || b.tab || S.tabLive, A.day))) { syncDay(); return; }   // (its code is still on a row that holds something else: its card asks)
   await bindTo(b, { rid: res.stamp, row: res.row, cells: (res.cells || r.cells).slice(0, 7), tab: A.tab || b.tab || S.tabLive, day: A.day });
   notice(`✓ Box #${b.seq} is attached to row ${res.row}.`);
   render(); syncDay();
@@ -4248,7 +4338,7 @@ async function onIdMode() {
     for (const b0 of allBoxes().filter(x => !x.imported && x.rowState === 'legacy' && x.sheetRow && Array.isArray(x.wrote) && strongTrk(x.wrote[1]) && !x.claimTried && ownTab(x))) {
       await patchBox(b0.id, x => { x.claimTried = Date.now(); });
       const b = S.boxes.get(b0.id);
-      try { const res = await api('claim', { mode: 'byTracking', tab: b.tab, boxId: b.id, expectCells: b.wrote }); await bindTo(b, { rid: res.stamp, row: res.row, cells: (res.cells || b.wrote).slice(0, 7), tab: b.tab, day: b.day }); }
+      try { const res = await api('claim', { mode: 'byTracking', tab: b.tab, boxId: b.id, expectCells: b.wrote }); if (await claimGate(b, res, b.wrote, b.tab, b.day)) await bindTo(b, { rid: res.stamp, row: res.row, cells: (res.cells || b.wrote).slice(0, 7), tab: b.tab, day: b.day }); }
       catch (e) { if (!e.backend) { await patchBox(b0.id, x => { delete x.claimTried; }); break; } }   // (no answer: tried again next time)
     }
   } finally { idModeBusy = false; }
