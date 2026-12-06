@@ -1067,12 +1067,39 @@ function shoot() {
 S.current = ls.get('curBox') || null;
 async function currentBox() {
   await READY;
+  try { followToday(); } catch (e) {}                // past midnight: the screen follows, and a box left in progress is finished
   let b = S.current && S.boxes.get(S.current);
-  if (!b || b.sheetRow || b.day !== TODAY()) {
-    if (b && b.day !== TODAY() && !b.sheetRow && b.photos.length) { queueRead(b.id); notice(`Box #${b.seq} from ${capsDate(b.day)} was finished at midnight and is being read.`); }
-    b = await newBox(); S.current = b.id; ls.set('curBox', b.id);
-  }
+  if (!b || b.sheetRow || (b.day !== TODAY() && !keepOld(b))) { b = await newBox(); S.current = b.id; ls.set('curBox', b.id); }
   return b.id;
+}
+/* The box in progress is from an earlier day. Touched in the last 2 hours: one package shot across midnight, so it stays
+   one box, dated the day it was started. Older: it was left unfinished (end of the shift), so it is finished as “Finish
+   this box” does — read now — and the next photo starts a new box. Nobody tapped Finish, so it may be half shot: it
+   never goes in by itself, it waits on Check for the operator (reasons), and goes in with its own date once sent. */
+const lastTouch = b => Math.max(b.updatedAt || 0, b.createdAt || 0, ...b.photos.map(id => Math.min(Date.now(), (S.photos.get(id) || {}).t || 0)));
+const keepOld = b => !b.sheetRow && b.photos.length > 0 && Date.now() - lastTouch(b) < 2 * 3600000;
+function retireOld() {
+  const b = S.current && S.boxes.get(S.current);
+  if (!b || b.sheetRow || b.day === TODAY() || !b.photos.length || keepOld(b)) return;
+  patchBox(b.id, x => { x.leftOpen = true; });       // finished by the app, not by a tap
+  saveCurNote(); flushSort(b.id); queueRead(b.id);   // as "Finish this box", but nobody waits on this read: normal speed
+  S.current = null; ls.set('curBox', ''); render(); camBoxLabel();
+  const day = capsDate(b.day);
+  notice(`Box #${b.seq} of ${day} was left in progress. ${S.cfg.url && S.cfg.token ? 'It is being read now' : 'It is read once this device is linked'} — open ${day} (button at the bottom or the day list), check it, then tap “Looks good” and Send. It goes in with that date.`, true);
+}
+/* The day on screen follows the clock: past midnight an operator who was looking at today gets the new today (one who
+   picked another day in the list stays there), never while typing on a card. Runs every minute, when the app comes back
+   on screen and before a photo picks its box; a box left in progress on an earlier day is finished then too. */
+let lastToday = S.day;
+function followToday() {
+  if (!S.ready) return;
+  const t = TODAY(), a = document.activeElement;
+  if (t !== lastToday && !(a && a.closest && a.closest('#boxes') && a.matches('input,textarea'))) {
+    if (S.day === lastToday) S.day = t;
+    lastToday = t;
+    render(); syncDay(); autoSend();
+  }
+  retireOld();
 }
 /* A button on the card of the box in progress (Read again, + Camera then DONE, Send to sheet) finishes it: the note is
    saved and the next photo starts a new box. Returns true when it was the box in progress. */
@@ -1657,6 +1684,7 @@ function reasons(b) {
   if (row.weight === '' || row.weight == null) r.push('No weight — weigh it and type it in.');
   if (/NO NAME ON LABEL|UNREADABLE/.test(row.customer || '')) r.push('Customer name missing or partly unreadable.');
   if (!(b.edited || {}).contents) for (const f of b.flags || []) if (/COUNT UNSURE|NOT ON SLIP/.test(f)) r.push(`${f} — fix it with + / − or “Same as above”, or tap “Looks good”.`);
+  if (b.leftOpen && !b.sheetRow && !b.ok) r.push(`Left in progress on ${capsDate(b.day)} — check it has its label and all its contents (+ Camera), then tap “Looks good”.`);
   for (const d of dupesOf(b)) r.push(`Same tracking as box #${d.seq} on ${capsDate(d.day)}${d.day === b.day ? ' — same box photographed twice? Keep one.' : ' — check you don’t have it twice.'}`);
   return r;
 }
@@ -1787,11 +1815,17 @@ async function sendFailed(list, e, automatic) {
   render();
   if (automatic && !S.autoSendPaused) autoSend();
 }
-/* Item 7: a box that read clean (no warnings at all) goes to the sheet on its own, one at a time. */
+/* Item 7: a box that read clean (no warnings at all) goes to the sheet on its own, one at a time — today's and
+   yesterday's whatever day is on screen (one finished after midnight, or whose send failed in the evening, goes with its
+   own date), plus the day on screen. */
+const dayBefore = k => { const [y, m, d] = k.split('-').map(Number); return dayKeyOf(new Date(y, m - 1, d - 1, 12)); };
 function autoSend() {
   if (!S.autoSend || S.busy || S.plan || !S.cfg.url) return;
   if (!Array.isArray(S.watch)) { notice('Watch list not loaded. Auto-send is paused until it loads.', true); return; }
-  const b = sendable().find(x => !S.held.has(x.id) && !reasons(x).length && !watchHits(x).length);   // watch-list names wait for the operator
+  const t = TODAY(), days = new Set([t, dayBefore(t), S.day]);
+  const b = allBoxes().filter(x => days.has(x.day) && !x.imported && !x.sheetRow && x.id !== S.current && !hasPendingEdit(x.id) && viewStatus(x) === 'ready')
+    .sort((a, c) => a.day.localeCompare(c.day) || a.seq - c.seq)
+    .find(x => !S.held.has(x.id) && !reasons(x).length && !watchHits(x).length);   // watch-list names wait for the operator
   if (b && !S.autoSendPaused) planSend([b], true);
 }
 async function executeSend(list, automatic) {
@@ -1810,6 +1844,7 @@ async function executeSend(list, automatic) {
   }
   catch (e) { await sendFailed(list, e, !!automatic); }
 }
+const boxNo = b => '#' + b.seq + (b.day && b.day !== TODAY() ? ' of ' + capsDate(b.day) : '');   // a box of another day is named with it
 async function finishSend(list, placed, nextRow, rows) {
   S.autoSendFails = 0;
   const end = Math.max(+nextRow || 0, ...placed.map(p => +p.row + 1));   // where the sheet ends now (see isOwnLostRow)
@@ -1819,7 +1854,7 @@ async function finishSend(list, placed, nextRow, rows) {
   for (const p of placed) await patchBox(p.id, x => { x.sheetRow = p.row; x.status = 'sent'; x.sentCells = sentOf(p.id, x); x.sentAt = Date.now(); delete x.sendTry; delete x.sendError; });
   for (const b of list) S.sending.delete(b.id);
   S.busy = false;
-  const rs = placed.map(p => p.row), seqs = placed.map(p => '#' + (S.boxes.get(p.id) || {}).seq).join(', ');
+  const rs = placed.map(p => p.row), seqs = placed.map(p => boxNo(S.boxes.get(p.id) || {})).join(', ');
   const where = rs.length === 1 ? `row ${rs[0]}` : `rows ${Math.min(...rs)}–${Math.max(...rs)}`;
   barMsg(`✓ Sent ${seqs} → ${where}`);
   notice(`✓ Box ${seqs} is in the sheet (${where}). Photos are saving in the background.`);
@@ -2270,17 +2305,30 @@ function renderList() {
     prev = el;
   }
 }
+/* This phone's boxes with photos that aren't in the sheet, on days other than the one on screen (not the one still being
+   shot): the latest such day and how many it has. */
+function leftElsewhere() {
+  const by = new Map();
+  for (const b of S.boxes.values()) if (b.day !== S.day && !b.imported && !b.sheetRow && b.photos.length && b.id !== S.current) by.set(b.day, (by.get(b.day) || 0) + 1);
+  const day = [...by.keys()].sort().pop();
+  return day ? { day, n: by.get(day) } : null;
+}
 function renderBar() {
   const n = sendable().length, d = dirtyBoxes().length, u = unlinked().length, btn = $('#sendBtn');
   if (!S.ready) { btn.textContent = 'Loading…'; btn.disabled = true; btn.dataset.mode = ''; return; }
   const sentToday = allBoxes().some(b => b.day === S.day && b.sheetRow);
-  const mode = S.busy ? '' : (n ? 'send' : (d ? 'update' : (u ? 'photos' : '')));
+  // Nothing to send or update on this day, but boxes of another day aren't in the sheet: never "✓ All sent" then — a tap
+  // opens that day. That comes before photos still to save (they go again by themselves), never before Send or Update.
+  const away = S.busy || n || d ? null : leftElsewhere();
+  const mode = S.busy ? '' : (n ? 'send' : (d ? 'update' : (away ? 'day' : (u ? 'photos' : ''))));
+  const when = away && (away.day.slice(0, 4) === TODAY().slice(0, 4) ? capsDate(away.day).slice(0, -5) : capsDate(away.day));
   btn.textContent = S.busy ? `Sending ${S.sending.size || ''}…`.replace('  ', ' ')
+    : away ? `${away.n} box${away.n === 1 ? '' : 'es'} of ${when} not in the sheet — tap to open that day`
     : ({ send: `Send ${n} to sheet`, update: `Update ${d} changed row${d === 1 ? '' : 's'}`, photos: `Save photos for ${u} row${u === 1 ? '' : 's'}` }[mode]
       || (sentToday ? '✓ All sent' : 'Nothing ready to send'));
   btn.disabled = !mode;
   btn.classList.toggle('done', !mode && !S.busy && sentToday);
-  btn.dataset.mode = mode;
+  btn.dataset.mode = mode; btn.dataset.day = away ? away.day : '';
 }
 const bottomBar = $('.bar');
 const sizeBottomBar = () => document.documentElement.style.setProperty('--bar-gap', `${Math.ceil(bottomBar.getBoundingClientRect().height)}px`);
@@ -2325,7 +2373,7 @@ function renderCurrent() {
   if (!$('#curBar').hidden) fitNote();
   const ph = b.photos.map(id => S.photos.get(id)).filter(Boolean);
   const nl = ph.filter(p => p.kind === 'label').length;
-  $('#curText').textContent = `Box #${b.seq} in progress — ${nl ? nl + ' label' : 'no label yet'}, ${ph.length - nl} other photo${ph.length - nl === 1 ? '' : 's'}`;
+  $('#curText').textContent = `Box #${b.seq}${b.day !== TODAY() ? ` of ${capsDate(b.day)}` : ''} in progress — ${nl ? nl + ' label' : 'no label yet'}, ${ph.length - nl} other photo${ph.length - nl === 1 ? '' : 's'}`;
   $('#curThumbs').innerHTML = ph.slice(-12).map(p => thumbHtml(p.id)).join('');
 }
 function renderLink() {
@@ -2351,6 +2399,7 @@ $('#sendBtn').addEventListener('click', () => {
   const m = $('#sendBtn').dataset.mode;
   if (!m) return;
   $('#sendBtn').dataset.mode = ''; $('#sendBtn').disabled = true;     // one tap only: locked until this finishes
+  if (m === 'day') { S.day = $('#sendBtn').dataset.day || S.day; render(); syncDay(); return; }   // that day's boxes on screen
   if (m === 'update') updateRows(); else if (m === 'photos') unlinked().forEach(b => queueLinks(b.id)); else planSend();
 });
 $('#copyBtn').addEventListener('click', () => {
@@ -2564,7 +2613,7 @@ function readWaiting() {   // Retry failed offline reads a few times when the ph
   }
 }
 window.addEventListener('online', () => { readWaiting(); syncDay(); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { readWaiting(); syncDay(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { followToday(); readWaiting(); syncDay(); } });   // back on screen: maybe a new day
 
 /* Linking a device: the new one shows a 6-digit number, an already-set-up one types it, and the new one
    receives its own access code from the backend. Nobody types or sees a code; it never goes in a URL. */
@@ -2756,6 +2805,9 @@ $('#purgeBtn').addEventListener('click', async () => {
     warmCache();
     syncDay();
   }
+  // A box left in progress on an earlier day: finished now, never shown as in progress (after the start-up send, so its
+  // notice is the one left on screen).
+  try { retireOld(); } catch (e) {}
   window.addEventListener('online', () => {
     for (const b of allBoxes()) if (b.sheetRow && b.photos.length && !b.photosLinked && !b.imported) queueLinks(b.id);
     for (const b of (S.resume || []).filter(x => !x.sheetRow && x.photos.length)) queueRead(b.id);
@@ -2763,7 +2815,7 @@ $('#purgeBtn').addEventListener('click', async () => {
   });
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) $('#camBtn').disabled = true;
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-  setInterval(() => { $('#todayChip').textContent = capsDate(TODAY()); paceShow(); }, 60000);
+  setInterval(() => { $('#todayChip').textContent = capsDate(TODAY()); paceShow(); if (!document.hidden) followToday(); }, 60000);
 })();
 })();
 </script>
