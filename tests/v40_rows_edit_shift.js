@@ -1,10 +1,13 @@
-// ROWS (recheck 4, items 0 and 2): the office types over a box's row AND inserts or deletes a row above it in one sync
-// window (the phone locked meanwhile). No box may bind to a row that isn't its own:
+// ROWS (recheck 4, items 0 and 2; recheck 5, item 0): the office types over a box's row AND inserts or deletes a row
+// above it in one sync window (the phone locked meanwhile). No box may bind to a row that isn't provably its own:
 //  A) boxes whose tracking has no number (two of one customer and vendor, both rows' weights fixed by hand) and a
-//     hand-typed row of the same vendor inserted above them: each follows its own (edited) row and takes the fix; the
-//     hand row comes in as its own card; photos waiting to save go to the box's own row. (v40 before: the first box
-//     stayed on its old number, took the hand row's cells, and its photos and Update went into that row.)
-//  B) such a box's row deleted and another hand row typed in at its number: it takes nothing over (rowLost) — no photo
+//     hand-typed row of the same vendor inserted above them: no row holds either box for sure now — its own row moved
+//     AND typed over can't be told from another phone's new row or a hand-typed one (recheck 5, item 0) — so neither
+//     takes a row over (rowLost): each card keeps its fields, no photo goes anywhere, and the card says why. The hand row
+//     comes in as its own card; the two edited rows (maybe theirs) don't come in as second cards. (v40 before round 5:
+//     the first box stayed on its old number, took the hand row's cells, and its photos and Update went into that row;
+//     round 5 let each follow its edited row by likeness — which also took another phone's new row: item 0.)
+//  B) a's real row deleted and another hand row typed in at b's number: neither takes it over (still rowLost) — no photo
 //     and no Update goes to that row.
 //  C) numbered boxes of one customer: the row above deleted and both weights fixed: each follows its own number (v40
 //     before: the first stayed on its old number and took the next box's row, photos and all).
@@ -60,24 +63,32 @@ const NAME = 'v40_rows_edit_shift';
     const n0 = ctl.bodies.length;
     await t.ev('syncDay()'); await G.idle(t);
     await L.waitFor(t, 'S.boxes.get("a").photosLinked', 15000).catch(() => {}); await G.idle(t);
-    for (const [id, row, weight, cust] of [['a', 105, '32', 'ANNA LEE'], ['b', 106, '14', 'ANNA LEE'], ['c', 107, '5', 'CARL DOE']]) {
+    for (const [id, row, weight, cust] of [['a', 104, '30', 'ANNA LEE'], ['b', 105, '12', 'ANNA LEE'], ['c', 107, '5', 'CARL DOE']]) {
       const x = await by(id);
-      if (x.sheetRow !== row || x.weight !== weight || x.customer !== cust) fail(`A: card ${id} is ${x.customer} / ${x.weight} at row ${x.sheetRow} (its row is ${row}, ${cust} / ${weight})`);
+      if (x.sheetRow !== row || x.weight !== weight || x.customer !== cust) fail(`A: card ${id} is ${x.customer} / ${x.weight} at row ${x.sheetRow} (expected ${cust} / ${weight} at ${row}, taking no row over)`);
     }
-    if ((await st('a')).rowLost) fail('A: a marked rowLost though its row is there (weight fixed)');
+    if (!(await st('a')).rowLost || !(await st('b')).rowLost) fail('A: a or b not marked rowLost (no row holds it for sure): ' + JSON.stringify([await st('a'), await st('b')]));
+    await t.ev('S.expanded.add("a"), render(), 1');
+    if (!/can’t be found for sure/.test(await t.page.evaluate(() => (document.querySelector('[data-id="a"]') || {}).textContent || ''))) fail('A: the card of a does not say its row cannot be found');
     let extra = (await all()).filter(x => x.imported);
     if (extra.length !== 1 || extra[0].customer !== 'ZED HAND' || extra[0].sheetRow !== 104) fail('A: new cards ' + JSON.stringify(extra.map(x => [x.customer, x.weight, x.sheetRow])));
     const sendsA = ctl.bodies.slice(n0).filter(x => x.op === 'photos').map(x => x.row);
-    if (sendsA.some(r => +r === 104) || !linksAt(105) || linksAt(104)) fail(`A: a's photos went to rows ${JSON.stringify(sendsA)} (its row is 105; links at 104 ${linksAt(104)}, 105 ${linksAt(105)})`);
+    if (sendsA.length || linksAt(104) || linksAt(105) || linksAt(106)) fail(`A: photos went to rows ${JSON.stringify(sendsA)} (links at 104 ${linksAt(104)}, 105 ${linksAt(105)}, 106 ${linksAt(106)})`);
+    const nA = ctl.bodies.length, rowsA = [104, 105, 106].map(r => be.sh.row(r).join('|')).join('/');
+    await t.ev('patchBox("b", x => { x.row.weight = "13"; x.edited.weight = true; })'); await G.idle(t);
+    await t.ev('updateRows("b")'); await G.idle(t);
+    if (ctl.bodies.slice(nA).some(x => x.op === 'update') || [104, 105, 106].map(r => be.sh.row(r).join('|')).join('/') !== rowsA) fail('A: an Update of b wrote a row');
+    await t.ev('patchBox("b", x => { x.row.weight = "12"; delete x.edited.weight; })'); await G.idle(t);
 
-    // B) a's row deleted, and another hand row of the vendor typed in at its number
+    // B) a's (edited) row deleted, and another hand row of the vendor typed in at that number (b's)
     be.sh.deleteRows(105, 1);
     be.sh.insertRowsBefore(105, 1);
     G6.boxRow(be.sh, 105, day, ['YVES HAND', ACME, '1', '9', 'ACME', 'NO INVOICE', 'TABLE (1 TOTAL)']);
     await t.ev('syncDay()'); await G.idle(t);
-    const a2 = await by('a');
-    if (a2.customer !== 'ANNA LEE' || a2.weight !== '32') fail(`B: a took the row at its number: ${a2.customer} / ${a2.weight}`);
-    if (!(await st('a')).rowLost) fail('B: a not marked rowLost (its row is gone)');
+    const a2 = await by('a'), b2 = await by('b');
+    if (a2.customer !== 'ANNA LEE' || a2.weight !== '30') fail(`B: a took a row over: ${a2.customer} / ${a2.weight}`);
+    if (b2.customer !== 'ANNA LEE' || b2.weight !== '12') fail(`B: b took the row at its number: ${b2.customer} / ${b2.weight}`);
+    if (!(await st('a')).rowLost || !(await st('b')).rowLost) fail('B: a or b not marked rowLost');
     if (!(await all()).some(x => x.imported && x.customer === 'YVES HAND' && x.sheetRow === 105)) fail('B: the hand row isn\'t its own card');
     const before105 = be.sh.row(105).join('|'), n1 = ctl.bodies.length;
     await t.ev('relinkAfterEdit("a")'); await G.idle(t);
