@@ -845,7 +845,26 @@ async function patchBox(id, fn) { return withBoxWrite(id, async () => { const b 
 /* ================= backend ================= */
 async function api(op, payload, ms) {
   if (!S.cfg.url || !S.cfg.token) throw new Error('This device isn’t connected. Tap Link this device at the top.');
-  return post(S.cfg.url, Object.assign({ op, token: S.cfg.token }, payload || {}), ms);
+  const tok = S.cfg.token;
+  let j;
+  try { j = await post(S.cfg.url, Object.assign({ op, token: tok }, payload || {}), ms); }
+  catch (e) { if (e.backend && NOT_LINKED.test(e.message) && tok === S.cfg.token && !S.notLinked) { S.notLinked = e.message; render(); } throw e; }
+  if (tok === S.cfg.token && TAB_OPS.test(op)) {
+    if (S.notLinked) { S.notLinked = ''; relinked(); }
+    if (op === 'dayRows' && j.tab && TABS.main) tabSeen({ tab: j.tab, mainTab: TABS.main });   // moved to another log from another phone: the header follows
+  }
+  return j;
+}
+/* This device was unlinked (Linked devices on another phone), or its log was taken out of the backend's LOGS: the backend
+   refuses what it asks. The link bar and Settings say so (the access code is kept: a backend that answers again ends it),
+   nothing is sent or saved by itself meanwhile, and once it works again (linked again, or its log added back) the reads
+   and photo saves that failed meanwhile go again. An answer to a request that checks the device's log ends it. */
+const NOT_LINKED = /^Wrong access code\.|no longer in the Script property LOGS/;
+const TAB_OPS = /^(ping|tabs|devices|dupes|append|update|photos|dayRows)$/;
+function relinked() {
+  for (const b of allBoxes().filter(x => !x.sheetRow && x.photos.length && x.id !== S.current && x.status === 'error' && NOT_LINKED.test(x.readError || '')).sort((a, c) => (a.createdAt || 0) - (c.createdAt || 0))) queueRead(b.id);
+  for (const b of allBoxes()) if (b.sheetRow && !b.photosLinked && b.photos.length && NOT_LINKED.test(b.linkError || '')) queueLinks(b.id);
+  render(); autoSend();
 }
 // ms: give up after that long (a request that hangs on bad signal must not hold its place forever)
 async function post(url, body, ms) {
@@ -1941,7 +1960,7 @@ function reasons(b) {
   if (/^TBA/.test(tk) && tk.length !== 15) r.push(`Amazon TBA numbers have 15 characters — this one has ${tk.length}.`);
   if (row.weight === '' || row.weight == null) r.push('No weight — weigh it and type it in.');
   if (/NO NAME ON LABEL|UNREADABLE/.test(row.customer || '')) r.push('Customer name missing or partly unreadable.');
-  if (!(b.edited || {}).contents) for (const f of b.flags || []) if (/COUNT UNSURE|NOT ON SLIP/.test(f)) r.push(`${f} — fix it with + / − or “Same as above”, or tap “Looks good”.`);
+  for (const f of b.flags || []) if (/COUNT UNSURE|NOT ON SLIP/.test(f) && !countDone(b, f)) r.push(`${f} — fix it with + / − or “Same as above”, or tap “Looks good”.`);
   if (b.leftOpen && !b.sheetRow && !b.ok) r.push(`Left in progress on ${capsDate(b.day)} — check it has its label and all its contents (+ Camera), then tap “Looks good”.`);
   for (const f of b.flags || []) {                   // contents fixed by hand miss what a newer photo or note gives (readBox)
     const then = b.sheetRow ? 'then tap “Update sheet row”' : 'or tap “Looks good”';   // in the sheet: what is typed goes in with Update
@@ -2006,7 +2025,13 @@ async function loadWatchNow() {
   S.watchFailed = false;
   if ($('#notice').textContent.startsWith('Watch list not loaded.')) notice(null);
   render(); autoSend(); return true;
-  } catch (e) { S.watch = null; S.watchFailed = true; notice('Watch list not loaded. Auto-send is paused until it loads.', true); render(); return false; }
+  } catch (e) { S.watch = null; S.watchFailed = true; watchWait(); render(); return false; }
+}
+/* Not loaded: nothing goes in by itself (autoSend). Said only when a box would have gone, and never over another notice
+   (a photo NOT saved, storage full, a box that needs a check): the bar says it as well (#watchMsg). */
+function watchWait() {
+  const n = $('#notice');
+  if (!S.notLinked && autoNext() && (n.hidden || n.textContent.startsWith('Watch list not loaded.'))) notice('Watch list not loaded. Auto-send is paused until it loads.', true);
 }
 function parseWatch(names) {
   return (names || []).map(s => {
@@ -2216,7 +2241,7 @@ async function sendFailed(list, e, automatic) {
    own date), plus the day on screen. */
 const dayBefore = k => { const [y, m, d] = k.split('-').map(Number); return dayKeyOf(new Date(y, m - 1, d - 1, 12)); };
 function autoSend() {
-  if (S.busy || S.plan || !S.cfg.url) return;
+  if (S.busy || S.plan || !S.cfg.url || S.notLinked) return;   // (not linked any more: nothing would go, every box would be held)
   // Send was tapped on it, but it had to be read first (a new note): now that it reads Ready it goes, as that tap would
   // have sent it, whatever the auto-send setting — unless the read gave it a watch-list warning the tap never saw.
   for (const x of allBoxes().filter(x => S.sendAfter.has(x.id) && !x.sheetRow && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && viewStatus(x) === 'ready')) {
@@ -2225,15 +2250,18 @@ function autoSend() {
     if (w && w !== seen) { notice(`Box #${x.seq}: ${w} — check it, then tap Send.`, true); continue; }
     planSend([x]); return;
   }
-  if (!S.autoSend) return;
-  if (!Array.isArray(S.watch)) { notice('Watch list not loaded. Auto-send is paused until it loads.', true); return; }
-  // Watch-list names wait for the operator, and so does a box the repeat check held (at an earlier start too) while its
-  // tracking is the one it held: a tap on Send decides.
+  const b = autoNext(); if (!b) return;
+  if (!Array.isArray(S.watch)) { if (S.watchFailed) watchWait(); return; }   // (still on its way: it sends when it loads)
+  planSend([b], true);
+}
+/* The box auto-send sends next, if any. Watch-list names wait for the operator, and so does a box the repeat check held
+   (at an earlier start too) while its tracking is the one it held: a tap on Send decides. */
+function autoNext() {
+  if (!S.autoSend || S.autoSendPaused) return null;
   const t = TODAY(), days = new Set([t, dayBefore(t), S.day]);
-  const b = allBoxes().filter(x => days.has(x.day) && !x.imported && !x.sheetRow && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && viewStatus(x) === 'ready')
+  return allBoxes().filter(x => days.has(x.day) && !x.imported && !x.sheetRow && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && !countHeld(x) && viewStatus(x) === 'ready')
     .sort((a, c) => a.day.localeCompare(c.day) || a.seq - c.seq)
-    .find(x => !S.held.has(x.id) && !(x.heldTrk && x.heldTrk === alnum(x.row.tracking)) && !reasons(x).length && !watchHits(x).length);
-  if (b && !S.autoSendPaused) planSend([b], true);
+    .find(x => !S.held.has(x.id) && !(x.heldTrk && x.heldTrk === alnum(x.row.tracking)) && !reasons(x).length && !watchHits(x).length) || null;
 }
 async function executeSend(list, automatic) {
   if (!list.length) return;
@@ -2318,7 +2346,7 @@ function linkFresh(x) { delete x.linkErrAt; delete x.linkFails; delete x.linkRef
    try that failed (2, 4, 8 … minutes, at most an hour), and at start-up and when the phone is back online (force: now) —
    that only after a lost connection: a save the backend refused (its row moved, Drive full) keeps its wait. */
 function retryLinks(force) {
-  if (!S.cfg.url || !S.cfg.token) return;
+  if (!S.cfg.url || !S.cfg.token || S.notLinked) return;
   for (const b of allBoxes()) if (b.sheetRow && !b.photosLinked && !b.wrongRow && !b.rowLost && b.photos.length && !LINK.q.includes(b.id) && LINK.cur !== b.id && !(CAM.stream && CAM.target === b.id)) {
     // Refused at its row, on a day not on screen: only once that day's rows were read again since (otherDay) — its row
     // may have moved, and only that sync follows it.
@@ -2924,8 +2952,35 @@ function renderPending() {
 }
 /* One-tap count fixes on the card: + / − on a contents line, or "Same as above" when two lines are one item. */
 const lineQty = line => parseInt((String(line).match(/\((\d+) TOTAL\)$/) || [])[1], 10) || 1;
-function setProof(id, fn) {
-  patchBox(id, x => { x.proof = fn(x.proof.slice()); x.row.contents = joinProof(x, x.proof); x.edited.contents = true; handFixed(x); });
+function setProof(id, fn, lines) {
+  countHold(id);
+  patchBox(id, x => {
+    const was = x.proof.slice();
+    x.proof = fn(x.proof.slice()); x.row.contents = joinProof(x, x.proof); x.edited.contents = true; handFixed(x);
+    x.countFixed = [...new Set([...(x.countFixed || []), ...(lines || []).filter(i => was[i]).map(i => countName(was[i].line))])];   // (countDone)
+  });
+}
+/* A count fixed on the card holds the box from auto-send (autoNext) as typing does: the next fix usually follows within
+   seconds, and it must not go half fixed. It is looked at again a moment after the last fix (editEnded). A tap on Send
+   decides at once, and a read of the box since (+ Camera, a note, Read again) means the fixing moved on. */
+const COUNT_HOLD_MS = 2000, countHolds = new Map();
+function countHold(id) {
+  clearTimeout((countHolds.get(id) || {}).t);
+  countHolds.set(id, { at: Date.now(), t: setTimeout(() => { countHolds.delete(id); editEnded(id); }, COUNT_HOLD_MS) });
+}
+const countHeld = b => { const h = countHolds.get(b.id); return !!h && !((b.read || {}).at > h.at); };
+/* A count doubt ("COUNT UNSURE — <ITEM>…", "NOT ON SLIP — <ITEM>") stands until the line it names is fixed on the card
+   (+ / −, a typed count, "Same as above"): fixing one line leaves the others' doubts. One naming no line of the card,
+   and contents typed by hand, go with the first fix, as before. */
+const countName = line => caps(noTotal(line));
+function countDone(b, f) {
+  if (!(b.edited || {}).contents) return false;
+  const fixed = b.countFixed || [];
+  if (!fixed.length || joinProof(b, b.proof || []) !== b.row.contents) return true;
+  const toks = s => caps(s).split(/[^A-Z0-9]+/).filter(t => t.length > 1);
+  const item = toks(String(f).replace(/^[^—-]*[—-]\s*/, '').replace(/:.*$/, ''));
+  const names = n => { const t = toks(n); return !!item.length && !!t.length && (item.every(x => t.includes(x)) || t.every(x => item.includes(x))); };
+  return fixed.some(names) || !(b.proof || []).some(c => names(countName(c.line)));
 }
 /* Contents fixed by hand stay as they are through every later read, so what they were fixed against is noted: the
    box's photos and note then. A line only a newer photo gives, or a changed note, is flagged (readBox) until the
@@ -2946,10 +3001,10 @@ function toggleTotals(id) {
   });
 }
 function lineStep(id, i, d) {
-  setProof(id, p => { if (p[i]) p[i] = { ...p[i], line: contentsLine({ item: p[i].line, qty: Math.max(1, lineQty(p[i].line) + d) }) }; return p; });
+  setProof(id, p => { if (p[i]) p[i] = { ...p[i], line: contentsLine({ item: p[i].line, qty: Math.max(1, lineQty(p[i].line) + d) }) }; return p; }, [i]);
 }
 function lineSame(id, i) {          // the upper line's name and count stay: it's one item, not two added together
-  setProof(id, p => { if (i > 0 && p[i]) { p[i - 1] = { ...p[i - 1], photos: [...new Set([...(p[i - 1].photos || []), ...(p[i].photos || [])])] }; p.splice(i, 1); } return p; });
+  setProof(id, p => { if (i > 0 && p[i]) { p[i - 1] = { ...p[i - 1], photos: [...new Set([...(p[i - 1].photos || []), ...(p[i].photos || [])])] }; p.splice(i, 1); } return p; }, [i - 1, i]);
 }
 const notePhrases = ['Damaged box', 'Count by colour', 'Opened by customs'];
 function cardHtml(b) {
@@ -3034,7 +3089,24 @@ $('#dayChips').addEventListener('click', e => {
   const btn = e.target.closest('[data-status-filter]'); if (!btn) return;
   statusFilter = statusFilter === btn.dataset.statusFilter ? '' : btn.dataset.statusFilter; renderList();
 });
+/* A finger (or mouse button) is down: the list stays as it is until that tap's click, then it is drawn again. A field the
+   tap takes the focus from saves on the way (change) and redraws: a card drawn again or removed under the finger, or
+   one that moved there, loses the tap (no click on a removed button, or the click lands on what moved). */
+let pressOn = null, pressT = 0;
+const pressLate = [];                                 // what waits for the tap's click (noteAfterTap)
+function pressEnd() {
+  clearTimeout(pressT); if (!pressOn) return; pressOn = null;
+  setTimeout(() => { for (const f of pressLate.splice(0)) f(); renderList(); }, 0);   // after the click's own handlers
+}
+document.addEventListener('pointerdown', e => { clearTimeout(pressT); pressOn = e.target; pressT = setTimeout(pressEnd, 2500); }, true);
+document.addEventListener('pointerup', () => { if (pressOn) { clearTimeout(pressT); pressT = setTimeout(pressEnd, 800); } }, true);   // (a click comes right after)
+document.addEventListener('pointercancel', pressEnd, true);
+document.addEventListener('click', pressEnd, true);
+document.addEventListener('change', e => { if (e.target.matches && e.target.matches('select')) pressEnd(); }, true);   // a picked option (its list may take the click)
+// The field left: a card kept while typing (renderList) leaves a filtered list now — after the tap, if a tap left it.
+document.addEventListener('focusout', e => { if ((statusFilter || cardSearch) && e.target.closest && e.target.closest('#boxes')) setTimeout(() => { if (!pressOn) renderList(); }, 0); });
 function renderList() {
+  if (pressOn) return;                                // drawn when the tap ends (pressEnd)
   const box = $('#boxes');
   const days = [...new Set([TODAY(), ...allBoxes().map(b => b.day)])].sort().reverse();
   const sel = $('#daySel');
@@ -3046,17 +3118,23 @@ function renderList() {
   for (const b of list) { const v = viewStatus(b); counts[v] = (counts[v] || 0) + 1; lb += parseFloat(b.row.weight) || 0; }
   $('#dayStats').textContent = list.length ? `${list.length} box${list.length === 1 ? '' : 'es'} · ${Math.round(lb)} lb` + ['ready', 'check', 'sent', 'dirty', 'error'].filter(k => counts[k]).map(k => ` · ${counts[k]} ${STATUS_TEXT[k].toLowerCase()}`).join('') : '';
   $('#dayChips').innerHTML = dayStatusFilters.map(f => {
-    const n = list.filter(b => boxMatchesFilter(b, f.key)).length;
-    return n ? `<button type="button" class="day-chip ${f.key === 'missing' ? '' : f.key} ${statusFilter === f.key ? 'active' : ''}" data-status-filter="${f.key}" aria-pressed="${statusFilter === f.key}">${n} ${f.label}</button>` : '';
+    const n = list.filter(b => boxMatchesFilter(b, f.key)).length;   // the chip that is on stays, at 0 too: a tap turns it off
+    return n || statusFilter === f.key ? `<button type="button" class="day-chip ${f.key === 'missing' ? '' : f.key} ${statusFilter === f.key ? 'active' : ''}" data-status-filter="${f.key}" aria-pressed="${statusFilter === f.key}">${n} ${f.label}</button>` : '';
   }).join('');
+  // A card being typed on stays — never drawn again, and in the list even when the filter or search no longer matches
+  // it (its save can make it Ready): removed, it would close the phone's keyboard mid-word and lose what comes next.
+  // The list is filtered again when the field is left (focusout).
+  const focus = document.activeElement, typing = el => !!(focus && el.contains(focus) && focus.matches('input,textarea'));
+  const kept = new Set([...box.children].filter(typing).map(el => el.dataset.id));
   const searchList = list.filter(b => {
+    if (kept.has(b.id)) return true;
     if (statusFilter && !boxMatchesFilter(b, statusFilter)) return false;
     if (!cardSearch) return true;
     return [b.row.customer, b.row.tracking, b.row.shipper].some(v => String(v || '').toLocaleLowerCase().includes(cardSearch));
   });
   $('#emptyList').hidden = searchList.length > 0;
   $('#emptyList').innerHTML = list.length && !searchList.length ? 'No boxes match these filters.' : 'No boxes yet. Tap <b>PHONE CAMERA</b> and shoot the box\'s shipping label and what\'s inside it, one photo per tap (<b>+ NEXT PHOTO</b> for each one), then <b>Finish this box</b>.';
-  const focus = document.activeElement, ids = new Set(searchList.map(b => b.id));
+  const ids = new Set(searchList.map(b => b.id));
   for (const el of [...box.children]) if (!ids.has(el.dataset.id)) { el.remove(); sig.delete(el.dataset.id); }
   let prev = null;
   for (const b of searchList) {
@@ -3187,8 +3265,10 @@ function renderCurrent() {
 }
 function renderLink() {
   const off = !S.cfg.url || !S.cfg.token;
-  $('#linkBar').hidden = !off;
+  $('#linkBar').hidden = !off && !S.notLinked;
   if (off) $('#linkBarMsg').textContent = `${deviceName()} isn’t connected. Photos are safe and read once it’s linked.`;
+  else if (S.notLinked) $('#linkBarMsg').textContent = /LOGS/.test(S.notLinked) ? `${deviceName()} logs into a tab that was taken out of the backend’s LOGS, so nothing goes to the sheet. Photos are safe here: add the tab back, or link this device again.`
+    : `${deviceName()} is no longer linked (it was unlinked, or its access code changed). Photos are safe here and go once it is linked again.`;
 }
 function render() { $('#todayChip').textContent = capsDate(TODAY()); renderLink(); renderCurrent(); renderPending(); renderList(); renderBar(); }
 
@@ -3273,7 +3353,7 @@ document.addEventListener('click', e => {
 });
 const editTimers = new Map();
 function editKey(id, field) { return id + ':' + field; }
-function hasPendingEdit(id) { return [...editTimers.keys()].some(k => k.startsWith(id + ':')) || !!document.querySelector(`[data-id="${CSS.escape(id)}"] [data-field]:focus`); }
+function hasPendingEdit(id) { const c = `[data-id="${CSS.escape(id)}"]`; return [...editTimers.keys()].some(k => k.startsWith(id + ':')) || !!document.querySelector(`${c} [data-field]:focus, ${c} [data-act="lineqty-input"]:focus`); }   // (a count box too)
 /* An edit on a card ended (its field left, or its pause saved it): auto-send skipped the box meanwhile (sendable,
    autoSend), so it is looked at again — once what was typed is saved (after the box's writes waiting before it), and a
    moment later: a tap that ended the edit to open + Camera on the card starts the camera first (its close sends it). */
@@ -3286,7 +3366,7 @@ function editEnded(id) {
     withBoxWrite(id, async () => {}).then(() => { if (!hasPendingEdit(id)) autoSend(); });
   }, 1500));
 }
-document.addEventListener('focusout', e => { const f = e.target.closest && e.target.closest('[data-field]'), card = f && f.closest('[data-id]'); if (card) editEnded(card.dataset.id); });
+document.addEventListener('focusout', e => { const f = e.target.closest && e.target.closest('[data-field], [data-act="lineqty-input"]'), card = f && f.closest('[data-id]'); if (card) editEnded(card.dataset.id); });
 function normalField(field, value) {
   let v = String(value ?? '');
   if (field === 'note') return v.trim();
@@ -3307,6 +3387,16 @@ function noteRead(id) {
   if (b.sheetRow && b.photosPurged) return;
   if (noteReadOn(id, v)) return;
   queueRead(id, { noteOnly: !!b.sheetRow });
+}
+/* A note left by a tap (its change comes as the finger goes down): read after that tap's click, so the read's redraw
+   doesn't move or remove what is under the finger (the tap on Send would be lost). A tap that started a read of the box
+   itself (Send, Read again) has the new note in it: no second read. */
+function noteAfterTap(id) {
+  const busy = () => S.active.has(id) || S.readQ.some(j => j.id === id), was = busy();
+  pressLate.push(() => {
+    if (was || !busy()) { noteRead(id); return; }
+    clearTimeout(noteIdle.get(id)); noteIdle.delete(id); noteAsk.set(id, (S.boxes.get(id) || {}).note || '');   // being read with it now
+  });
 }
 function saveFieldRaw(id, field, value) {
   const b = S.boxes.get(id); if (!b || !b.row) return;
@@ -3338,7 +3428,7 @@ window.addEventListener('pagehide', () => {
 });
 document.addEventListener('change', e => {
   const qty = e.target.closest('[data-act="lineqty-input"]');
-  if (qty) { const n = Math.max(1, parseInt(qty.value, 10) || 1), card = qty.closest('[data-id]'); qty.blur(); if (card) setProof(card.dataset.id, p => { const i = +qty.dataset.i; if (p[i]) p[i] = { ...p[i], line: contentsLine({ item: p[i].line, qty: n }) }; return p; }); return; }
+  if (qty) { const n = Math.max(1, parseInt(qty.value, 10) || 1), card = qty.closest('[data-id]'); qty.blur(); if (card) setProof(card.dataset.id, p => { const i = +qty.dataset.i; if (p[i]) p[i] = { ...p[i], line: contentsLine({ item: p[i].line, qty: n }) }; return p; }, [+qty.dataset.i]); return; }
   const f = e.target.closest('[data-field]'); if (!f) return;
   const card = f.closest('[data-id]'); if (!card) return;
   const field = f.dataset.field; let v = f.value;
@@ -3356,7 +3446,7 @@ document.addEventListener('change', e => {
     }
     // A box not in the sheet yet is read again with the new note (a box being read right now is read again
     // as soon as it finishes; the box in progress gets it when you tap Finish; a box being sent keeps its row).
-    if (b) noteRead(id);                             // (the note may have been saved while typing: compared with the read's)
+    if (b) { if (pressOn) noteAfterTap(id); else noteRead(id); }   // (the note may have been saved while typing: compared with the read's)
     return;
   }
   v = normalField(field, v);
@@ -3443,12 +3533,13 @@ $('#lbDel').addEventListener('click', async () => {
 /* settings */
 function openSettings() {
   $('#setUrl').value = S.cfg.url; $('#setToken').value = S.cfg.token;
-  $('#linkOther').hidden = !S.cfg.token; $('#devList').textContent = '';
-  if (S.cfg.token) loadTabs();
-  $('#linkedOk').hidden = !S.cfg.token; $('#linkNew').hidden = !!S.cfg.token;   // connected: no "Link this device" to trip over
+  const linked = !!S.cfg.token && !S.notLinked;     // (unlinked meanwhile: it links again here)
+  $('#linkOther').hidden = !linked; $('#devList').textContent = '';
+  if (linked) loadTabs();
+  $('#linkedOk').hidden = !linked; $('#linkNew').hidden = linked;   // connected: no "Link this device" to trip over
   $('#setSharp').checked = S.sharp; $('#setAutoSort').checked = S.autoSort;
   $('#setAutoSend').checked = S.autoSend; $('#setHigh').checked = S.alwaysHigh; $('#setAutoPrint').checked = S.autoPrint; $('#setTotals').checked = !S.noTotals; apShow();
-  $('#devicesHeading').hidden = !S.cfg.token;
+  $('#devicesHeading').hidden = !linked;
   $('#settingsAdvanced').open = !S.cfg.token;
   if (!S.cfg.token) $('#settingsEveryday').before($('#settingsAdvanced'));
   else $('#linkOther').after($('#settingsAdvanced'));
@@ -3473,7 +3564,7 @@ $('#apMinus').addEventListener('click', () => apSet(S.autoPrintN - 1));
 $('#apPlus').addEventListener('click', () => apSet(S.autoPrintN + 1));
 $('#setSave').addEventListener('click', () => saveCfg($('#setUrl').value.trim() || S.cfg.url, $('#setToken').value.trim() || S.cfg.token, ''));   // a blank box never erases the link
 async function saveCfg(url, token, first) {
-  S.cfg = { url, token };
+  S.cfg = { url, token }; S.notLinked = '';
   ls.set('backendUrl', S.cfg.url); ls.set('backendToken', S.cfg.token);
   $('#linkOther').hidden = !token; render();
   const st = $('#setStatus'); st.textContent = first + 'Testing…';
@@ -3485,6 +3576,7 @@ async function saveCfg(url, token, first) {
       `. Sheet tab: ${j.tab}, next row about ${j.nextRow}.` + (j.hasKey ? '' : ' The Anthropic API key is NOT set in the backend yet.');
     loadWatch().catch(() => {});
     readWaiting(); syncDay();
+    relinked();                                       // what failed while this device was unlinked goes again
   } catch (e) { st.textContent = first + e.message; }
 }
 const readRetries = new Map();
@@ -3538,7 +3630,8 @@ $('#pairStartBtn').addEventListener('click', async () => {
       $('#setUrl').value = url; $('#setToken').value = r.token;
       await saveCfg(url, r.token, 'Linked. ');
       $('#settings').hidden = true;                      // done: straight back to the main screen
-      notice('✓ This device is connected and saved. You’re ready to go.', false);
+      const log = r.tab || r.log || '';                  // which log it writes to, said (its header shows another log only)
+      notice(`✓ This device is connected and saved${log ? ` — it logs into ${log}` : ''}. You’re ready to go.`, false);
       return;
     }
   }
@@ -3553,9 +3646,10 @@ $('#setBack').addEventListener('click', () => {
 $('#pairApproveBtn').addEventListener('click', async () => {
   const code = $('#pairInput').value.replace(/\D/g, ''), m = $('#pairApproveMsg');
   if (code.length !== 6) { m.textContent = 'Type the 6 digits shown on the new device.'; return; }
+  const tab = $('#pairTabRow').hidden ? '' : $('#pairTab').value;
+  if (!$('#pairTabRow').hidden && !tab) { m.textContent = 'Choose the log the new device writes to.'; return; }   // never a default (loadTabs)
   m.textContent = 'Linking…';
   try {
-    const tab = $('#pairTabRow').hidden ? '' : $('#pairTab').value;
     const j = await api('pairApprove', tab ? { code, tab } : { code });
     $('#pairInput').value = ''; m.textContent = `Linked: ${j.name}` + (j.tab ? ` (logs into ${j.tab})` : '') + '. It sets itself up within a few seconds.';
   } catch (e) { m.textContent = e.message; }
@@ -3567,6 +3661,7 @@ const TABS = { list: [], main: '' };
 function tabSeen(j) {                                     // ping/tabs answer → the header says which tab this device logs into
   if (j && j.tab) sheetEnd(j.tab, +j.nextRow || 0, !!j.nextRow);
   if (!j || !j.tabs && !j.mainTab) return;
+  if (j.mainTab) TABS.main = j.mainTab;                   // (a sheet check then tells a log change: api)
   ls.set('sheetTab:' + S.cfg.url, j.tab && j.tab !== j.mainTab ? j.tab : '');
   tabShow();
 }
@@ -3580,8 +3675,10 @@ async function loadTabs() {
     TABS.list = j.tabs || []; TABS.main = j.mainTab || '';
     tabSeen(Object.assign({ tabs: true }, j));
     const sel = $('#pairTab'); sel.textContent = '';
+    // No log is picked beforehand: a phone linked again (its storage wiped) would land on this phone's log unnoticed.
+    const none = document.createElement('option'); none.value = ''; none.textContent = 'Choose a log…'; sel.append(none);
     for (const n of TABS.list) { const o = document.createElement('option'); o.value = o.textContent = n; sel.append(o); }
-    sel.value = j.tab || TABS.main;
+    sel.value = '';
     $('#pairTabRow').hidden = TABS.list.length < 2;       // a device on another tab links only to its own tab
   } catch (e) { $('#pairTabRow').hidden = true; }         // older backend: no tabs, links as before
 }
@@ -3595,17 +3692,21 @@ async function showDevices() {
       row.className = 'dev-row'; b.className = 'btn small danger'; b.type = 'button';
       t.textContent = `${d.name} · linked ${d.at}` + (d.tab ? ` · logs into ${d.tab}` : '') + (d.id === j.self ? ' · THIS DEVICE' : '');
       b.textContent = 'Unlink';
-      if (d.tab && j.tab === j.mainTab && TABS.list.length > 1) {          // a phone on the main tab can move a device to another tab
-        const sel = document.createElement('select');
+      // A phone on the main tab can move ANOTHER device to another tab (moved away, this one couldn't move itself back),
+      // with a second tap that names the device and the log.
+      if (d.tab && j.tab === j.mainTab && TABS.list.length > 1 && d.id !== j.self) {
+        const sel = document.createElement('select'), go = document.createElement('button');
         sel.setAttribute('aria-label', `Tab ${d.name} logs into`);
         for (const n of TABS.list) { const o = document.createElement('option'); o.value = o.textContent = n; sel.append(o); }
         if (!TABS.list.includes(d.tab)) { const o = document.createElement('option'); o.value = o.textContent = d.tab; sel.append(o); }
         sel.value = d.tab;
-        sel.addEventListener('change', async () => {
-          sel.disabled = true;
+        go.type = 'button'; go.className = 'btn small'; go.hidden = true; go.dataset.move = d.id;
+        sel.addEventListener('change', () => { go.hidden = sel.value === d.tab; go.textContent = `Move ${d.name} to ${sel.value}`; });
+        go.addEventListener('click', async () => {
+          sel.disabled = go.disabled = true;
           try { await api('setTab', { id: d.id, tab: sel.value }); showDevices(); } catch (e) { box.textContent = e.message; }
         });
-        row.append(t, sel);
+        row.append(t, sel, go);
       } else row.append(t);
       b.addEventListener('click', async () => {
         if (b.textContent === 'Unlink') { b.textContent = 'Tap again to unlink'; return; }
