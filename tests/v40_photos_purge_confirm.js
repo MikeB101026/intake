@@ -22,6 +22,7 @@ const { start } = require('./h.js');
     const before = await t.ev("S.photos.size");
     if (!/Tap again to delete 1 photo/.test(prompt) || before !== 2) ok = false;
     await t.page.click('#purgeBtn');
+    await t.page.waitForFunction(() => /^Deleted 1 photo\./.test(document.querySelector('#storeInfo').textContent), null, { timeout: 5000 });
     const after = await t.ev("JSON.stringify({ids:S.boxes.get('purge-box').photos, saved:S.photos.has('saved-photo'), local:S.photos.has('local-photo')})");
     ok = ok && JSON.stringify(JSON.parse(after)) === JSON.stringify({ ids:[], saved:false, local:true });
     if (t.errs.length) ok = false;

@@ -51,13 +51,14 @@ button{cursor:pointer}
 .notice button{margin-left:8px;border:0;background:none;text-decoration:underline;color:inherit;padding:0}
 .link-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding:12px;border-radius:8px;background:var(--bad-bg);color:var(--bad-ink);font-size:16px;font-weight:600}
 .link-bar[hidden]{display:none}
-.start{margin-top:14px;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.start{margin-top:14px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .start .wide{grid-column:1 / -1}
 .nextphone{min-height:90px}
 .nextphone .big{font-size:28px}
 .shot{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:120px;border-radius:12px;border:2px solid var(--ink);background:var(--card);text-align:center;padding:10px;cursor:pointer}
 .shot.lab{background:var(--tape);color:var(--tape-ink);border-color:var(--tape)}
 .shot .big{font:700 34px/1 var(--f-display);letter-spacing:.05em}
+.start .shot:not(.wide) .big{font-size:clamp(22px,7.5vw,34px)}
 .shot .small{font-size:13px;opacity:.85}
 .pending{margin-top:12px;padding:12px;border:2px dashed var(--tape);border-radius:10px;display:flex;flex-direction:column;gap:10px}
 .pending-head{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:17px}
@@ -2358,7 +2359,8 @@ function takeRowFix(x, rowCells) {
   if (sent) FIELDS.forEach((f, i) => {
     if (caps(mine[i]) !== caps(sent[i]) || caps(now[i]) === caps(mine[i])) return;
     x.row[f] = row[f];
-    if (f === 'contents') x.proof = proofFrom(row); else (x.edited = x.edited || {})[f] = true;
+    (x.edited = x.edited || {})[f] = true;
+    if (f === 'contents') takeSheetContents(x, row);
   });
   x.sentCells = now;
 }
@@ -2799,6 +2801,7 @@ async function refusedWrite(b, e) {
   if (c === 'TWO_ROWS') {                              // which rows: located now, so the card can offer to keep one
     let rs = (i.rows || []).map(n => ({ row: +n }));
     try { const at = await locateBox(b); if (at.length > 1) rs = at.map(r => ({ row: +r.row, cells: r.cells.slice(0, 7) })); } catch (x) {}
+    LOCATED.set(b.id, Date.now());
     return setState(b.id, 'dup', { why: 'two-rows', rows: rs }, rid);
   }
   if (c === 'CHECK') return setState(b.id, 'check', { why: 'changed', cells: (i.cells || []).slice(0, 7), row: +i.row || 0 }, rid);
@@ -2924,7 +2927,7 @@ async function syncDay() {
     if (S.busy || S.sending.size || rowWrites !== wrote) return;
     daySynced.set(day, Date.now());
     if (tab) seeTab(tab);
-    if (idMode()) await syncIds(day, rows, tab, from, asked); else await syncWait(day, rows, tab);
+    if (idMode()) await syncIds(day, rows, tab, from, asked); else await syncWait(day, rows, tab, from, asked);
     for (const id of S.expanded) { const b = S.boxes.get(id); if (b) loadPics(b); }
     retryLinks();                                         // the backend answers: photos that didn't save go again
     if (S.sendOffline) { S.sendOffline = false; autoSend(); }   // and a box whose automatic send got no answer goes again
@@ -2938,15 +2941,16 @@ async function syncDay() {
 /* Box b is shown on row r, the one row carrying its code (bid): the card shows what the sheet holds (unless it has a change
    of its own still to update, or is being read), and the gate decides whether its writes may go (rowState). */
 async function bindRow(b, r, day, tab, bid, asked) {
-  const c7 = r.cells.slice(0, 7).map(v => String(v ?? '')), fresh = !b.sheetRow;
-  let strange = false;
-  await patchBox(b.id, x => {
+  const c7 = s7(r.cells);
+  const found = await withBoxWrite(b.id, async () => {
+    const x = S.boxes.get(b.id); if (!x) return false;
+    const before = JSON.stringify(x), fresh = !x.sheetRow;
     if (x.updTry && sameKeys(c7, x.updTry.cells)) updateTook(x, x.updTry, c7);   // its own Update, whose answer got lost: it worked
     // Found by its code for the first time (its send's answer got lost, "Send as a new row" not answered yet, a box said
     // gone): the row is its own only while it passes the gate against what it sent — never against nothing. Otherwise it
     // waits there for a check: nothing taken over, saved or printed.
-    const bases = fresh && !x.imported ? sentBases(x) : null;
-    strange = !!bases && !foundOk(c7, bases);
+    const bases = !x.rid && !x.imported ? sentBases(x) : null;
+    const strange = !!bases && !foundOk(c7, bases);
     if (strange) { x.accepted = bases[0]; x.sentCells = [...bases[0], capsDate(x.day)]; x.labelDue = 1; }
     const base = (x.accepted || (x.sentCells || []).slice(0, 7)).map(v => String(v ?? '')), held = x.rowState === 'check' && (x.stateInfo || {}).why === 'moved';
     x.sheetRow = +r.row; x.rid = bid; x.rowDay = day; if (tab) x.tab = tab; x.boundAt = x.boundAt || Date.now();
@@ -2957,20 +2961,32 @@ async function bindRow(b, r, day, tab, bid, asked) {
     // Fields taken over from the sheet (or another phone) count as edited, so a later read here never puts the old
     // reading back (contents keep the read's own rules for lines a photo or note adds).
     if (changed && !isDirty(x) && !S.active.has(x.id)) {
-      if (x.sentCells) FIELDS.forEach((f, i) => { if (f !== 'contents' && norm(sc[i]) !== norm(x.sentCells[i])) (x.edited = x.edited || {})[f] = true; });
-      x.row = row; x.sentCells = sc; x.proof = proofFrom(row);
+      if (x.sentCells) FIELDS.forEach((f, i) => {
+        if (norm(sc[i]) === norm(x.sentCells[i])) return;
+        (x.edited = x.edited || {})[f] = true;
+        if (f === 'contents') takeSheetContents(x, row);
+      });
+      else x.proof = proofFrom(row);
+      x.row = row; x.sentCells = sc;
     }
     if (!x.sentCells) x.sentCells = sc;
     delete x.sendTry;
-    if (held) return;                                   // (a write MOVED twice: the operator looks first)
-    if (bases ? !strange : (gateOk(c7, base) || (x.imported && !waits(x)))) { x.rowState = 'ok'; x.accepted = c7; delete x.stateInfo; }   // (another phone's card with nothing of its own: a view of its row)
-    else { x.rowState = 'check'; x.stateInfo = { why: 'changed', cells: c7, row: +r.row, at: Date.now() }; x.accepted = base; }
+    if (!held) {                                       // a write MOVED twice waits for the operator
+      if (bases ? !strange : (gateOk(c7, base) || (x.imported && !waits(x)))) { x.rowState = 'ok'; x.accepted = c7; delete x.stateInfo; }
+      else {
+        const si = x.stateInfo || {};
+        if (si.why !== 'changed' || si.row !== +r.row || JSON.stringify(si.cells) !== JSON.stringify(c7)) x.stateInfo = { why: 'changed', cells: c7, row: +r.row, at: Date.now() };
+        x.rowState = 'check'; x.accepted = base;
+      }
+    }
+    if (JSON.stringify(x) !== before) await saveBox(x);
+    return fresh && !x.imported && !strange;
   });
   const x = S.boxes.get(b.id);
   // Another phone's box takes its row's links (see takePics) — not while this phone saves them (its own new links come with
   // the reply), nor from a reply asked for before its last save, nor while the card is busy: next round.
   if (x && x.imported && r.pics && S.linking !== x.id && LINK.cur !== x.id && !picsBusy(x.id) && !(x.picsAt > asked) && JSON.stringify(x.pics || []) !== JSON.stringify(r.pics || [])) await takePics(x.id, r.pics || [], asked);
-  if (fresh && x && !x.imported && !strange) { autoLabel([x.id]); queueLinks(x.id); }   // its send's answer got lost: in the sheet now
+  if (found && x) { autoLabel([x.id]); queueLinks(x.id); }   // its send's answer got lost: in the sheet now
 }
 async function markDup(b, rs, bid, tab) {
   await patchBox(b.id, x => { x.rid = bid; if (tab) x.tab = tab; x.rowState = 'dup'; x.sheetRow = x.sheetRow || +rs[0].row; if (!x.sentCells) x.sentCells = sentFrom(x, rs[0].cells); if (x.status !== 'sent') { x.status = 'sent'; x.sentAt = x.sentAt || Date.now(); delete x.sendTry; }
@@ -2983,10 +2999,18 @@ async function importCard(day, tab, r, extra) {
     edited: {}, ok: false, sheetRow: +r.row, sentCells: sc, sentAt: Date.now(), photosLinked: true, trk4s: [], imported: true, pics: r.pics || [], rowDay: day }, tab ? { tab } : {}, extra));
 }
 const ownStuff = b => (b.photos || []).some(id => (S.photos.get(id) || {}).src !== 'drive') || isDirty(b);
-async function removeQuiet(id) {                       // a card that showed a row no longer there, with nothing of its own
-  const b = S.boxes.get(id); if (!b) return;
-  for (const pid of b.photos) if (!allBoxes().some(o => o.id !== id && o.photos.includes(pid))) await dropPhoto(pid).catch(() => {});
-  await delBoxDb(id); S.boxes.delete(id); trkIdx = null; S.expanded.delete(id);
+async function removeQuiet(id, typed) {                // recheck under the same lock that stores a shot or edit
+  return withBoxWrite(id, async () => {
+    const b = S.boxes.get(id); if (!b || (typed && b.rowState !== 'typed')) return;
+    if (ownStuff(b) || camOn(id) || hasPendingEdit(id) || picsBusy(id)) {
+      if (typed && (b.stateInfo || {}).why !== 'typed-changed') { b.stateInfo = { why: 'typed-changed', at: Date.now() }; await saveBox(b); }
+      return;
+    }
+    await delBoxDb(id);
+    S.boxes.delete(id); trkIdx = null; S.expanded.delete(id);
+    for (const pid of b.photos) if (!allBoxes().some(o => o.photos.includes(pid))) await dropPhoto(pid).catch(() => {});
+    return true;
+  });
 }
 async function syncIds(day, rows, tab, from, asked) {
   const here = b => !b.tab || !tab || b.tab === tab;
@@ -2997,14 +3021,21 @@ async function syncIds(day, rows, tab, from, asked) {
   for (const b of allBoxes().filter(x => x.sheetRow && x.tab && tab && x.tab !== tab && x.rowState !== 'otherlog' && (x.rid || x.rowState === 'legacy'))) await patchBox(b.id, x => { x.rowState = 'otherlog'; x.stateInfo = { why: 'other-tab', at: Date.now() }; });
   // 3. each box takes the rows carrying its code (a box with none yet: its id's — a send whose answer got lost, a box an
   // older app sent and backend v11 coded)
-  const seen = new Set();
+  const seen = new Set(), verify = new Set();
   for (const b of allBoxes()) {
-    if (S.sending.has(b.id) || !here(b) || b.rowState === 'otherlog') continue;
+    const returning = b.rowState === 'otherlog' && tab && b.tab === tab;
+    if (S.sending.has(b.id) || !here(b) || (b.rowState === 'otherlog' && !returning)) continue;
     let bid = b.rid, rs = bid ? byBid.get(bid) : null;
     if (!bid) { const k = byBox.get(b.id) || []; if (k.length === 1) { bid = k[0]; rs = byBid.get(bid); } }
-    if (!rs || !rs.length) continue;
+    if (!rs || !rs.length) {
+      if (returning && b.rid) verify.add(b.id);
+      else if (returning) await patchBox(b.id, x => { x.rowState = 'legacy'; delete x.stateInfo; });
+      continue;
+    }
     seen.add(bid);
-    if (rs.length > 1) await markDup(b, rs, bid, tab); else await bindRow(b, rs[0], day, tab, bid, asked);
+    if (rs.length > 1) await markDup(b, rs, bid, tab);
+    else if (b.rowState === 'dup') verify.add(b.id);     // the other row may be listed on a different day
+    else await bindRow(b, rs[0], day, tab, bid, asked);
   }
   // 4. a code no box here holds: another phone's box (a card deleted here stays away: goneBids)
   const goneB = new Set(lsList('goneBids')), mine = new Set(allBoxes().map(b => b.id));
@@ -3014,34 +3045,15 @@ async function syncIds(day, rows, tab, from, asked) {
     else await importCard(day, tab, rs[0], { rid: bid, rowState: 'ok', accepted: rs[0].cells.slice(0, 7).map(v => String(v ?? '')) });
   }
   // 5. rows with no code: typed by hand (or written before codes)
-  const typed = allBoxes().filter(b => b.day === day && here(b) && b.rowState === 'typed'), byKey = new Map(typed.map(b => [b.typedKey, b])), seenT = new Set();
   const legacyK = new Set(allBoxes().filter(b => b.day === day && !b.imported && b.rowState === 'legacy' && b.sentCells).map(b => keyOf(b.sentCells)));
   const unsentK = new Set(allBoxes().filter(b => b.day === day && !b.sheetRow && b.sendTry).map(b => keyOf(cells(b))));
-  const isGone = goneCheck(day);
-  for (const r of rows.filter(x => !x.bid).sort((a, c) => a.row - c.row)) {
-    const t = byKey.get(typedKeyOf(day, r.cells));
-    if (t && !seenT.has(t.id)) {
-      seenT.add(t.id);
-      if (+t.sheetRow !== +r.row) await patchBox(t.id, x => { x.sheetRow = +r.row; });
-      if (S.linking !== t.id && LINK.cur !== t.id && !picsBusy(t.id) && !(t.picsAt > asked) && JSON.stringify(t.pics || []) !== JSON.stringify(r.pics || [])) await takePics(t.id, r.pics || [], asked);
-      continue;
-    }
-    const c = keyOf(r.cells);
-    if (legacyK.has(c) || unsentK.has(c)) continue;      // this phone's own box sent before codes, or a send on its way
-    if (isGone(r)) continue;
-    await importCard(day, tab, r, { rowState: 'typed', typedKey: typedKeyOf(day, r.cells) });
-    seenT.add(allBoxes().find(b => b.typedKey === typedKeyOf(day, r.cells) && +b.sheetRow === +r.row).id);
-  }
-  // A typed card whose row is no longer there as it was: gone if it holds nothing of its own, else kept (typed-changed).
-  for (const t of typed) if (!seenT.has(t.id) && (!from || +t.sheetRow >= +from)) {
-    if (!ownStuff(t)) await removeQuiet(t.id);
-    else if ((t.stateInfo || {}).why !== 'typed-changed') await patchBox(t.id, x => { x.stateInfo = { why: 'typed-changed', at: Date.now() }; });
-  }
+  await syncTyped(day, rows, tab, from, asked, c => legacyK.has(c) || unsentK.has(c));
   // 6. a box bound (or sent) before this check whose code isn't among these rows: where is it now? (20 a request; a box
   // at most every 2 minutes while something of it waits, else every 10)
   const inAnswer = new Set(byBid.keys()), now = Date.now();
-  const want = allBoxes().filter(b => b.rid && b.sheetRow && here(b) && b.tab === tab && b.rowState !== 'otherlog' && (b.rowDay || b.day) === day && !inAnswer.has(b.rid)
-    && Math.min(b.boundAt || Infinity, b.sentAt || Infinity) < asked && now - (LOCATED.get(b.id) || 0) >= (waits(b) ? 120000 : 600000)).slice(0, 20);
+  const want = allBoxes().filter(b => b.rid && b.sheetRow && here(b) && b.tab === tab
+    && (verify.has(b.id) || ((b.rowDay || b.day) === day && !inAnswer.has(b.rid) && Math.min(b.boundAt || Infinity, b.sentAt || Infinity) < asked))
+    && (b.rowState === 'otherlog' || now - (LOCATED.get(b.id) || 0) >= (waits(b) ? 120000 : 600000))).slice(0, 20);
   if (want.length) {
     want.forEach(b => LOCATED.set(b.id, now));
     const j = await api('locate', { stamps: want.map(b => b.rid), tab });
@@ -3077,17 +3089,39 @@ async function located(b, at, tab, asked) {
   if (at[0].empty) return goneState(b.id, 'emptied');
   return bindRow(b, at[0], at[0].day || b.rowDay || b.day, tab, b.rid, asked || Date.now());
 }
-/* Below box codes (WAIT): the sheet check changes no box here. A row holding what no box here holds shows as a card
-   (typed), so another phone's or the office's rows are still seen. */
-async function syncWait(day, rows, tab) {
-  const local = new Set(allBoxes().filter(b => b.day === day).flatMap(b => [b.sentCells, cells(b)].filter(Boolean).map(keyOf)));
+/* Rows without codes each get a card. Match twins at the same row first for the display. Claims still check cells. */
+async function syncTyped(day, rows, tab, from, asked, hide) {
+  const typed = allBoxes().filter(b => b.day === day && (!b.tab || !tab || b.tab === tab) && b.rowState === 'typed');
+  const byKey = new Map(), seen = new Set();
+  for (const b of typed) byKey.set(b.typedKey, [...(byKey.get(b.typedKey) || []), b]);
+  const plain = rows.filter(r => !r.bid).sort((a, b) => a.row - b.row);
+  const byRow = new Map(plain.map(r => [+r.row, typedKeyOf(day, r.cells)]));
   const isGone = goneCheck(day);
-  for (const r of rows.slice().sort((a, c) => a.row - c.row)) {
-    if (r.bid) continue;
-    const c = keyOf(r.cells);
-    if (local.has(c) || isGone(r)) continue;
-    await importCard(day, tab, r, { rowState: 'typed', typedKey: typedKeyOf(day, r.cells) }); local.add(c);
+  for (const r of plain) {
+    const key = byRow.get(+r.row), matches = byKey.get(key) || [];
+    const t = matches.find(b => !seen.has(b.id) && +b.sheetRow === +r.row)
+      || matches.find(b => !seen.has(b.id) && byRow.get(+b.sheetRow) !== key);
+    if (t) {
+      seen.add(t.id);
+      if (+t.sheetRow !== +r.row || (t.stateInfo || {}).why === 'typed-changed') await patchBox(t.id, x => {
+        if (x.rowState !== 'typed') return;
+        x.sheetRow = +r.row; delete x.stateInfo;
+      });
+      if (S.linking !== t.id && LINK.cur !== t.id && !picsBusy(t.id) && !(t.picsAt > asked) && JSON.stringify(t.pics || []) !== JSON.stringify(r.pics || [])) await takePics(t.id, r.pics || [], asked);
+      continue;
+    }
+    if (!hide(keyOf(r.cells)) && !isGone(r)) await importCard(day, tab, r, { rowState: 'typed', typedKey: key });
   }
+  let removed = false;
+  for (const t of typed) if (!seen.has(t.id) && (!from || +t.sheetRow >= +from)) {
+    if (await removeQuiet(t.id, true)) removed = true;
+  }
+  if (removed) render();
+}
+/* WAIT leaves the phone's own boxes alone and keeps the office's cards in step with the sheet. */
+async function syncWait(day, rows, tab, from, asked) {
+  const local = new Set(allBoxes().filter(b => b.day === day && b.rowState !== 'typed').flatMap(b => [b.sentCells, cells(b)].filter(Boolean).map(keyOf)));
+  await syncTyped(day, rows, tab, from, asked, c => local.has(c));
 }
 /* Photos of a box that was shot on another device, from the Drive files linked in its sheet row. */
 /* Returns the download still running for that box (a read of the box waits for it). */
@@ -3346,9 +3380,15 @@ function countDone(b, f) {
 /* Contents fixed by hand stay as they are through every later read, so what they were fixed against is noted: the
    box's photos and note then. A line only a newer photo gives, or a changed note, is flagged (readBox) until the
    contents are fixed here again. */
-function handFixed(x) {
-  x.editBase = { photos: x.photos.slice(), note: x.note || '' };
+function handFixed(x, base) {
+  x.editBase = base || { photos: x.photos.slice(), note: x.note || '' };
   x.flags = (x.flags || []).filter(f => !/^NOT IN CONTENTS — |^NOTE CHANGED AFTER THE CONTENTS/.test(f));
+}
+function takeSheetContents(x, row) {
+  // The office hasn't seen a shot or note that this phone still has to read.
+  const prev = x.editBase || {}, photos = new Set([...(prev.photos || []), ...(x.proof || []).flatMap(c => c.photos || [])]);
+  x.proof = proofFrom(row);
+  handFixed(x, { photos: [...photos], note: prev.note ?? (x.read || {}).note ?? '' });
 }
 /* "No (TOTAL)": the box logs each item as scanned, without the count. The counts are kept, so it can switch back. */
 const noTotal = line => String(line).replace(/\s*\(\d+\s*TOTAL\)\s*$/i, '');
