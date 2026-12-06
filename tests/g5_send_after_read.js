@@ -14,7 +14,8 @@ const { G, G2, L, begin5, shot, view, rowWith } = require('./lib_g5.js');
     for (const s of shapes) await shot(t, s);
     const id = await t.ev('S.current'), dup = await t.ev(`S.boxes.get(S.current).photos[${shapes.length - 1}]`);
     await t.page.click(`#curThumbs [data-photo="${dup}"]`);
-    await t.page.click('#lbDel');                                   // Remove photo: the box is read now
+    await t.page.click('#lbDel');                                   // Remove photo…
+    await t.page.click('#lbDel');                                   // v40: "Tap again to remove" — the box is read now
     await L.waitFor(t, `viewStatus(S.boxes.get(${JSON.stringify(id)})) === 'ready'`, 20000);
     await G.idle(t);
     await t.page.click('#curNote'); await t.page.keyboard.type(note);

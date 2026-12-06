@@ -1,7 +1,8 @@
 // Helpers for the G5 tests (not a test itself): lib_g4's fake sheet backend, with a fake Claude that also reads the
 // operator's note (a note naming PHONE CASE adds "PHONE CASE (2 TOTAL)" to the contents a read gives, one saying UNSURE
 // adds a COUNT UNSURE flag) and a watch list the test steers (ctl.watchNames; ctl.watchDown: the request never
-// arrives; ctl.watchHang: it is never answered; ctl.watchMs: its answer's delay).
+// arrives; ctl.watchHang: it is never answered; ctl.watchMs: its answer's delay). A photo save answers as the backend in
+// this repo (Code.gs v11 savePhotos_) does: with {saved: [{label, id, url}]}, each photo's exact Drive file.
 const G = require('./lib_g4.js');
 const G2 = require('./lib_g2.js');
 const L = G.L;
@@ -18,6 +19,7 @@ function makeBackend5(ctl = {}) {
       return { names: ctl.watchNames.slice() };
     }
     const r = await base(op, body, calls);
+    if (op === 'photos' && r && Array.isArray(r.links) && !r.saved) return Object.assign({}, r, { saved: r.links.map(l => ({ label: l.label, id: (String(l.url).match(/\/d\/([^/]+)/) || [])[1], url: l.url })) });
     if (op !== 'claude' || !r || typeof r.text !== 'string') return r;
     const note = noteOf(body);
     if (!note) return r;
