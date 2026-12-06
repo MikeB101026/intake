@@ -502,8 +502,9 @@ function trackKey(t) {
   return m ? alnum(m[1].replace(/\b(PROBILL|PRO|BOL|BILL OF LADING|REF|NO|NUMBER)\b/g, '')) : '';
 }
 /* What makes a box unique: the tracking number, or a freight row's BOL / PRO number. "DELIVERED BY <VENDOR>" or
-   "PICK UP BY 700 ISLANDS" with no number is not unique (the same vendor delivers many boxes), so it is never a repeat. */
-const trkId = t => { const k = trackKey(t); return k.length >= (isFreightTrk(caps(t)) ? 4 : 8) ? k : ''; };
+   "PICK UP BY 700 ISLANDS" with no number is not unique (the same vendor delivers many boxes), so it is never a repeat.
+   Nor is a cut-off label ("NOT IN FRAME — RESHOOT") or a number with an unreadable character (?): different packages. */
+const trkId = t => { if (/\?/.test(String(t ?? '')) || alnum(t).includes('NOTINFRAME')) return ''; const k = trackKey(t); return k.length >= (isFreightTrk(caps(t)) ? 4 : 8) ? k : ''; };
 const trackMatch = (a, bb) => !!bb && !/\?/.test(bb) && !!trackKey(a) && trackKey(a) === alnum(bb);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const ls = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
@@ -1611,7 +1612,8 @@ async function readBox(id, opts) {
     const noteOnly = wasSent && !!opts.noteOnly && noteUsed !== ((b0.read || {}).note || '');
     await patchBox(id, b => {
       const ed = b.edited || {};
-      const keep = (k, val) => b.sheetRow && String(val ?? '') === '' && String(b.row[k] ?? '') !== '';   // a box in the sheet: a blank read never empties a filled field
+      // A box in the sheet: a blank read (or one that found no name, a cut-off label) never replaces a filled field.
+      const keep = (k, val) => b.sheetRow && (String(val ?? '') === '' || /^(NO NAME ON LABEL|NOT IN FRAME|NOT SHOWN)/.test(caps(val))) && String(b.row[k] ?? '') !== '';
       const set = (k, val) => { if (!ed[k] && !keep(k, val)) b.row[k] = val; };
       if (labels.length && !noteOnly) {
         set('customer', caps(res.customer) || 'NO NAME ON LABEL');
@@ -1869,10 +1871,33 @@ async function planSend(only, auto) {
   S.busy = true; for (const b of list) S.sending.add(b.id); render();
   barMsg(`Sending ${list.length} box${list.length === 1 ? '' : 'es'}…`);
   try {
-    // Remember that this box was sent and how far the sheet went before it: if the backend writes the row but its
-    // answer never reaches the phone (slow Google), the next try finds the row and knows it's this box's own.
+    // Remember that this box was sent, how far the sheet went before it and the cells it sent: if the backend writes the
+    // row but its answer never reaches the phone (slow Google), a later try finds that row and knows it's this box's own.
+    // The FIRST try counts (a box changed before another try: that try's cells are noted too). A first try never finds
+    // its own row: nothing was written before it.
     if (!auto) await Promise.all(list.map(b => patchBox(b.id, x => { delete x.sendError; })));
-    await Promise.all(list.map(b => { if (!b.sendTry) b.sendTry = { at: Date.now(), from: S.nextRowSeen || 0 }; return putBox(b); }));   // the FIRST try counts
+    const retry = new Set(list.filter(b => b.sendTry).map(b => b.id));
+    await Promise.all(list.map(b => {
+      const c = cells(b).slice(0, 7);
+      if (!b.sendTry) b.sendTry = { at: Date.now(), from: S.nextRowSeen || 0, cells: c };
+      else if (b.sendTry.cells && !triedCells(b).some(s => sameCells(s, c))) b.sendTry.later = [...(b.sendTry.later || []), c].slice(-3);
+      return putBox(b);
+    }));
+    // A day's rows as the sheet (this device's log) has them now: row → its cells and photo links, asked once per day.
+    const days = new Map(), rowsOfDay = day => { if (!days.has(day)) days.set(day, api('dayRows', { day }).then(j => ({ tab: j.tab || null, rows: new Map((j.rows || []).map(r => [+r.row, r])) }))); return days.get(day); };
+    const lostRow = (b, m, taken) => [...m.rows.values()].find(r => !taken.some(d => +d.row === +r.row) && isOwnLostRow(b, r.row, r));
+    // The repeat check can't find that row by a tracking that isn't a real number (a vendor name, a blank) or was changed
+    // since: it is looked for first, or the box would be written twice. Can't look: nothing is written.
+    const lost = [];
+    for (const b of list.filter(x => retry.has(x.id) && x.sendTry.cells && !findable(x))) {
+      const m = await rowsOfDay(b.day), r = lostRow(b, m, lost);
+      if (r) lost.push({ b, row: r.row, cells: r.cells, info: { tab: m.tab, day: b.day } });
+    }
+    if (lost.length) {
+      await adoptRows(lost, lost[0].info.tab);
+      list = list.filter(b => !lost.some(d => d.b.id === b.id));
+      if (!list.length) { S.busy = false; barMsg(''); render(); autoSend(); return; }
+    }
     let hits, dupeInfo = null, responseTab = null;
     if (await backendV() >= 3) {                      // v3+ backend: repeat check + write in one round trip (an early v2 ignored checkDupes)
       const rows = rowsOf(list), r = await api('append', { rows, checkDupes: true, cv: 39 });
@@ -1884,20 +1909,26 @@ async function planSend(only, auto) {
     }
     hits = Object.fromEntries(Object.entries(hits || {}).filter(([t]) => trkId(t)));   // a vendor name with no number is not a repeat
     let dupes = list.filter(b => hits[b.row.tracking]).map(b => ({ b, row: hits[b.row.tracking], info: dupeInfo && dupeInfo[b.row.tracking] }));
-    // A box only takes over a row from its OWN day (an earlier day's row is a different box).
-    const dayRowSet = new Map();
-    for (const day of new Set(dupes.map(d => d.b.day))) {
-      try { dayRowSet.set(day, new Set(((await api('dayRows', { day })).rows || []).map(r => +r.row))); } catch (e) { dayRowSet.set(day, new Set()); }
+    // A box sent before takes over its own lost row — one of its OWN day's rows in this log that holds exactly what it
+    // sent (see isOwnLostRow), wherever it is: the repeat check names the LATEST row with that tracking (another pallet
+    // of the same BOL may have gone in since). Any other row (an earlier day's, another phone's) is a different box.
+    // A try noted before its cells were (older app): the backend must confirm the row is in this log on its day.
+    const legacyOk = d => !!d.info && !!d.info.day && d.info.day === d.b.day && !!responseTab && d.info.tab === responseTab;
+    const own = [];
+    for (const d of dupes) {
+      if (!retry.has(d.b.id)) continue;               // a first try has no row of its own yet
+      // Its day's rows can't be read (a weak signal): asked once more. Still no answer: that row may be its own, so
+      // nothing is written and no bar asks — the next try (or the sync) finds out.
+      const m = await rowsOfDay(d.b.day).catch(() => { days.delete(d.b.day); return rowsOfDay(d.b.day); }).catch(() => null);
+      if (!m) throw new Error(`Box #${d.b.seq} may already be in the sheet (row ${d.row}), but the sheet couldn’t be checked. Nothing was written — check your signal and tap Send again.`);
+      const at = m.rows.get(+d.row);
+      if (at) d.cells = at.cells;                       // what the named row holds now ("mark as sent" notes it)
+      const r = d.b.sendTry.cells ? lostRow(d.b, m, own) : legacyOk(d) && at && isOwnLostRow(d.b, d.row, at) ? at : null;
+      if (r) own.push({ b: d.b, row: r.row, cells: r.cells, info: { tab: m.tab || responseTab, day: d.b.day }, d });
     }
-    const own = dupes.filter(d => {
-      const info = dupeInfo && dupeInfo[d.b.row.tracking];
-      const ownTab = responseTab;
-      // A row number alone cannot identify which person's log already has this box.
-      return !!info && !!info.day && info.day === d.b.day && !!ownTab && info.tab === ownTab && isOwnLostRow(d.b, d.row) && dayRowSet.get(d.b.day).has(+d.row);
-    });
     if (own.length) {
-      await adoptRows(own, responseTab);
-      dupes = dupes.filter(d => !own.includes(d));
+      await adoptRows(own, own[0].info.tab);
+      dupes = dupes.filter(d => !own.some(o => o.d === d));
       list = list.filter(b => !own.some(d => d.b.id === b.id));
       if (!list.length) { S.busy = false; barMsg(''); render(); autoSend(); return; }
     }
@@ -1914,10 +1945,33 @@ async function planSend(only, auto) {
   } catch (e) { await sendFailed(list, e, auto); }
 }
 const rowsOf = list => list.map(b => ({ id: b.id, day: b.day, cells: cells(b).slice(0, 7) }));
-/* A repeat that is really this box's own earlier send (the row went in, the reply got lost): the box was sent
-   before, the row sits below where the sheet ended at that send, and no other box here owns that row. */
-function isOwnLostRow(b, row) {
-  return !!(b.sendTry && b.sendTry.from && +row >= b.sendTry.from && !allBoxes().some(o => o.id !== b.id && o.sheetRow === +row));
+const FIELDS = ['customer', 'tracking', 'pieces', 'weight', 'shipper', 'invoice', 'contents'];   // A–G, in cells() order
+const asSent = (c, day) => cells({ row: rowFromCells(c), day }).slice(0, 7);   // A–G (sheet's or the app's) the way the app writes them
+const sameCells = (a, s) => a.every((v, i) => caps(v) === caps((s || [])[i]));
+const triedCells = b => [b.sendTry.cells, ...(b.sendTry.later || [])];         // what each try of this box sent
+// The repeat check finds a box's earlier row by its tracking as it is now — only a real number, never changed since.
+const findable = b => !!trkId(b.row.tracking) && triedCells(b).every(c => alnum(c[1]) === alnum(b.row.tracking));
+/* A row (r: one of the box's day's rows) that is really this box's own earlier send (the row went in, the reply got
+   lost), only when all hold: the box was sent before, the row is at or below where the sheet ended at that first try,
+   no other box here owns it, it has no photo links yet (photos go only once a phone knows its row), and it holds
+   exactly the cells a try of this box sent (a try noted by an older app, without its cells: the same tracking).
+   Anything else is another box's row — another pallet of one BOL, another phone's cut-off label, a vendor's name. */
+function isOwnLostRow(b, row, r) {
+  const t = b.sendTry;
+  if (!t || !r || +r.row !== +row || (r.pics || []).length || +row < (t.from || 0)) return false;
+  if (allBoxes().some(o => o.id !== b.id && +o.sheetRow === +row)) return false;
+  if (!t.cells) return !!t.from && !!trkId(b.row.tracking) && trkId((r.cells || [])[1]) === trkId(b.row.tracking);
+  const c = asSent(r.cells, b.day);
+  return triedCells(b).some(s => sameCells(c, asSent(s, b.day)));
+}
+/* What box x notes as sent for a row it already has (rowCells: that row's cells, or none). What the sheet holds is
+   noted, not what the card says now: a change made on the card since the send shows as "Changed" and goes out with
+   Update. A row changed since (in the sheet, before "mark as sent") is noted as what this box sent with that tracking,
+   so the sync takes those changes over and Update never writes them back. */
+function sentFrom(x, rowCells) {
+  const c = rowCells ? asSent(rowCells, x.day) : null, tried = x.sendTry && x.sendTry.cells ? triedCells(x) : [];
+  const sent = c ? (tried.some(s => sameCells(c, asSent(s, x.day))) ? c : tried.find(s => alnum(s[1]) === alnum(c[1])) || c) : tried[0] || cells(x).slice(0, 7);
+  return [...sent, capsDate(x.day)];
 }
 /* Mark boxes as sent at the row they already have in the sheet — nothing is written again. */
 async function adoptRows(ds, tab = S.plan && S.plan.tab) {
@@ -1925,7 +1979,7 @@ async function adoptRows(ds, tab = S.plan && S.plan.tab) {
     if (!d.info || !d.info.tab || !d.info.day || !tab) throw new Error('Couldn’t verify which log and day contain this repeat. It was not marked as sent.');
     if (d.info.tab !== tab) throw new Error('This repeat is in another person’s tab and cannot be marked as sent here.');
     if (d.info.day !== d.b.day) throw new Error('This repeat is from another day and cannot be marked as this box.');
-    await patchBox(d.b.id, x => { x.sheetRow = +d.row; x.status = 'sent'; x.sentCells = cells(x); x.sentAt = Date.now(); delete x.sendTry; delete x.sendError; });
+    await patchBox(d.b.id, x => { x.sheetRow = +d.row; x.status = 'sent'; x.sentCells = sentFrom(x, d.cells); x.sentAt = Date.now(); delete x.sendTry; delete x.sendError; });
     S.held.delete(d.b.id); S.sending.delete(d.b.id); queueLinks(d.b.id);
   }
   notice(`✓ ${ds.map(d => `Box #${d.b.seq} was already in the sheet at row ${d.row}`).join('; ')} — marked as sent, nothing written twice.`);
@@ -1948,7 +2002,7 @@ function autoSend() {
   if (!S.autoSend || S.busy || S.plan || !S.cfg.url) return;
   if (!Array.isArray(S.watch)) { notice('Watch list not loaded. Auto-send is paused until it loads.', true); return; }
   const t = TODAY(), days = new Set([t, dayBefore(t), S.day]);
-  const b = allBoxes().filter(x => days.has(x.day) && !x.imported && !x.sheetRow && x.id !== S.current && !hasPendingEdit(x.id) && viewStatus(x) === 'ready')
+  const b = allBoxes().filter(x => days.has(x.day) && !x.imported && !x.sheetRow && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && viewStatus(x) === 'ready')
     .sort((a, c) => a.day.localeCompare(c.day) || a.seq - c.seq)
     .find(x => !S.held.has(x.id) && !reasons(x).length && !watchHits(x).length);   // watch-list names wait for the operator
   if (b && !S.autoSendPaused) planSend([b], true);
@@ -2147,23 +2201,62 @@ async function syncDay() {
   const day = S.day;
   retryLinks();
   try {
-    const { rows = [], tab } = await api('dayRows', { day });
+    // from (backend v10): the first row the backend looked at. A row above it was not looked at: neither seen nor missing.
+    const { rows = [], tab, from = 0 } = await api('dayRows', { day });
     if (S.busy || S.sending.size) return;                 // a send is on its way: the next round sees its row with its box
     const gone = new Set(goneRows());
+    const key = c => trkId(String((c || [])[1] ?? ''));
+    const at = new Map(rows.map(r => [+r.row, r])), once = new Map();   // the day's rows by number; a tracking → its row, when on one row only
+    for (const r of rows) { const k = key(r.cells); if (k) once.set(k, once.has(k) ? null : r); }
+    const unseen = b => !!from && +b.sheetRow < +from;
+    const holds = b => { const h = at.get(+b.sheetRow); return h ? key(h.cells) === key(b.sentCells) : null; };   // null: no row of the day there
+    // A row deleted or inserted by hand moves every row below it: a box follows its tracking to where its row is now —
+    // only to a row holding exactly what it sent, and never to one another box here holds with that tracking. One number
+    // on two rows (pallets of one BOL): it didn't move, that row is the other box's.
+    for (const b of allBoxes().filter(x => x.day === day && x.sheetRow && x.sentCells && !unseen(x))) {
+      const k = key(b.sentCells), to = k && once.get(k);
+      if (!to || +to.row === +b.sheetRow || holds(b) === true) continue;
+      if (!sameCells(asSent(to.cells, day), b.sentCells)) continue;
+      if (allBoxes().some(o => o.id !== b.id && +o.sheetRow === +to.row && holds(o) === true)) continue;
+      await patchBox(b.id, x => { x.sheetRow = +to.row; x.wrongRow = false; delete x.linkError; });   // (its links moved with it)
+    }
+    // A box here whose row moved but can't be told apart yet (its tracking is on two of the day's rows): neither row
+    // comes back as a new card.
+    const moved = new Set(allBoxes().filter(b => b.day === day && b.sheetRow && b.sentCells && !unseen(b) && holds(b) === false).map(b => key(b.sentCells)).filter(Boolean));
     for (const r of rows.slice().sort((a, c) => a.row - c.row)) {
-      const row = rowFromCells(r.cells), sc = cells({ row, day });
-      const mine = allBoxes().find(b => b.day === day && +b.sheetRow === +r.row);
+      const row = rowFromCells(r.cells), sc = cells({ row, day }), k = trkId(row.tracking);
+      // The box on this row: never one that sent another tracking (another box's row moved here), unless the customer
+      // is still its own (a tracking fixed in the sheet) or the row is its own fixed in place (customer and tracking typed
+      // over, the rest as it sent it, its own tracking on no row of the day, this one no other box's here nor a card
+      // deleted here). Two on one row: the one whose tracking it holds.
+      const fixedThere = b => !!k && sameCells(sc.slice(2, 7), b.sentCells.slice(2, 7)) && !once.has(key(b.sentCells)) && !gone.has(day + '|' + k)
+        && !allBoxes().some(o => o.id !== b.id && o.day === day && o.sentCells && key(o.sentCells) === k);
+      const on = allBoxes().filter(b => b.day === day && +b.sheetRow === +r.row && !(b.sentCells && alnum(b.sentCells[1]) && alnum(row.tracking)
+        && alnum(b.sentCells[1]) !== alnum(row.tracking) && caps(b.sentCells[0]) !== caps(row.customer) && !fixedThere(b)));
+      const mine = on.find(b => k && key(b.sentCells) === k) || on[0];
       if (mine) {
         const norm = v => caps(v).replace(/\s+/g, ' ');
         const changed = !mine.sentCells || sc.slice(0, 7).some((v, i) => norm(v) !== norm(mine.sentCells[i]));
-        if (changed && !isDirty(mine) && !S.active.has(mine.id)) await patchBox(mine.id, x => { x.row = row; x.sentCells = sc; x.proof = proofFrom(row); });
+        // Fields taken over from the sheet (or another phone) count as edited, so a later read here never puts the old
+        // reading back (contents keep the read's own rules for lines a photo or note adds).
+        if (changed && !isDirty(mine) && !S.active.has(mine.id)) await patchBox(mine.id, x => {
+          if (x.sentCells) FIELDS.forEach((f, i) => { if (f !== 'contents' && norm(sc[i]) !== norm(x.sentCells[i])) (x.edited = x.edited || {})[f] = true; });
+          x.row = row; x.sentCells = sc; x.proof = proofFrom(row);
+        });
         if (mine.imported && JSON.stringify(mine.pics || []) !== JSON.stringify(r.pics || [])) await patchBox(mine.id, x => { x.pics = r.pics || []; });
         continue;
       }
-      if (gone.has(String(r.row))) continue;
-      const t = trkId(row.tracking);
-      const own = t && allBoxes().find(b => !b.sheetRow && b.day === day && b.sendTry && trkId(b.row.tracking) === t);
-      if (own && tab) { await adoptRows([{ b: own, row: r.row, info: { tab, day } }], tab); continue; }   // its send went through but the reply got lost
+      if (gone.has(String(r.row)) || (k && gone.has(day + '|' + k))) continue;   // deleted on this phone (by row number before v40)
+      // Its send went through but the reply got lost: only a row holding exactly what it sent (see isOwnLostRow). A try
+      // noted by an older app (no cells) is never taken here: its retry and the repeat check decide.
+      const own = allBoxes().find(b => !b.sheetRow && b.day === day && b.sendTry && b.sendTry.cells && !S.sending.has(b.id) && isOwnLostRow(b, r.row, r));
+      if (own) { if (tab) await adoptRows([{ b: own, row: r.row, cells: r.cells, info: { tab, day } }], tab); continue; }
+      // A row that may still be such a lost send the rule can't confirm (changed in the sheet since) is no second card
+      // while its box waits — that box's retry and the repeat bar ("mark as sent") decide. A row with photo links is
+      // another phone's: photos only go once a phone knows its row.
+      if (k && !(r.pics || []).length && allBoxes().some(b => !b.sheetRow && b.day === day && b.sendTry && +r.row >= (b.sendTry.from || 0)
+        && [b.row.tracking, ...(b.sendTry.cells ? triedCells(b).map(c => c[1]) : [])].some(tk => trkId(tk) === k))) continue;
+      if (k && moved.has(k)) continue;
       const seq = 1 + Math.max(0, ...allBoxes().filter(b => b.day === day).map(b => b.seq || 0));
       await saveBox({ id: uid(), day, seq, createdAt: Date.now(), photos: [], note: '', status: 'sent', row, proof: proofFrom(row), flags: [], badges: [], read: null, readError: '',
         edited: {}, ok: false, sheetRow: +r.row, sentCells: sc, sentAt: Date.now(), photosLinked: true, trk4s: [], imported: true, pics: r.pics || [] });
@@ -2173,9 +2266,10 @@ async function syncDay() {
       const first = Math.min(...rows.map(r => +r.row)), end = Math.max(...rows.map(r => +r.row)) + 1;
       if (end > (S.nextRowSeen || 0)) { S.nextRowSeen = end; ls.set('nextRowSeen', String(end)); }
       for (const b of allBoxes().filter(x => x.day === day && x.sheetRow && !x.imported)) {
-        // Only a box sent in the last 3 days is newly flagged: the backend looks back 500 rows, so an older day can come back
-        // cut off at the top, and its first boxes are in the sheet all the same.
-        const wrong = +b.sheetRow < first && (!!b.wrongRow || Date.now() - (b.sentAt || 0) < 3 * 86400000);
+        if (unseen(b)) continue;                          // the backend didn't look that far back: not known, never "wrong" (a flag stays)
+        // Without "from" (backend before v10) only a box sent in the last 3 days is newly flagged: the backend looks back
+        // 500 rows, so an older day can come back cut off at the top, and its first boxes are in the sheet all the same.
+        const wrong = +b.sheetRow < first && (!!from || !!b.wrongRow || Date.now() - (b.sentAt || 0) < 3 * 86400000);
         if (!!b.wrongRow !== wrong) await patchBox(b.id, x => { x.wrongRow = wrong; });
       }
     }
@@ -2268,7 +2362,8 @@ const unlinked = () => allBoxes().filter(b => b.sheetRow && !b.photosLinked && b
 async function updateRows(onlyId, isUndo) {
   const list = dirtyBoxes().filter(b => !onlyId || b.id === onlyId); if (!list.length || S.busy) return;
   S.busy = true; render();
-  let done = 0, held = 0, declined = 0;
+  let done = 0, declined = 0;
+  const noAnswer = [], notFound = [];                  // rows that couldn't be read back first: nothing is written to them
   try {
     const sheetNow = new Map();                        // day -> that day's rows as the sheet has them right now
     for (const b of list) {
@@ -2278,9 +2373,10 @@ async function updateRows(onlyId, isUndo) {
       for (let attempt = 0; attempt < 2 && !wrote; attempt++) {
         try {
           if (attempt || !sheetNow.has(b.day)) sheetNow.set(b.day, (await api('dayRows', { day: b.day })).rows || []);
-        } catch (e) { held++; break; }
+        } catch (e) { noAnswer.push(b); break; }
+        // Not among the rows the backend gave (moved, or too far back for it): never written blind either.
         const cur = sheetNow.get(b.day).find(r => +r.row === +b.sheetRow);
-        if (!cur) { held++; break; }
+        if (!cur) { notFound.push(b); break; }
         const names = ['Customer', 'Tracking', 'Pieces', 'Weight', 'Shipper', 'Invoice', 'Contents'];
         const expectCells = cur.cells.slice(0, 7).map(v => String(v ?? ''));
         const conflicts = [];
@@ -2301,9 +2397,17 @@ async function updateRows(onlyId, isUndo) {
           throw e;
         }
         await patchBox(b.id, x => {
-          const row = rowFromCells(out);
-          if (row.contents !== x.row.contents) x.proof = proofFrom(row);
-          x.row = row; x.sentCells = cells(x);
+          // The sheet now holds `out`. A cell changed on the card during the round trip stays (it shows as "Changed",
+          // its line keeps its photos); one taken from the sheet counts as edited, so a later read never puts the old
+          // reading back (contents keep the read's own rules).
+          const sheet = rowFromCells(out), now = cells(x).slice(0, 7), took = asSent(out, x.day);
+          FIELDS.forEach((f, i) => {
+            if (caps(now[i]) !== caps(mine[i])) return;
+            if (f !== 'contents' && caps(mine[i]) === caps(base[i] ?? '') && caps(took[i]) !== caps(base[i] ?? '')) (x.edited = x.edited || {})[f] = true;
+            if (f === 'contents' && sheet.contents !== x.row.contents) x.proof = proofFrom(sheet);
+            x.row[f] = sheet[f];
+          });
+          x.sentCells = cells({ row: sheet, day: x.day });
           if (!isUndo) x.undoUpdate = { cells: expectCells, until: Date.now() + 600000 };
         });
         if (!isUndo) setTimeout(() => { const x = S.boxes.get(b.id); if (x && x.undoUpdate && x.undoUpdate.until <= Date.now()) render(); }, 600100);
@@ -2312,8 +2416,12 @@ async function updateRows(onlyId, isUndo) {
         if (nb && !nb.photosLinked && nb.photos.length) { await patchBox(b.id, x => { delete x.linkError; }); queueLinks(b.id); }   // its photos go right after
       }
     }
+    const held = noAnswer.length + notFound.length;
     barMsg(done ? `Updated ${done} row${done === 1 ? '' : 's'}${held ? ` · ${held} need checking` : ''}` : '');
-    if (held) notice('Couldn’t check the sheet, try again. No unchecked row was written.', true);
+    const rs = l => `row${l.length > 1 ? 's' : ''} ${l.map(b => b.sheetRow).join(', ')}`, it = l => l.length > 1 ? 'they weren’t' : 'it wasn’t';
+    const why = [noAnswer.length && `Couldn’t check ${rs(noAnswer)} in the sheet, so ${it(noAnswer)} changed — try again.`,
+      notFound.length && `Couldn’t find ${rs(notFound)} among the sheet’s rows of ${capsDate(notFound[0].day)} (moved, or too far back), so ${it(notFound)} changed — type the change into the sheet by hand.`].filter(Boolean);
+    if (why.length) notice(why.join(' '), true);
     else if (declined) notice('Update cancelled. Sheet values were kept.', false);
   } catch (e) { barMsg(''); notice(e.message, true); }
   finally { S.busy = false; render(); }
@@ -2515,6 +2623,8 @@ const sizeBottomBar = () => document.documentElement.style.setProperty('--bar-ga
 new ResizeObserver(sizeBottomBar).observe(bottomBar);
 sizeBottomBar();
 function validDay(d) { if (!/^\d{4}-\d{2}-\d{2}$/.test(d || '')) return false; const x = new Date(d + 'T00:00:00Z'); return Number.isFinite(x.getTime()) && x.toISOString().slice(0, 10) === d; }
+// The bar can stay open while boxes are sent from their own cards or deleted: only the ones still waiting go after it.
+const stillWaiting = l => l.map(b => S.boxes.get(b.id)).filter(b => b && !b.sheetRow && !S.sending.has(b.id));
 function renderPlan() {
   const el = $('#plan');
   if (!S.plan) { el.hidden = true; el.innerHTML = ''; return; }
@@ -2524,21 +2634,21 @@ function renderPlan() {
     `<div class="row-actions" style="margin-top:8px">` +
     dupes.map((d, i) => d.info && d.info.tab && d.info.day === d.b.day && S.plan.tab && d.info.tab === S.plan.tab
       ? `<button type="button" class="btn small primary" data-adopt="${i}">#${d.b.seq} is row ${d.row} · mark as sent</button>`
-      : `<span class="muted">#${d.b.seq}: ${!d.info || !d.info.tab ? 'log tab could not be confirmed' : d.info.tab !== S.plan.tab ? `row is in ${esc(d.info.tab)}` : d.info.day !== d.b.day ? `row ${d.row}, ${validDay(d.info.day) ? 'logged on another day' : 'day could not be confirmed'}` : `row is in ${esc(d.info.tab)}`}; not safe to mark here</span>`).join('') +
+      : `<span class="muted">#${d.b.seq}: ${!d.info || !d.info.tab ? 'log tab could not be confirmed' : d.info.tab !== S.plan.tab ? `row is in ${esc(d.info.tab)}` : d.info.day !== d.b.day ? `row ${d.row}, ${!validDay(d.info.day) ? 'day could not be confirmed' : `${d.info.day < d.b.day ? 'an earlier' : 'a later'} day’s (${capsDate(d.info.day)})`}` : `row is in ${esc(d.info.tab)}`}; not safe to mark here</span>`).join('') +
     `<button type="button" class="btn small" id="planSkip">Skip</button><button type="button" class="btn small" id="planCancel">Cancel</button></div>`;
   el.hidden = false;
   el.querySelectorAll('[data-adopt]').forEach(btn => btn.onclick = async () => {
     const d = dupes[+btn.dataset.adopt]; if (!d) return;
     try { await adoptRows([d]); } catch (e) { notice(e.message || 'Could not mark this repeat as sent.', true); return; }
     S.plan.dupes = dupes.filter(x => x !== d); S.plan.list = list.filter(b => b.id !== d.b.id);
-    if (!S.plan.dupes.length) { const rest = S.plan.list; S.plan = null; renderPlan(); if (rest.length) executeSend(rest); else { render(); autoSend(); } }
+    if (!S.plan.dupes.length) { const rest = stillWaiting(S.plan.list); S.plan = null; renderPlan(); if (rest.length) executeSend(rest); else { render(); autoSend(); } }
     else renderPlan();
     syncDay();
   });
   $('#planSkip').onclick = () => {
     for (const d of dupes) S.held.add(d.b.id);
     undoResend(dupes.map(d => d.b.id));
-    const rest = list.filter(b => !dupes.some(d => d.b.id === b.id));
+    const rest = stillWaiting(list.filter(b => !dupes.some(d => d.b.id === b.id)));
     S.plan = null; renderPlan(); if (rest.length) executeSend(rest); else { render(); autoSend(); }
   };
   $('#planCancel').onclick = () => { undoResend(list.map(b => b.id)); S.plan = null; renderPlan(); autoSend(); };
@@ -2693,7 +2803,9 @@ document.addEventListener('change', e => {
 });
 async function deleteBox(id) {
   const b = S.boxes.get(id); S.confirmDel = null; if (!b) return;
-  if (b.sheetRow) ls.set('goneRows', JSON.stringify([...goneRows(), String(b.sheetRow)].slice(-500)));   // its row stays in the sheet: don't bring the card back
+  // Its row stays in the sheet: don't bring the card back. Noted by its day and tracking (a row number changes when a row
+  // above it is deleted or inserted by hand); by row number only when its tracking isn't a real number.
+  if (b.sheetRow) { const k = trkId((b.sentCells || [])[1] ?? b.row.tracking); ls.set('goneRows', JSON.stringify([...goneRows(), k ? b.day + '|' + k : String(b.sheetRow)].slice(-500))); }
   // A photo another box also lists stays with that box (it now points at it); only the rest leave the phone.
   for (const pid of b.photos) {
     const other = allBoxes().find(o => o.id !== id && o.photos.includes(pid)), p = S.photos.get(pid);
