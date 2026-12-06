@@ -9,7 +9,7 @@ const fail = m => { ok = false; why += m + '; '; };
   try {
     const ctl = { start: 100 }, day = G.today(); let armed = false, raced = false;
     const backend = async (op, body) => {
-      if (op === 'ping') return { ok: true, v: 10, nextRow: 102 };
+      if (op === 'ping') return { ok: true, v: 11, nextRow: 102 };   // expectCells is checked by backend v11 (v10 ignores it)
       if (op === 'watch') return { names: [] };
       if (op === 'dayRows') return { rows: armed && ctl.row ? [{ row: 101, cells: [...ctl.row.cells, G.disp(day)], pics: [] }] : [] };
       if (op === 'update') {

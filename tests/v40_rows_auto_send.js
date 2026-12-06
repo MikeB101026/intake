@@ -1,10 +1,77 @@
-const fs = require('fs'), assert = require('assert'), path = require('path');
-const html = fs.readFileSync(path.resolve(__dirname, '..', 'index.html'), 'utf8');
-const failed = html.slice(html.indexOf('async function sendFailed'), html.indexOf('/* Item 7:'));
-assert(/x\.status = 'read'; x\.sendError =/.test(failed), 'automatic send failures must leave a completed read intact');
-assert(!/x\.status = 'error'|x\.readError/.test(failed), 'send failures must not become read failures');
-assert(/S\.held\.add\(b\.id\)/.test(failed), 'the failing automatic-send box must stay held');
-assert(/Automatic send failed: \$\{esc\(b\.sendError\)\}/.test(html), 'the send failure must remain visible on its card');
-assert(/delete x\.sendError/.test(html), 'successful or manual sends must clear the send error');
-assert(/Auto-send is paused until the app is reopened\./.test(html), 'the settings switch must explain an in-memory pause');
-console.log('PASS v40_rows_auto_send');
+// Owner decision (5 Dec 2026), checked through the app (it was a grep of index.html): a box whose AUTOMATIC send fails
+// is held with its error shown on its card, its finished read kept (no "read failed", no paid re-read), so the clean
+// boxes behind it still go out; a tap on Send sends it and clears the error. After 3 automatic failures in a row,
+// auto-send pauses until the app is reopened (the setting stays on: reopening sends again).
+const G = require('./lib_g4.js'), L = G.L;
+const NAME = 'v40_rows_auto_send';
+(async () => {
+  const refuse = new Set(), tried = {}, ctl = { start: 99 };
+  const base = G.makeBackend4(ctl);
+  const backend = async (op, body, calls) => {                    // refuses a send that holds a name in `refuse`
+    if (op === 'append') {
+      for (const r of body.rows || []) tried[r.cells[0]] = (tried[r.cells[0]] || 0) + 1;
+      if ((body.rows || []).some(r => refuse.has(r.cells[0]))) { ctl.refused = (ctl.refused || 0) + 1; await L.sleep(60); return { error: 'The sheet is busy (test). Try again.' }; }
+    }
+    return base(op, body, calls);
+  };
+  const t = await G.start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), backend });
+  let ok = true, why = '', step = 'boot';
+  const fail = m => { ok = false; why += m + '; '; };
+  const claudeCalls = () => t.calls.filter(c => c.op === 'claude').length;
+  const card = id => t.page.evaluate(id => { const el = document.querySelector(`[data-id="${CSS.escape(id)}"]`); return el ? el.textContent.replace(/\s+/g, ' ') : ''; }, id);
+  const st = id => t.ev(`JSON.stringify((b => ({ status: b.status, sendError: b.sendError || '', held: S.held.has(b.id), sheetRow: b.sheetRow, view: viewStatus(b), readAt: (b.read || {}).at || 0 }))(S.boxes.get(${JSON.stringify(id)})))`).then(JSON.parse);
+  try {
+    await L.waitFor(t, 'PACE.ready || PACE.off', 15000); await G.idle(t);
+    // 1) A is refused; B and C behind it are clean
+    step = 'hold';
+    refuse.add('ANNA REFUSED');
+    await G.setLs(t, { autoSend: '1' });
+    const mk = (id, seq, customer, tracking) => G.readyBox({ id, seq, row: { customer, tracking } });
+    await G.seed(t, [mk('a', 1, 'ANNA REFUSED', 'TBA100000000001'), mk('b', 2, 'BEN CLEAN', 'TBA100000000002'), mk('c', 3, 'CARL CLEAN', 'TBA100000000003')]);
+    await L.waitFor(t, `S.boxes.get('b').sheetRow && S.boxes.get('c').sheetRow`, 20000).catch(() => {});
+    await G.idle(t); await t.page.waitForTimeout(500); await G.idle(t);
+    const c0 = claudeCalls();
+    let a = await st('a');
+    if (!(await st('b')).sheetRow || !(await st('c')).sheetRow) fail('the clean boxes behind the failing one did not go out');
+    if (!a.held || !/busy \(test\)/.test(a.sendError) || a.status !== 'read' || a.sheetRow) fail('failing box: ' + JSON.stringify(a));
+    await G.G2.expand(t, 'a');                                   // (the error is on the open card, by its Send)
+    if (!/Automatic send failed: The sheet is busy \(test\)\. Try again\..*held.*tap Send/.test(await card('a'))) fail('its card does not show the error: ' + (await card('a')).slice(0, 200));
+    if (tried['ANNA REFUSED'] !== 1) fail('the held box was sent again by itself ' + tried['ANNA REFUSED'] + ' times');
+    await t.page.waitForTimeout(1500);
+    if (claudeCalls() !== c0 || (await st('a')).readAt !== a.readAt) fail('the failed send started a new (paid) read');
+    // 2) a tap on Send sends it and clears the error
+    step = 'tap';
+    refuse.clear();
+    await t.page.click('[data-id="a"] [data-act="send1"]'); await G.idle(t);
+    a = await st('a');
+    if (!a.sheetRow || a.sendError || G.rowsWith(ctl, 'TBA100000000001').length !== 1) fail('the tap did not send it once and clear the error: ' + JSON.stringify(a));
+    if (/Automatic send failed/.test(await card('a'))) fail('the card still shows the error');
+    // 3) three automatic failures in a row pause auto-send until the app is reopened
+    step = 'pause';
+    for (const n of ['DAN', 'EVE', 'FAY']) refuse.add(n + ' REFUSED');
+    await t.ev(`Promise.all([['d', 4, 'DAN REFUSED', 'TBA100000000004'], ['e', 5, 'EVE REFUSED', 'TBA100000000005'], ['f', 6, 'FAY REFUSED', 'TBA100000000006']].map(([id, seq, customer, tracking]) =>
+      saveBox(Object.assign(structuredClone(S.boxes.get('a')), { id, seq, row: Object.assign({}, S.boxes.get('a').row, { customer, tracking }), sheetRow: null, sentCells: null, sentAt: null, status: 'read', ok: true, photosLinked: false, sendError: undefined })))).then(() => autoSend(), 1)`);
+    await L.waitFor(t, 'S.autoSendPaused', 20000).catch(() => {});
+    await G.idle(t);
+    if (!(await t.ev('!!S.autoSendPaused'))) fail('auto-send not paused after 3 failures in a row (' + ctl.refused + ' refused)');
+    if (await t.page.evaluate(() => localStorage.getItem('autoSend')) !== '1') fail('the pause was saved as auto-send off');
+    await t.page.click('#gearBtn');
+    await t.page.click('#setAutoSend'); await t.page.click('#setAutoSend');       // off and on again: still paused
+    if (!/Auto-send is paused until the app is reopened\./.test(await G.noticeText(t))) fail('the switch does not say the pause lasts until the app is reopened: ' + await G.noticeText(t));
+    await t.page.click('#setBack');
+    const before = Object.assign({}, tried);
+    refuse.clear();
+    await t.page.waitForTimeout(1500); await G.idle(t);
+    if (['DAN', 'EVE', 'FAY'].some(n => tried[n + ' REFUSED'] !== before[n + ' REFUSED'])) fail('auto-send ran while paused');
+    // reopened: auto-send works again (the failed boxes stay held for a tap; a new clean box goes by itself)
+    step = 'reopen';
+    await t.ev(`saveBox(Object.assign(structuredClone(S.boxes.get('a')), { id: 'g', seq: 7, row: Object.assign({}, S.boxes.get('a').row, { customer: 'GUS CLEAN', tracking: 'TBA100000000007' }), sheetRow: null, sentCells: null, sentAt: null, status: 'read', ok: true, photosLinked: false })).then(() => 1)`);
+    await G.reload(t);
+    await L.waitFor(t, `S.boxes.get('g').sheetRow`, 20000).catch(() => {});
+    if (!(await st('g')).sheetRow) fail('auto-send did not work again after the app was reopened');
+    if (await t.ev('!!S.autoSendPaused')) fail('still paused after reopening');
+    if (G.pageErrors(t).length) fail('page errors ' + JSON.stringify(G.pageErrors(t)));
+  } catch (e) { fail(step + ': exception ' + String(e.message).split('\n')[0]); }
+  finally { await t.close(); }
+  L.report(NAME, ok, why);
+})();

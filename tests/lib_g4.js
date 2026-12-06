@@ -1,10 +1,17 @@
 // Helpers for the G4 tests (not a test itself): a fake Apps Script backend that keeps the shared sheet the way Code.gs
 // does — rows by number (a row deleted or inserted by hand moves every row below it, links included), the repeat check
-// that reports a tracking's LATEST row (Code.gs dupKey_: a 4-digit number needed, freight by its BOL) with the v10
-// dupeInfo (tab, row, name, day) and tab, dayRows with its look-back (and "from" when asked to), update checked against
-// column B and the cells read before it (expectCells), photo saves checked against column B — plus lib_g1's fake Claude
-// and boxes written straight into the app's storage. Not modelled: v10's cache that hands an exact resend its row back
-// (CacheService may drop it, so the app must cope without it).
+// that reports a tracking's LATEST row (Code.gs dupKey_: a 4-digit number needed, freight by its BOL, FedEx 96…/USPS 420…
+// barcodes by their plain number) with dupeInfo (tab, row, name, day) and tab, dayRows with its look-back (and "from"
+// when asked to), update checked against column B and refused when a corrected tracking is already logged, photo saves
+// checked against column B — plus lib_g1's fake Claude and boxes written straight into the app's storage.
+// It answers as ONE backend version, ctl.v (default 10, the live one), never a mix:
+//   v10 (live Apps Script, commit 258f790): update ignores expectCells; the repeat check reads the last 3,000 rows;
+//       a photo save uploads only the first 15 photos, rewrites AV–BJ with exactly those, and answers {links} only.
+//   v11 (backend/Code.gs here): update also checks expectCells; the repeat check reads all of column B; a send with
+//       two boxes of one tracking is refused; a photo save uploads every photo (one already in Drive by its name is
+//       reused), adds links beside those in AV–BJ (15 at most) and answers {links, saved}.
+// Not modelled: the cache that hands an exact resend its row back (CacheService may drop it, so the app must cope
+// without it); one log tab only, so the cross-log (MARC) repeat rule lives in h.js and the Code.gs tests.
 const { start } = require('./h.js');
 const L = require('./lib_g1.js');
 const G2 = require('./lib_g2.js');
@@ -18,7 +25,10 @@ function dupKey(s) {
     const f = m ? alnum(m[1].replace(/\b(PROBILL|PRO|BOL|BILL OF LADING|REF|NO|NUMBER)\b/g, '')) : '';
     return f.length >= 4 ? 'F' + f : '';
   }
-  const k = alnum(t);
+  let k = alnum(t);
+  if (/^96\d{32}$/.test(k)) k = k.slice(-12);
+  else if (/^96\d{20}$/.test(k)) k = k.slice(-15);
+  else if (/^420\d{27}$/.test(k) || /^420\d{31}$/.test(k)) k = k.slice(-22);
   return k.length >= 8 ? k : '';
 }
 const TAB = 'T';
@@ -31,7 +41,7 @@ const today = () => dayKey(new Date());
 const daysAgo = n => dayKey(new Date(Date.now() - n * 86400000));
 // A–G as the sheet shows them after Code.gs wrote them (caps, pieces and weight as numbers).
 const shown = c => { const w = c[3] === '' || c[3] == null || isNaN(Number(c[3])) ? String(c[3] || '') : String(Number(c[3])); return [caps(c[0]), String(c[1] || ''), String(Number(c[2]) || 1), w, caps(c[4]), String(c[5] || ''), String(c[6] || '')]; };
-// ctl: v (backend version, 10), window (dayRows looks back this many rows; 500 like Code.gs), sendFrom (reply carries
+// ctl: v (backend version: 10 or 11, see above), window (dayRows looks back this many rows; 500 like Code.gs), sendFrom (reply carries
 // "from", as v10 will), lose {op: n} (done, then the answer is lost), fail [ops] (never arrive), gate {op: promise}
 // (awaited before the op), delay {op: ms}, hook(op, body) (awaited first; 'ABORT' loses it). Records ctl.ops (every op
 // that arrived), ctl.writes (append/update bodies that wrote), ctl.uploads ({row, n}).
@@ -40,9 +50,19 @@ function makeBackend4(ctl = {}) {
   ctl.ops = []; ctl.writes = []; ctl.uploads = []; ctl.drive = ctl.drive || new Map(); ctl.lose = ctl.lose || {}; ctl.delay = ctl.delay || {};
   const claude = L.makeBackend(ctl);
   let fileN = 0;
+  ctl.v = ctl.v || +process.env.BACKEND_V || 10;      // BACKEND_V=11 node tests/<g4 test>.js runs a test against v11
+  const v11 = () => ctl.v >= 11, byName = new Map();
   const end = () => Math.max(ctl.start || 99, ...ctl.sheet.keys());
+  // Code.gs dupesAll_ on the one tab: the latest row of each repeated tracking (v10 looks at the last 3,000 rows only)
+  const repeats = trackings => {
+    const e = end(), seen = {}, hits = {}, info = {};
+    for (const [n, r] of [...ctl.sheet.entries()].sort((a, b) => a[0] - b[0])) if (v11() || n >= e - 3000) { const t = dupKey(r.cells[1]); if (t) seen[t] = n; }
+    trackings.forEach(t => { const k = dupKey(t); if (k && seen[k]) { const x = ctl.sheet.get(seen[k]); hits[t] = seen[k]; info[t] = { tab: TAB, row: seen[k], name: x.cells[0], day: x.day }; } });
+    return { hits, info };
+  };
+  const dupMsg = (info, what) => Object.keys(info).map(t => `ALREADY LOGGED in ${TAB}, row ${info[t].row} (${caps(info[t].name)}): ${t}`).join('; ') + `. ${what} Check the tracking number.`;
   const ops = {
-    ping: () => ({ ok: true, v: ctl.v || 10, nextRow: end() + 1, model: 'm', fastModel: 'f', tab: TAB, mainTab: TAB, tabs: true, logs: [TAB], hasKey: true }),
+    ping: () => ({ ok: true, v: ctl.v, nextRow: end() + 1, model: 'm', fastModel: 'f', tab: TAB, mainTab: TAB, tabs: true, logs: [TAB], hasKey: true }),
     warm: () => ({ ok: true }), watch: () => ({ names: [] }), printAdd: () => ({ ok: true, printerOnline: true }),
     dayRows: body => {
       const e = end(), from = Math.max(2, e - (ctl.window || 500)), to = e + 50;
@@ -52,11 +72,12 @@ function makeBackend4(ctl = {}) {
     },
     append: body => {
       const rows = body.rows || [], e = end();
+      if (v11()) {                                   // Code.gs v11: two boxes of one tracking in a send are refused
+        const inBatch = {};
+        for (const r of rows) { const k = dupKey(r.cells[1]); if (!k) continue; if (inBatch[k]) return { error: 'Two boxes in this send have the same tracking number: ' + caps(inBatch[k].cells[0]) + ' and ' + caps(r.cells[0]) + ' (' + r.cells[1] + '). Keep one and send again.' }; inBatch[k] = r; }
+      }
       if (body.checkDupes) {
-        const seen = {};
-        for (const [n, r] of [...ctl.sheet.entries()].sort((a, b) => a[0] - b[0])) if (n >= e - 3000) { const t = dupKey(r.cells[1]); if (t) seen[t] = n; }
-        const hits = {}, info = {};
-        rows.forEach(r => { const k = dupKey(r.cells[1]); if (k && seen[k]) { const x = ctl.sheet.get(seen[k]); hits[r.cells[1]] = seen[k]; info[r.cells[1]] = { tab: TAB, row: seen[k], name: x.cells[0], day: x.day }; } });
+        const { hits, info } = repeats(rows.map(r => String(r.cells[1] || '')));
         if (Object.keys(hits).length) return { dupes: hits, dupeInfo: info, tab: TAB, placed: [] };
       }
       let n = e; const placed = rows.map(g => { n++; ctl.sheet.set(n, { day: g.day, cells: shown(g.cells), pics: [] }); return { id: g.id, row: n }; });
@@ -67,17 +88,34 @@ function makeBackend4(ctl = {}) {
     update: body => {
       const r = ctl.sheet.get(+body.row);
       if (!r || alnum(r.cells[1]) !== alnum(body.expectTracking)) return { error: 'Sheet row ' + body.row + ' no longer holds this box. Fix it by hand.' };
-      if (body.expectCells != null && r.cells.some((v, i) => String(v) !== String(body.expectCells[i] == null ? '' : body.expectCells[i]))) return { error: 'Sheet row ' + body.row + ' changed while it was being checked. Try again.' };
+      const k = dupKey((body.cells || [])[1]);         // a corrected tracking already logged: nothing is written
+      if (k && k !== dupKey(r.cells[1])) { const d = repeats([String(body.cells[1] || '')]); if (Object.keys(d.hits).length) return { error: dupMsg(d.info, 'Row ' + body.row + ' was not changed.'), dupes: d.hits, dupeInfo: d.info, tab: TAB }; }
+      // v10 ignores expectCells (it writes over a hand edit made after the app read the row); v11 refuses then
+      if (v11() && body.expectCells != null && r.cells.some((v, i) => String(v) !== String(body.expectCells[i] == null ? '' : body.expectCells[i]))) return { error: 'Sheet row ' + body.row + ' changed while it was being checked. Try again.' };
       r.cells = shown(body.cells); ctl.writes.push({ op: 'update', row: +body.row, cells: r.cells.slice() });
       return { ok: true };
     },
     photos: body => {
       const r = ctl.sheet.get(+body.row);
       if (!r || alnum(r.cells[1]) !== alnum(body.expectTracking)) return { error: 'Sheet row ' + body.row + ' no longer holds this box.' };
-      const photos = (body.photos || []).slice(0, 15); if (!photos.length) return { links: [] };
-      const links = photos.map(p => { const id = 'G4F' + String(++fileN).padStart(5, '0') + 'xxxxxxxxxxxxxxxxxxxx'; ctl.drive.set(id, { b64: p.b64, label: p.label }); return { id, label: p.label }; });
-      r.pics = links.map(l => ({ id: l.id, label: l.label })); ctl.uploads.push({ row: +body.row, n: links.length, ids: links.map(l => l.id) });
-      return { links: links.map(l => ({ label: l.label, url: `https://drive.google.com/file/d/${l.id}/view` })) };
+      const url = id => `https://drive.google.com/file/d/${id}/view`;
+      const make = p => { const id = 'G4F' + String(++fileN).padStart(5, '0') + 'xxxxxxxxxxxxxxxxxxxx'; ctl.drive.set(id, { b64: p.b64, label: p.label }); return id; };
+      if (!v11()) {                                  // v10: the first 15 only, AV–BJ rewritten with exactly those
+        const photos = (body.photos || []).slice(0, 15); if (!photos.length) return { links: [] };
+        const links = photos.map(p => ({ id: make(p), label: p.label }));
+        r.pics = links.map(l => ({ id: l.id, label: l.label })); ctl.uploads.push({ row: +body.row, n: links.length, ids: links.map(l => l.id) });
+        return { links: links.map(l => ({ label: l.label, url: url(l.id) })) };
+      }
+      const photos = body.photos || []; if (!photos.length) return { links: [] };
+      const saved = photos.map(p => {                // v11: every photo; one already in Drive (same name) is not made again
+        const name = String(p.name || 'photo.jpg'), had = p.photoId && byName.get(name), id = had || make(p);
+        if (!had) byName.set(name, id);
+        return { label: p.label, id, url: url(id) };
+      });
+      const links = saved.slice(0, 15);
+      for (const l of links) if (!r.pics.some(x => x.id === l.id) && r.pics.length < 15) r.pics.push({ id: l.id, label: l.label });   // beside the links already there
+      ctl.uploads.push({ row: +body.row, n: saved.length, ids: saved.map(l => l.id) });
+      return { links: links.map(l => ({ label: l.label, url: l.url })), saved };
     },
     photoGet: body => { const f = ctl.drive.get(String(body.id)); return f ? { b64: f.b64 } : { error: 'Not found (test).' }; },
   };

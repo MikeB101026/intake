@@ -3,6 +3,7 @@
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const alnum = s => String(s == null ? '' : s).toUpperCase().replace(/[^A-Z0-9]/g, '');
+const trackingKey = s => require('./h.js').trackingKey(s);   // Code.gs dupKey_ (loaded when a send checks repeats)
 // Photo identity = height / width. Labels 0.30-0.36, items 0.40-0.58 (camera frames are 0.75 / 0.5625: never these).
 const SHAPES = { L1: 0.30, L2: 0.32, L3: 0.34, L4: 0.36, A: 0.40, B: 0.42, C: 0.44, D: 0.46, E: 0.48, F: 0.50, G: 0.52, H: 0.54, I: 0.58 };
 const ITEMS = { A: 'ALPHA SHOE', B: 'BRAVO SOCK', C: 'CHARLIE LAMP', D: 'DELTA MUG', E: 'ECHO FAN', F: 'FOXTROT HAT', G: 'GOLF TOWEL', H: 'HOTEL CUP', I: 'INDIA BAG', '?': 'CAMERA ITEM' };
@@ -74,7 +75,8 @@ function makeBackend(ctl = {}) {
         const rows = body.rows || [];
         if (body.checkDupes) {
           const hits = {};
-          for (const r of rows) { const k = alnum(r.cells[1]); const f = sh.rows.find(x => k.length >= 8 && alnum(x.cells[1]) === k); if (f) hits[r.cells[1]] = f.row; }
+          // Code.gs dupKey_ (h.js trackingKey): text with no 4-digit number ("DELIVERED BY VENDOR") is never a repeat; the latest row
+          for (const r of rows) { const k = trackingKey(r.cells[1]); const f = k && sh.rows.filter(x => trackingKey(x.cells[1]) === k).pop(); if (f) hits[r.cells[1]] = f.row; }
           if (Object.keys(hits).length) return { dupes: hits, placed: [] };
         }
         const placed = rows.map(r => { const row = sh.next++; sh.rows.push({ row, day: r.day, cells: r.cells.slice(0, 7), pics: [] }); return { id: r.id, row }; });
@@ -86,7 +88,15 @@ function makeBackend(ctl = {}) {
         const own = sh.rows.filter(r => r.day === day).map(r => ({ row: r.row, cells: [...r.cells, dispDay(day)], pics: r.pics || [] }));
         return { rows: own.concat(ctl.dayRows ? ctl.dayRows(day) : []), nextRow: sh.next };
       }
-      case 'photos': { await sleep(ctl.photosMs || 150); ctl.uploads.push({ row: body.row, who: (body.photos || []).map(p => idOf(p.b64)) }); return { links: [] }; }
+      case 'photos': {                                // as the v9/v10 savePhotos_: the first 15 go to Drive, AV–BJ holds exactly those, {links}
+        await sleep(ctl.photosMs || 150); ctl.uploads.push({ row: body.row, who: (body.photos || []).map(p => idOf(p.b64)) });
+        const r = sh.rows.find(x => x.row === +body.row), photos = (body.photos || []).slice(0, 15);
+        if (r && alnum(r.cells[1]) !== alnum(body.expectTracking)) return { error: 'Sheet row ' + body.row + ' no longer holds this box.' };
+        ctl.fileN = ctl.fileN || 0;
+        const links = photos.map(p => ({ label: p.label, id: 'G1F' + String(++ctl.fileN).padStart(5, '0') + 'xxxxxxxxxxxxxxxxxxxx' }));
+        if (r) r.pics = links.map(l => ({ id: l.id, label: l.label }));
+        return { links: links.map(l => ({ label: l.label, url: `https://drive.google.com/file/d/${l.id}/view` })) };
+      }
       case 'photoGet': { const r = ctl.photoGet ? await ctl.photoGet(body.id) : null; if (r === 'ABORT') return 'ABORT'; return r ? { b64: r } : { error: 'Not found (test).' }; }
       case 'printAdd': return { ok: true, printerOnline: true };
     }

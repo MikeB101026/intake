@@ -31,7 +31,7 @@ const NAME = 'g2_upload_race';
     const b1 = await G.box(t, id), row1 = b1.sheetRow, last = ctl.uploads.filter(u => u.row === row1).pop();
     if (!last || !last.who.includes('B') || last.n !== 3) fail('the photo that came in during the save never went to Drive: ' + JSON.stringify(ctl.uploads.map(u => [u.row, u.who])));
     if (!b1.linked) fail('box not marked saved after its second save: ' + JSON.stringify(b1));
-// 2) Skip holds a repeat from an earlier row; it does not create a second row.
+    // 2) Skip holds a repeat from an earlier row; it does not create a second row.
     ctl.hold = ctl.photoCalls + 1;
     await L.phonePhoto(t, 'L2'); await L.phonePhoto(t, 'C');
     await L.waitFor(t, '!S.sortP.size');
@@ -54,6 +54,43 @@ const NAME = 'g2_upload_race';
     const b2 = await G.box(t, id2);
     if (b2.sheetRow !== rowA || !(await t.ev(`S.held.has(${q2})`))) fail('Skip did not hold the repeated box at its original row');
     if (ctl.sheet.rows.filter(r => r.row === rowA).length !== 1) fail('Skip wrote another row for the repeat');
+    // 3) (F9) a real "Send as a new row": a box whose tracking has no number (DELIVERED BY VENDOR: never a repeat, as in
+    // Code.gs) took row C, which the sync then finds is an earlier day's box. Its save to row C is still running when
+    // "Send as a new row" writes row D. The end of the row-C save must not mark the box saved; the new row D gets the
+    // photos, and the box is marked saved only once the row-D save is done.
+    await t.ev('syncBusy = false, 1');
+    await G.idle(t);
+    const gates = [];
+    ctl.photosHook = async body => { if (ctl.holdRows.includes(+body.row)) await new Promise(r => gates.push({ row: +body.row, r })); };
+    const rowC = ctl.sheet.next++, vendor = { customer: 'KAY MOSS', tracking: 'DELIVERED BY VENDOR', weight: '12', contents: 'LINENS (2 TOTAL)' };
+    const v = G.sentBox({ id: 'vend', seq: 9, sheetRow: rowC, row: vendor, photos: ['vend-l', 'vend-i'], photosLinked: false });
+    ctl.sheet.rows.push({ row: rowC, day: v.day, cells: v.sentCells.slice(0, 7), pics: [] });
+    ctl.holdRows = [rowC];
+    await G.inject(t, [{ id: 'vend-l', shape: 'L3', kind: 'label', box: 'vend' }, { id: 'vend-i', shape: 'D', kind: 'item', box: 'vend' }], [v]);
+    await G.reload(t);                                                            // start-up saves its photos to row C: held
+    for (let i = 0; i < 300 && !gates.length; i++) await L.sleep(50);
+    if (!gates.length) throw new Error('setup: no save to row ' + rowC + ' started');
+    await t.ev('syncBusy = true, 1');
+    await t.ev(`patchBox('vend', x => { x.wrongRow = true; }).then(() => 1)`);  // the sync found row C is an earlier day's box
+    await G.expand(t, 'vend');
+    ctl.holdRows = [rowC, rowC + 1];                                              // hold the new row's save too, to look in between
+    await t.page.click('[data-id="vend"] [data-act="resend"]');
+    await L.waitFor(t, `S.boxes.get('vend').sheetRow && S.boxes.get('vend').sheetRow !== ${rowC}`, 10000);
+    const rowD = (await G.box(t, 'vend')).sheetRow;
+    if (rowD !== rowC + 1 || ctl.sheet.rows.filter(r => r.cells[0] === 'KAY MOSS').length !== 2) fail(`"Send as a new row" did not write a new row: box at ${rowD}`);
+    gates.shift().r();                                                            // the row-C save ends only now
+    for (let i = 0; i < 100 && !ctl.uploads.some(u => u.row === rowC); i++) await L.sleep(50);
+    await t.page.waitForTimeout(400);
+    const mid = await G.box(t, 'vend');
+    if (mid.linked) fail('the end of the row-' + rowC + ' save marked the box saved while row ' + rowD + ' has no photos');
+    for (let i = 0; i < 200 && !gates.length; i++) await L.sleep(50);
+    if (!gates.length || gates[0].row !== rowD) fail('no save to the new row ' + rowD + ': ' + JSON.stringify(gates.map(g => g.row)));
+    ctl.holdRows = []; while (gates.length) gates.shift().r();
+    await t.ev('syncBusy = false, 1');
+    await G.idle(t);
+    const vb = await G.box(t, 'vend'), upD = ctl.uploads.filter(u => u.row === rowD).pop();
+    if (!upD || upD.n !== 2) fail(`the new row ${rowD} got no photos: ` + JSON.stringify(ctl.uploads.map(u => [u.row, u.who])));
+    if (!vb.linked || vb.sheetRow !== rowD) fail('box after "Send as a new row": ' + JSON.stringify(vb));
     if (t.errs.length) fail('page errors ' + JSON.stringify(t.errs));
   } catch (e) { fail('exception ' + e.message); }
   finally { if (release) release(); await t.close(); }

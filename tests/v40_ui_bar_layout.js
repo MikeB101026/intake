@@ -1,29 +1,53 @@
+// LAYOUT-1 / LAYOUT-M2: the bottom bar at phone widths (320 px up). PHONE CAMERA sits beside Send on the same line, both
+// at least 52 px tall; Copy rows stays on the bar (nothing the owner kept is hidden) and can be tapped; the bar's message
+// ("✓ Sent …", "Updated …", the watch-list warning) never squeezes Send or PHONE CAMERA and is shown in full; nothing
+// overlaps and the page never scrolls sideways; the page's bottom padding follows the bar's real height.
 const assert = require('assert');
 const { start } = require('./h.js');
 
+const MSGS = ['', '✓ Sent #3, #4 → rows 120, 121', 'Updated 2 rows · 1 need checking'];
 (async () => {
   const t = await start();
+  const fails = [];
+  const check = (c, m) => { if (!c) fails.push(m); };
   try {
-    for (const width of [320, 375, 412]) {
-      await t.page.setViewportSize({ width, height: 915 });
-      await t.page.waitForTimeout(40);
-      const box = await t.page.evaluate(() => {
-        const send = document.querySelector('#sendBtn').getBoundingClientRect();
-        const camera = document.querySelector('#phoneCamBtn').getBoundingClientRect();
-        const bar = document.querySelector('.bar').getBoundingClientRect();
-        return { sendX: send.x, sendY: send.y, sendW: send.width, sendH: send.height,
-          cameraX: camera.x, cameraY: camera.y, cameraH: camera.height, barH: bar.height,
-          gap: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--bar-gap')),
-          pageBottom: parseFloat(getComputedStyle(document.querySelector('.wrap')).paddingBottom) };
-      });
-      assert.strictEqual(box.sendY, box.cameraY, `${width}px: camera button should stay beside Send`);
-      assert(box.cameraX >= box.sendX + box.sendW, `${width}px: camera button should follow Send`);
-      assert(box.sendH >= 52 && box.sendH === box.cameraH, `${width}px: bottom actions should share a 52px+ height`);
-      assert.strictEqual(box.gap, Math.ceil(box.barH), `${width}px: measured bar height should update`);
-      assert(box.pageBottom >= box.gap + 20, `${width}px: last card should clear the bottom bar`);
+    for (const width of [320, 360, 375, 412]) {
+      let first = null;
+      for (const msg of MSGS) for (const warn of [false, true]) {
+        await t.page.setViewportSize({ width, height: 915 });
+        await t.ev(`barMsg(${JSON.stringify(msg)}), document.querySelector('#watchMsg').hidden = ${!warn}, 1`);
+        await t.page.waitForTimeout(80);
+        const r = await t.page.evaluate(() => {
+          const box = s => { const e = document.querySelector(s), b = e.getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height, r: b.right, b: b.bottom, shown: getComputedStyle(e).display !== 'none' && getComputedStyle(e).visibility !== 'hidden' && b.width > 0 && b.height > 0, clipped: e.scrollWidth > e.clientWidth + 1 }; };
+          const copy = box('#copyBtn'), hit = document.elementFromPoint(copy.x + copy.w / 2, copy.y + copy.h / 2);
+          return { send: box('#sendBtn'), cam: box('#phoneCamBtn'), copy, msg: box('#barMsg'), warn: box('#watchMsg'), bar: box('.bar'),
+            copyTappable: !!hit && (hit.id === 'copyBtn' || !!hit.closest('#copyBtn')), vw: document.documentElement.clientWidth, sw: document.documentElement.scrollWidth,
+            gap: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--bar-gap')), pageBottom: parseFloat(getComputedStyle(document.querySelector('.wrap')).paddingBottom) };
+        });
+        const at = `${width}px${msg ? ' with "' + msg + '"' : ''}${warn ? ' + watch warning' : ''}`;
+        const overlap = (a, b) => a.shown && b.shown && a.x < b.r - 0.5 && b.x < a.r - 0.5 && a.y < b.b - 0.5 && b.y < a.b - 0.5;
+        check(r.send.y === r.cam.y && r.send.h === r.cam.h, `${at}: PHONE CAMERA not beside Send (send y ${r.send.y} h ${r.send.h}, camera y ${r.cam.y} h ${r.cam.h})`);
+        check(r.cam.x >= r.send.r, `${at}: PHONE CAMERA does not follow Send`);
+        check(r.send.h >= 52, `${at}: bottom actions ${r.send.h}px tall (52px+ wanted)`);
+        check(r.send.w >= 0.4 * (r.bar.w - 20), `${at}: Send squeezed to ${Math.round(r.send.w)}px`);
+        check(r.cam.r <= r.vw + 0.5 && r.send.x >= 0, `${at}: Send/PHONE CAMERA run off the screen`);
+        check(r.copy.shown && r.copyTappable, `${at}: Copy rows hidden or covered`);
+        check(r.copy.r <= r.vw + 0.5 && r.copy.b <= r.bar.b + 0.5, `${at}: Copy rows off the screen`);
+        if (msg) check(r.msg.shown && !r.msg.clipped && r.msg.r <= r.vw + 0.5 && r.msg.b <= r.bar.b + 0.5, `${at}: bar message not shown in full`);
+        if (warn) check(r.warn.shown && r.warn.r <= r.vw + 0.5 && r.warn.b <= r.bar.b + 0.5, `${at}: watch warning not shown in full`);
+        for (const [a, b] of [['send', 'cam'], ['send', 'copy'], ['cam', 'copy'], ['send', 'msg'], ['cam', 'msg'], ['copy', 'msg'], ['send', 'warn'], ['cam', 'warn'], ['copy', 'warn'], ['msg', 'warn']])
+          check(!overlap(r[a], r[b]), `${at}: ${a} overlaps ${b}`);
+        check(r.sw <= r.vw, `${at}: page scrolls sideways (${r.sw} > ${r.vw})`);
+        check(r.gap === Math.ceil(r.bar.h), `${at}: --bar-gap ${r.gap} is not the bar's height ${Math.ceil(r.bar.h)}`);
+        check(r.pageBottom >= r.gap + 20, `${at}: the last card would hide under the bar`);
+        // a message on the bar must not move or shrink Send / PHONE CAMERA
+        if (!first) first = r;
+        else check(Math.abs(r.send.w - first.send.w) < 1 && Math.abs(r.cam.w - first.cam.w) < 1 && Math.abs(r.send.h - first.send.h) < 1, `${at}: Send/PHONE CAMERA changed size (${Math.round(first.send.w)}→${Math.round(r.send.w)} wide)`);
+      }
     }
-    assert.deepStrictEqual(t.errs, []);
-  } finally { await t.close(); }
-  console.log('PASS v40_ui_bar_layout');
-  process.exit(0);
-})().catch(e => { console.error(e); process.exit(1); });
+    check(!t.errs.length, 'page errors ' + JSON.stringify(t.errs));
+  } catch (e) { fails.push('exception ' + String(e.message).split('\n')[0]); }
+  finally { await t.close(); }
+  console.log(fails.length ? 'FAIL v40_ui_bar_layout ' + fails.slice(0, 6).join('; ') : 'PASS v40_ui_bar_layout');
+  process.exit(fails.length ? 1 : 0);
+})();

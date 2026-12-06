@@ -4,23 +4,29 @@
 // moves a photo onto it. Each time: no read of what is left on the phone (v38 read the new photo alone, the contents
 // dropped to that one line, and the bar offered "Update 1 changed row" that wrote it over column G); the card stays
 // "In sheet" with its 3 lines, and a notice says to type what the photo adds. A box not purged is still read.
+// Run twice, once per backend version, each answered the way that Code.gs answers a photo save (lib_g1's sheet keeps
+// no AV–BJ, so only the reply differs): v10 (live) uploads the first 15 and answers {links} (the app takes each
+// photo's Drive file from its link); v11 uploads every photo and answers {links, saved}.
 const { start } = require('./h.js');
 const L = require('./lib_g1.js');
 const NAME = 'r_R9_purged_read';
 const PORT = +process.env.PORT || 10400;
-(async () => {
+let ok = true, why = '';
+async function run(BV) {
   const ctl = {}, base = L.makeBackend(ctl);
-  // v40 clears only photos whose Drive file is confirmed: the photo save answers with each saved file (backend v11 shape).
+  // v40 clears only photos whose Drive file is confirmed: by its link (v10) or by the saved list (v11).
   let nFile = 0;
   const backend = async (op, body, calls) => {
     const r = await base(op, body, calls);
+    if (op === 'ping' && r && r !== 'ABORT') return Object.assign({}, r, { v: BV });
     if (op !== 'photos' || !r || r === 'ABORT' || r.error) return r;
-    const saved = (body.photos || []).map(p => { const id = `R9drive${String(++nFile).padStart(4, '0')}xxxxxxxxxxxxxxxx`; return { label: p.label, id, url: `https://drive.google.com/file/d/${id}/view` }; });
-    return Object.assign({}, r, { links: saved.slice(0, 15), saved });
+    const file = p => { const id = `R9drive${String(++nFile).padStart(4, '0')}xxxxxxxxxxxxxxxx`; return { label: p.label, id, url: `https://drive.google.com/file/d/${id}/view` }; };
+    if (BV < 11) return { links: (body.photos || []).slice(0, 15).map(file).map(l => ({ label: l.label, url: l.url })) };
+    const saved = (body.photos || []).map(file);
+    return { links: saved.slice(0, 15).map(l => ({ label: l.label, url: l.url })), saved };
   };
   const t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), port: PORT, backend });
-  let ok = true, why = '';
-  const fail = m => { ok = false; why += m + '; '; };
+  const fail = m => { ok = false; why += `v${BV} ` + m + '; '; };
   const MSG = /its photos were cleared from this phone, so it isn’t read again — type what the photo adds into Contents\./;
   try {
     await t.page.waitForTimeout(500);
@@ -93,5 +99,8 @@ const PORT = +process.env.PORT || 10400;
     if (t.errs.filter(e => !/Failed to load resource/.test(e)).length) fail('page errors ' + JSON.stringify(t.errs));
   } catch (e) { fail('exception ' + String(e.message).split('\n')[0]); }
   finally { await t.close(); }
+}
+(async () => {
+  for (const v of [10, 11]) await run(v);
   L.report(NAME, ok, why);
 })();

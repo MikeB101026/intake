@@ -18,14 +18,24 @@ function serve(port, SITE) {
     const f = path.join(SITE, decodeURIComponent(new URL(q.url, 'http://x').pathname).replace(/^\/+/, '') || 'index.html');
     fs.readFile(f, (e, d) => { if (e) { r.writeHead(404); r.end(); } else { r.writeHead(200, { 'Content-Type': types[path.extname(f)] || 'application/octet-stream' }); r.end(d); } });
   });
-  return new Promise(res => srv.listen(port, '127.0.0.1', () => res(srv)));
+  return new Promise((res, rej) => { srv.once('error', rej); srv.listen(port, '127.0.0.1', () => res(srv)); });
 }
 // backend(op, body, log) -> reply object (or a Promise of one); default: a calm backend that sorts every photo as 'inside'.
 // port: pick a different one per test file if tests run at the same time (each port gets its own site copy).
-async function start({ repo = process.env.REPO || require('path').resolve(__dirname, '..'), port = 18790 + Math.floor(Math.random() * 1000), backend, linked = true, fakeCam = true } = {}) {
-  const SITE = path.join(__dirname, 'site-' + port);
-  build(repo, SITE);
-  const srv = await serve(port, SITE);
+// token: the access code the linked app uses ('tok' = the main log; a dev_… code = a linked device on the MARC log).
+// The default backend's sheet is returned as `fake` (fake.rows[tab]: row n is fake.rows[tab][n - 10]; see defaultReply).
+async function start({ repo = process.env.REPO || require('path').resolve(__dirname, '..'), port = 18790 + Math.floor(Math.random() * 1000), backend, linked = true, fakeCam = true, token = 'tok' } = {}) {
+  // A port another run is using (the same test in another copy of the repo) is not an error: a free one is taken.
+  let SITE, srv;
+  for (let tries = 0; ; tries++) {
+    SITE = path.join(__dirname, 'site-' + port);
+    build(repo, SITE);
+    try { srv = await serve(port, SITE); break; } catch (e) {
+      fs.rmSync(SITE, { recursive: true, force: true });
+      if (e.code !== 'EADDRINUSE' || tries >= 20) throw e;
+      port = 18790 + Math.floor(Math.random() * 1000);
+    }
+  }
   const args = fakeCam ? ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] : [];
   const browser = await chromium.launch({ args, executablePath: process.env.CHROMIUM_PATH || undefined });
   const ctx = await browser.newContext({ viewport: { width: 412, height: 915 }, permissions: ['camera'] });
@@ -36,7 +46,7 @@ async function start({ repo = process.env.REPO || require('path').resolve(__dirn
   page.on('console', m => { if (m.type() === 'error') errs.push('console: ' + m.text()); });
   await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ status: 200, contentType: 'text/css', body: '' }));
   await page.route('https://fonts.gstatic.com/**', route => route.fulfill({ status: 200, contentType: 'font/woff2', body: '' }));
-  if (linked) await page.addInitScript(() => { localStorage.setItem('backendUrl', 'https://backend.test/exec'); localStorage.setItem('backendToken', 'tok'); });
+  if (linked) await page.addInitScript(tk => { localStorage.setItem('backendUrl', 'https://backend.test/exec'); localStorage.setItem('backendToken', tk); }, token);
   await page.route('https://backend.test/**', async route => {
     let body = {}; try { body = JSON.parse(route.request().postData() || '{}'); } catch (e) {}
     calls.push({ op: body.op, prompt: (body.prompt || '').slice(0, 60), images: (body.images || []).length });
@@ -49,7 +59,7 @@ async function start({ repo = process.env.REPO || require('path').resolve(__dirn
   await page.goto(`http://127.0.0.1:${port}/index.html`, { waitUntil: 'load' });
   await page.waitForFunction(() => typeof window.__ev === 'function');
   const ev = s => page.evaluate(s2 => window.__ev(s2), s);
-  return { page, ctx, browser, ev, errs, calls, close: async () => { await browser.close(); srv.close(); fs.rmSync(SITE, { recursive: true, force: true }); } };
+  return { page, ctx, browser, ev, errs, calls, fake, close: async () => { await browser.close(); srv.close(); fs.rmSync(SITE, { recursive: true, force: true }); } };
 }
 function trackingKey(value) {
   const text = String(value == null ? '' : value).trim().toUpperCase();
@@ -76,20 +86,31 @@ function duplicateError(info, what) {
   }).join('; ') + `. ${what} Check the tracking number.`;
 }
 function hasAccess(token) { return token === 'tok' || /^dev_[0-9a-f]{12}_[0-9a-f]{64}$/i.test(String(token || '')); }
+// The default backend's sheet, as Code.gs keeps it: fake.rows[tab][i] is sheet row i + 10 — a box row {cells: A–G, day:
+// its column H} or a day's separator row {separator: true, day} (A empty, the date in B and H). Code.gs dayOf_/'d mmm yyyy'.
+const MONS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const shownDay = d => /^\d{4}-\d{2}-\d{2}$/.test(d || '') ? `${+d.slice(8)} ${MONS[+d.slice(5, 7) - 1]} ${d.slice(0, 4)}` : '';
+const sepRow = day => ({ separator: true, day, cells: ['', shownDay(day), '', '', '', '', ''] });
+// Each row's day as Code.gs dayRows_/dupesAll_ read it: the main log by its column H; another person's log (MARC: rows
+// typed there by hand have one date pre-filled in H) by the separator above the row, H only when there is none.
+function rowDays(fake, tab) {
+  let sep = '';
+  return fake.rows[tab].map(r => { if (r.separator) { sep = r.day; return null; } return tab === 'MAIN LOG (MBS)' ? r.day : (sep || r.day); });
+}
 function defaultReply(body, fake) {
   const tab = body.token && String(body.token).startsWith('dev_') ? 'MARC' : fake.tab;
   switch (body.op) {
     case 'ping': return { ok: true, v: 10, nextRow: 10 + fake.rows[tab].length, tab, mainTab: 'MAIN LOG (MBS)', tabs: true, logs: ['MAIN LOG (MBS)', 'MARC'] };
     case 'tabs': return { tabs: tab === 'MAIN LOG (MBS)' ? ['MAIN LOG (MBS)', 'MARC'] : ['MARC'], tab, mainTab: 'MAIN LOG (MBS)' };
     case 'setTab': fake.tab = body.tab === 'MARC' ? 'MARC' : 'MAIN LOG (MBS)'; return { ok: true, tab: fake.tab };
-    case 'dupes': {
+    case 'dupes': {                                 // Code.gs dupesAll_: every log, the device's own tab last so its hit wins
       const hits = {}, info = {};
-      Object.keys(fake.rows).forEach(t => fake.rows[t].forEach((r, i) => (body.trackings || []).forEach(x => {
+      Object.keys(fake.rows).filter(t => t !== tab).concat([tab]).forEach(t => { const days = rowDays(fake, t); fake.rows[t].forEach((r, i) => !r.separator && (body.trackings || []).forEach(x => {
         const key = trackingKey(x);
         if (key && trackingKey(r.cells[1]) === key) {
-          hits[x] = i + 10; info[x] = { tab: t, row: i + 10, name: r.cells[0], day: r.day };
+          hits[x] = i + 10; info[x] = { tab: t, row: i + 10, name: r.cells[0], day: days[i] };
         }
-      })));
+      })); });
       return { hits, info };
     }
     case 'claude': {
@@ -99,12 +120,11 @@ function defaultReply(body, fake) {
     }
     case 'warm': return { ok: true };
     case 'watch': return { names: [] };
-    case 'dayRows': {
-      // MARC can contain a late separator for the requested day; continue across it to collect the original block too.
-      const rows = fake.rows[tab], matches = tab === 'MARC'
-        ? rows.filter(r => (r.separatorDay || r.day) === body.day && !r.separator)
-        : rows.filter(r => r.day === body.day);
-      return { rows: matches, tab, from: 10 };
+    case 'dayRows': {                              // Code.gs dayRows_: {row, cells: A–H as shown, pics} of the day's rows
+      const days = rowDays(fake, tab);
+      const rows = fake.rows[tab].map((r, i) => ({ r, i })).filter(({ r, i }) => !r.separator && days[i] === body.day)
+        .map(({ r, i }) => ({ row: i + 10, cells: [...r.cells.slice(0, 7).map(v => String(v == null ? '' : v)), shownDay(r.day)], pics: (r.pics || []).slice() }));
+      return { rows, tab, from: 10 };
     }
     case 'append': {
       const trackings = (body.rows || []).map(r => String(r.cells[1] || ''));
@@ -115,8 +135,27 @@ function defaultReply(body, fake) {
         if (body.checkDupes && ((+body.cv || 0) >= 38 || !other)) return reply;
         return Object.assign({ error: duplicateError(d.info, 'Not sent.') }, reply);
       }
-      const placed = (body.rows || []).map(r => { fake.rows[tab].push(r); return { id: r.id, row: 9 + fake.rows[tab].length }; });
+      // Another person's log (MARC) gets a day's separator above a newer day's rows, and one for an older day's box with
+      // the newer day's separator again after it (Code.gs appendRows_). The main log's separators are not modelled.
+      const marc = tab !== 'MAIN LOG (MBS)', placed = [];
+      let sep = marc ? [...fake.rows[tab]].reverse().find(r => r.separator) : null;
+      for (const day of [...new Set((body.rows || []).map(r => r.day))].sort()) {
+        const newer = marc && sep && day < sep.day ? sep.day : null;
+        if (marc && (!sep || day > sep.day || newer)) fake.rows[tab].push(sep = sepRow(day));
+        (body.rows || []).filter(r => r.day === day).forEach(r => { fake.rows[tab].push(r); placed.push({ id: r.id, row: 9 + fake.rows[tab].length }); });
+        if (newer) fake.rows[tab].push(sep = sepRow(newer));
+      }
       return { placed, tab, nextRow: 10 + fake.rows[tab].length };
+    }
+    case 'photos': {                               // live v10 savePhotos_: the first 15, AV–BJ rewritten with them, {links}
+      const r = fake.rows[tab][+body.row - 10], photos = (body.photos || []).slice(0, 15);
+      const an = v => String(v == null ? '' : v).toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (r && (r.separator || an(r.cells[1]) !== an(body.expectTracking))) return { error: 'Sheet row ' + body.row + ' no longer holds this box.' };
+      if (!photos.length) return { links: [] };
+      fake.files = fake.files || 0;
+      const links = photos.map(p => ({ label: p.label, url: `https://drive.google.com/file/d/H${String(++fake.files).padStart(5, '0')}xxxxxxxxxxxxxxxxxxxx/view` }));
+      if (r) r.pics = links.map(l => ({ id: l.url.split('/d/')[1].split('/')[0], label: l.label }));   // (a row the test didn't put in the sheet: links only)
+      return { links };
     }
     case 'printAdd': {
       if (!hasAccess(body.token)) return { error: 'Wrong access code.' };
@@ -130,4 +169,4 @@ function defaultReply(body, fake) {
     default: return { ok: true };
   }
 }
-module.exports = { start };
+module.exports = { start, sepRow, shownDay, trackingKey };

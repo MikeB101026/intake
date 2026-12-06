@@ -11,6 +11,7 @@ const NAME = 'g1_sort_flip';
   const ctl = { sortFail: true, n: 0, classifyAs: { L2: 'inside' }, hook: async kind => {
     if (kind !== 'classify') return;
     if (!ctl.n++) { await L.sleep(50); return { error: 'Claude is busy (test).' }; }
+    ctl.held = (ctl.held || 0) + 1;                   // a classify held until release(): the race's other half
     await hold;
   } };
   const t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), backend: L.makeBackend(ctl) });
@@ -23,11 +24,14 @@ const NAME = 'g1_sort_flip';
     const [id, lab] = await t.ev('JSON.stringify([S.current, S.boxes.get(S.current).photos[0]])').then(JSON.parse);
     await t.page.click('#curFinish');
     await L.waitFor(t, `S.active.has(${JSON.stringify(id)})`, 10000);
-    await t.page.waitForTimeout(300);                   // the read's sort call is on its way
+    // the read's own sort call must be on its way (held) when the label is flipped, or there is no race to test
+    for (let i = 0; i < 200 && !ctl.held; i++) await L.sleep(50);
+    if (!ctl.held || ctl.n < 2) throw new Error('the read sent no sort of its own: no race (classify calls ' + ctl.n + ')');
     await t.page.click(`[data-id="${id}"] [data-act="toggle"]`);
     await t.page.click(`[data-id="${id}"] [data-photo="${lab}"]`);
     await t.page.click('#lbKind');                      // "Make it a label"
     await L.waitFor(t, `S.photos.get(${JSON.stringify(lab)}).kind === 'label'`, 5000);
+    if (!(await t.ev(`S.active.has(${JSON.stringify(id)})`))) fail('the read was over before the flip: no race');
     release();                                          // the sort answers "inside" for the label
     await L.waitIdle(t, 20000);
     const kind = await t.ev(`S.photos.get(${JSON.stringify(lab)}).kind`), bx = await L.boxes(t);
