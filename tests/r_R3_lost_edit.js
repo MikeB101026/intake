@@ -12,9 +12,29 @@ const PORT = +process.env.PORT || 10002;
 // before any sync.
 const holdSync = (t, on) => t.ev(on ? 'Object.defineProperty(document, "hidden", { configurable: true, get: () => true }), 1' : 'delete document.hidden, 1');
 const plan = t => t.page.evaluate(() => { const el = document.querySelector('#plan'); return { shown: !el.hidden, text: el.textContent.replace(/\s+/g, ' '), adopt: el.querySelectorAll('[data-adopt]').length }; });
+// v40 marks a repeat as sent only when the backend says which log and day hold it: the live v10 backend's append answer
+// carries {dupeInfo: {tracking: {tab, row, name, day}}, tab} with its dupes (Code.gs findDupes_), which lib_g4's sheet
+// leaves out, and its dayRows answer carries the device's {tab} (Code.gs dayRows_). This test's sheet is the one log "T"
+// (ping's tab). With the tab known, v40's sync itself marks a box whose lost send it finds in the day's rows (same
+// tracking, a send tried) as sent at that row; Send then has nothing left to offer, and that is just as good.
+function backendV10(ctl) {
+  const base = G.makeBackend4(ctl);
+  return async (op, body, calls) => {
+    const r = await base(op, body, calls);
+    if (op === 'append' && r && r.dupes) {
+      const dupeInfo = {};
+      for (const [trk, row] of Object.entries(r.dupes)) { const x = ctl.sheet.get(+row); dupeInfo[trk] = { tab: 'T', row: +row, name: x ? x.cells[0] : '', day: x ? x.day : '' }; }
+      return Object.assign({}, r, { dupeInfo, tab: 'T' });
+    }
+    if (op === 'dayRows' && r && Array.isArray(r.rows)) return Object.assign({}, r, { tab: 'T' });
+    return r;
+  };
+}
 (async () => {
   const ctl = { start: 106 };
-  const t = await G.begin(ctl, { port: PORT, repo: process.env.REPO || require('path').resolve(__dirname, '..') });
+  const t = await G.start({ port: PORT, repo: process.env.REPO || require('path').resolve(__dirname, '..'), backend: backendV10(ctl) });
+  await L.waitFor(t, 'PACE.ready || PACE.off', 15000);
+  await G.idle(t);
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
   try {
@@ -46,12 +66,14 @@ const plan = t => t.page.evaluate(() => { const el = document.querySelector('#pl
     await t.ev('syncDay()'); await G.idle(t);
     let cards = await G.boxes(t);
     if (cards.some(b => b.imported)) fail('(B) the row came back as a second card: ' + cards.filter(b => b.imported).map(b => `#${b.seq} ${b.customer} row ${b.sheetRow}`).join(', '));
-    // the operator taps Send on JOHN's card
-    await G.G2.expand(t, 'x');
-    await t.page.click('[data-id="x"] [data-act="send1"]'); await G.idle(t);
-    p = await plan(t);
-    if (!p.shown || !p.adopt) fail('(B) no "mark as sent" for its own row: ' + (p.shown ? p.text : await G.noticeText(t)));
-    else { await t.page.click('#plan [data-adopt]'); await G.idle(t); }
+    // the operator taps Send on JOHN's card (unless the sync already marked it as sent at its row)
+    if ((await G.box(t, 'x')).sheetRow !== row) {
+      await G.G2.expand(t, 'x');
+      await t.page.click('[data-id="x"] [data-act="send1"]'); await G.idle(t);
+      p = await plan(t);
+      if (!p.shown || !p.adopt) fail('(B) no "mark as sent" for its own row: ' + (p.shown ? p.text : await G.noticeText(t)));
+      else { await t.page.click('#plan [data-adopt]'); await G.idle(t); }
+    }
     await t.ev('syncDay()'); await G.idle(t);
     const x = await G.box(t, 'x');
     if (x.sheetRow !== row || x.view !== 'sent' || x.row.customer !== 'JOHN SMITH') fail(`(B) JOHN: row ${x.sheetRow}, ${x.view}, ${x.row.customer}`);
@@ -66,10 +88,12 @@ const plan = t => t.page.evaluate(() => { const el = document.querySelector('#pl
     await t.ev('syncDay()'); await G.idle(t);
     cards = await G.boxes(t);
     if (cards.some(b => b.imported)) fail('(C) a send tried before v38 came back as a second card');
-    await t.ev('planSend([S.boxes.get("z")])'); await G.idle(t);
-    p = await plan(t);
-    if (!p.shown || !p.adopt) fail('(C) no "mark as sent": ' + (p.shown ? p.text : await G.noticeText(t)));
-    else { await t.page.click('#plan [data-adopt]'); await G.idle(t); }
+    if ((await G.box(t, 'z')).sheetRow !== zr) {                    // not marked as sent by the sync: Send offers it
+      await t.ev('planSend([S.boxes.get("z")])'); await G.idle(t);
+      p = await plan(t);
+      if (!p.shown || !p.adopt) fail('(C) no "mark as sent": ' + (p.shown ? p.text : await G.noticeText(t)));
+      else { await t.page.click('#plan [data-adopt]'); await G.idle(t); }
+    }
     const z = await G.box(t, 'z');
     if (z.sheetRow !== zr) fail(`(C) PETER at row ${z.sheetRow}`);
     if (G.rowsWith(ctl, Z).length !== 1) fail('(C) PETER written ' + G.rowsWith(ctl, Z).length + ' times');

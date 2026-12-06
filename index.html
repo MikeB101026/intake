@@ -153,6 +153,7 @@ button{cursor:pointer}
 .bar .btn.primary{flex:1;min-width:180px;padding:13px 14px;font-size:17px}
 .plan{max-width:760px;margin:0 auto 8px;background:var(--flag-bg);color:var(--flag-ink);border-radius:8px;padding:10px;font-size:14px}
 .barmsg{font-size:14px;color:var(--muted)}
+.barmsg.warn{color:var(--flag-ink);font-weight:600}
 @media(max-width:360px){.bar{padding-left:10px;padding-right:10px}.bar-in{flex-wrap:nowrap}.bar .btn.primary{min-width:0;flex:1 1 0;padding-left:6px;padding-right:6px;font-size:15px}#phoneCamBtn{flex:0 1 auto;padding-left:8px;padding-right:8px}#copyBtn{display:none}}
 .textcopy{width:100%;min-height:80px;font-family:var(--f-mono);font-size:12px;margin-top:8px}
 /* settings */
@@ -278,6 +279,7 @@ button{cursor:pointer}
     <button class="btn tape" id="phoneCamBtn" type="button">PHONE CAMERA</button>
     <button class="btn" id="copyBtn" type="button">Copy rows</button>
     <span class="barmsg" id="barMsg"></span>
+    <span class="barmsg warn" id="watchMsg" hidden>Watch list not loaded — names can’t be checked: check them before you tap Send</span>
   </div>
   <textarea class="textcopy" id="copyFallback" hidden readonly></textarea>
 </div>
@@ -592,7 +594,7 @@ const S = {
   autoSend: ls.get('autoSend') !== '0', alwaysHigh: ls.get('alwaysHigh') === '1', autoPrint: ls.get('autoPrint') === '1', noTotals: ls.get('noTotals') === '1',
   autoPrintN: Math.min(20, Math.max(1, parseInt(ls.get('autoPrintN'), 10) || 1)), pp: null,
   nextRowSeen: +ls.get('nextRowSeen') || 0,
-  bv: 0, sortP: new Map(), held: new Set(), sending: new Set(), afterReadSend: new Set(), linking: null, printing: new Set(), ready: false, storagePersisted: null, purgeConfirm: false, lbDelConfirm: false
+  bv: 0, sortP: new Map(), held: new Set(), sending: new Set(), sendAfter: new Map(), linking: null, printing: new Set(), ready: false, storagePersisted: null, purgeConfirm: false, lbDelConfirm: false
 };
 let resolveReady;
 const READY = new Promise(r => { resolveReady = r; });
@@ -1103,7 +1105,8 @@ function saveCurNote() {
   ta.dataset.dirty = '';
   const v = ta.value.trim();
   if ((b.note || '') === v) return Promise.resolve();
-  return patchBox(id, x => { x.note = v; });       // sets the note at once; the promise only waits for the save
+  b.note = v;                                        // at once: patchBox runs later, and a tap right after reads b.note
+  return patchBox(id, x => { x.note = v; });       // the promise only waits for the save
 }
 function notePreRead(id) {                           // label already sorted: read it again with the new note now
   const b = id && S.boxes.get(id);
@@ -1378,14 +1381,15 @@ function pump() {
       const more = S.again.get(job.id); S.again.delete(job.id);
       // The note changed, a photo was added or "Read again" was tapped during the read: read it again before it can be sent.
       if ((again || more) && !S.readQ.some(j => j.id === job.id)) S.readQ.unshift({ id: job.id, opts: Object.assign({}, job.opts, more || {}) });
-      const sendAfter = S.afterReadSend.has(job.id) && !again && !more;
-      if (sendAfter) {
-        S.afterReadSend.delete(job.id);
-        const b = S.boxes.get(job.id);
-        if (b && !b.sheetRow && viewStatus(b) === 'ready') planSend([b]);
-        else notice(`Box #${b ? b.seq : ''} was read, but it needs a check before sending.`, true);
+      // Send was tapped before this read: read Ready, it goes now (autoSend); read Check or Error, it waits, and that is said.
+      if (S.sendAfter.has(job.id) && !S.readQ.some(j => j.id === job.id)) {
+        const nb = S.boxes.get(job.id), v = nb && viewStatus(nb);
+        if (!nb || nb.sheetRow || v === 'check' || v === 'error') {
+          S.sendAfter.delete(job.id);
+          if (nb && !nb.sheetRow) notice(`Box #${nb.seq} needs a check before it can go in.`, true);
+        }
       }
-      render(); readProg(); pump(); if (!sendAfter) autoSend();
+      render(); readProg(); pump(); autoSend();
     });
   }
   readProg(); render();
@@ -1479,6 +1483,15 @@ async function readBox(id, opts) {
       } else if (!noteOnly && res.invoice && !ed.invoice) b.row.invoice = true;
       if (!ed.contents && !(contents.length === 0 && keep('contents', ''))) { b.row.contents = joinProof(b, contents); b.proof = contents; }
       const wp = String(res.weight_printed || ''), extra = [];
+      // Contents fixed by hand stay as they are, but a line only a photo added since gives, or a note changed since, is
+      // never dropped quietly: it is flagged and the box waits on Check (see handFixed). b.read is still the last read.
+      if (ed.contents) {
+        const eb = b.editBase, had = new Set(eb ? eb.photos : (b.proof || []).flatMap(c => c.photos || []));
+        // A line already typed into Contents word for word, count and all, is in them: never flagged (another count is).
+        const typed = new Set(String(b.row.contents || '').split(/\s*\/\/\/\s*|\n/).map(caps).filter(Boolean));
+        if (!b.imported && (eb || had.size)) for (const c of contents) if ((c.photos || []).length && c.photos.every(pid => !had.has(pid)) && !typed.has(caps(c.line))) extra.push(`NOT IN CONTENTS — ${c.line}`);
+        if (noteUsed !== (eb ? eb.note : ((b.read || {}).note || ''))) extra.push('NOTE CHANGED AFTER THE CONTENTS WERE FIXED — CHECK CONTENTS');
+      }
       if (/kg/i.test(res.weight_unit || '') && wp) extra.push(`${wp} KG = ${b.row.weight} LB`);
       else if (wp && wp !== b.row.weight && /\./.test(wp)) extra.push(`LABEL ${wp} LB — ROUNDED TO ${b.row.weight}`);
       if (b.row.weight === '0') extra.push('UNDER 0.5 LB — LOGGED 0');
@@ -1657,6 +1670,11 @@ function reasons(b) {
   if (row.weight === '' || row.weight == null) r.push('No weight — weigh it and type it in.');
   if (/NO NAME ON LABEL|UNREADABLE/.test(row.customer || '')) r.push('Customer name missing or partly unreadable.');
   if (!(b.edited || {}).contents) for (const f of b.flags || []) if (/COUNT UNSURE|NOT ON SLIP/.test(f)) r.push(`${f} — fix it with + / − or “Same as above”, or tap “Looks good”.`);
+  for (const f of b.flags || []) {                   // contents fixed by hand miss what a newer photo or note gives (readBox)
+    const then = b.sheetRow ? 'then tap “Update sheet row”' : 'or tap “Looks good”';   // in the sheet: what is typed goes in with Update
+    if (/^NOT IN CONTENTS — /.test(f)) r.push(`${f} — type it into Contents, ${then}.`);
+    else if (/^NOTE CHANGED AFTER THE CONTENTS/.test(f)) r.push(`The note changed after the contents were fixed by hand — type what it adds into Contents, ${then}.`);
+  }
   for (const d of dupesOf(b)) r.push(`Same tracking as box #${d.seq} on ${capsDate(d.day)}${d.day === b.day ? ' — same box photographed twice? Keep one.' : ' — check you don’t have it twice.'}`);
   return r;
 }
@@ -1681,7 +1699,25 @@ function cells(b, oneLine) {
     : String(r.contents || '').replace(/\s*\/\/\/\s*\n?\s*/g, ' ///\n').replace(/\s*\/\/\/\s*$/, '');
   return [r.customer, r.tracking, String(r.pieces || 1), String(r.weight ?? ''), r.shipper, r.invoice ? 'INVOICE INCLUDED' : 'NO INVOICE', contents, capsDate(b.day)];
 }
-async function loadWatch() {
+/* The watch list. Until it has loaded nothing goes into the sheet on its own (see autoSend): every caller shares the one
+   request on its way. Not loaded (no signal at start-up, Google busy): it is asked again every 30 s and when the phone
+   is back online, and the bar says why the boxes wait. A request still unanswered after 30 s (a weak signal can hang
+   one) counts as failed: it is asked again, not waited for. */
+let watchP = null, watchAt = 0;
+function loadWatch() {
+  if (watchP && Date.now() - watchAt < 30000) return watchP;
+  watchAt = Date.now();
+  const p = watchP = loadWatchNow().finally(() => { if (watchP === p) watchP = null; });
+  return p;
+}
+const watchAgain = () => {
+  if (S.watch || !S.cfg.url || !S.cfg.token) return;
+  if (watchP && Date.now() - watchAt >= 30000) { S.watchFailed = true; render(); }
+  loadWatch();
+};
+setInterval(watchAgain, 30000);
+window.addEventListener('online', watchAgain);
+async function loadWatchNow() {
   try {
   const j = await api('watch');
   S.watch = (j.names || []).map(s => {
@@ -1694,9 +1730,10 @@ async function loadWatch() {
     const alts = [...parts.map(p => p.split(/\s+/).length === 1 && parts.length > 1 ? p + ' ' + surname : p), ...inner].map(a => caps(a).split(/[^A-Z0-9]+/).filter(Boolean)).filter(a => a.length);
     return { name, note: note ? 'WATCH LIST: ' + note : 'ON WATCH LIST', alts };
   });
+  S.watchFailed = false;
   if ($('#notice').textContent.startsWith('Watch list not loaded.')) notice(null);
   render(); autoSend(); return true;
-  } catch (e) { S.watch = null; notice('Watch list not loaded. Auto-send is paused until it loads.', true); render(); return false; }
+  } catch (e) { S.watch = null; S.watchFailed = true; notice('Watch list not loaded. Auto-send is paused until it loads.', true); render(); return false; }
 }
 setInterval(() => { if (S.cfg.url) loadWatch(); }, 180000);
 
@@ -1709,11 +1746,11 @@ async function planSend(only, auto) {
   let list = (only || sendable()).filter(b => !b.sheetRow && !S.sending.has(b.id)); if (!list.length || S.busy) return;
   const stale = list.filter(b => b.photos.length && (b.note || '') !== ((b.read || {}).note || ''));
   if (stale.length) {
-    for (const b of stale) { S.afterReadSend.add(b.id); queueRead(b.id, { noteOnly: false }); }
+    for (const b of stale) { if (!auto) S.sendAfter.set(b.id, watchHits(b).join(' · ')); queueRead(b.id, { noteOnly: false }); }   // a tap is kept: it goes once read Ready (autoSend)
     list = list.filter(b => !stale.includes(b));
     if (!list.length) return;
   }
-  S.busy = true; for (const b of list) S.sending.add(b.id); render();
+  S.busy = true; for (const b of list) { S.sending.add(b.id); S.sendAfter.delete(b.id); } render();
   barMsg(`Sending ${list.length} box${list.length === 1 ? '' : 'es'}…`);
   try {
     // Remember that this box was sent and how far the sheet went before it: if the backend writes the row but its
@@ -1773,7 +1810,7 @@ async function adoptRows(ds, tab = S.plan && S.plan.tab) {
     if (d.info.tab !== tab) throw new Error('This repeat is in another person’s tab and cannot be marked as sent here.');
     if (d.info.day !== d.b.day) throw new Error('This repeat is from another day and cannot be marked as this box.');
     await patchBox(d.b.id, x => { x.sheetRow = +d.row; x.status = 'sent'; x.sentCells = cells(x); x.sentAt = Date.now(); delete x.sendTry; delete x.sendError; });
-    S.held.delete(d.b.id); S.sending.delete(d.b.id); queueLinks(d.b.id);
+    S.held.delete(d.b.id); S.sending.delete(d.b.id); S.sendAfter.delete(d.b.id); queueLinks(d.b.id);
   }
   notice(`✓ ${ds.map(d => `Box #${d.b.seq} was already in the sheet at row ${d.row}`).join('; ')} — marked as sent, nothing written twice.`);
 }
@@ -1789,7 +1826,16 @@ async function sendFailed(list, e, automatic) {
 }
 /* Item 7: a box that read clean (no warnings at all) goes to the sheet on its own, one at a time. */
 function autoSend() {
-  if (!S.autoSend || S.busy || S.plan || !S.cfg.url) return;
+  if (S.busy || S.plan || !S.cfg.url) return;
+  // Send was tapped on it, but it had to be read first (a new note): now that it reads Ready it goes, as that tap would
+  // have sent it, whatever the auto-send setting — unless the read gave it a watch-list warning the tap never saw.
+  for (const x of allBoxes().filter(x => S.sendAfter.has(x.id) && !x.sheetRow && x.id !== S.current && !hasPendingEdit(x.id) && viewStatus(x) === 'ready')) {
+    const w = watchHits(x).join(' · '), seen = S.sendAfter.get(x.id);
+    S.sendAfter.delete(x.id);
+    if (w && w !== seen) { notice(`Box #${x.seq}: ${w} — check it, then tap Send.`, true); continue; }
+    planSend([x]); return;
+  }
+  if (!S.autoSend) return;
   if (!Array.isArray(S.watch)) { notice('Watch list not loaded. Auto-send is paused until it loads.', true); return; }
   const b = sendable().find(x => !S.held.has(x.id) && !reasons(x).length && !watchHits(x).length);   // watch-list names wait for the operator
   if (b && !S.autoSendPaused) planSend([b], true);
@@ -2136,7 +2182,14 @@ function renderPending() {
 /* One-tap count fixes on the card: + / − on a contents line, or "Same as above" when two lines are one item. */
 const lineQty = line => parseInt((String(line).match(/\((\d+) TOTAL\)$/) || [])[1], 10) || 1;
 function setProof(id, fn) {
-  patchBox(id, x => { x.proof = fn(x.proof.slice()); x.row.contents = joinProof(x, x.proof); x.edited.contents = true; });
+  patchBox(id, x => { x.proof = fn(x.proof.slice()); x.row.contents = joinProof(x, x.proof); x.edited.contents = true; handFixed(x); });
+}
+/* Contents fixed by hand stay as they are through every later read, so what they were fixed against is noted: the
+   box's photos and note then. A line only a newer photo gives, or a changed note, is flagged (readBox) until the
+   contents are fixed here again. */
+function handFixed(x) {
+  x.editBase = { photos: x.photos.slice(), note: x.note || '' };
+  x.flags = (x.flags || []).filter(f => !/^NOT IN CONTENTS — |^NOTE CHANGED AFTER THE CONTENTS/.test(f));
 }
 /* "No (TOTAL)": the box logs each item as scanned, without the count. The counts are kept, so it can switch back. */
 const noTotal = line => String(line).replace(/\s*\(\d+\s*TOTAL\)\s*$/i, '');
@@ -2185,16 +2238,20 @@ function cardHtml(b) {
       <div class="f wide"><label for="no-${b.id}">Note for Claude</label><input id="no-${b.id}" data-field="note" value="${esc(b.note)}" placeholder="e.g. 10 of the green, 5 of the pink" autocomplete="off" style="text-transform:none"><div class="note-phrases">${notePhrases.map((p, i) => `<button type="button" class="btn small" data-act="notephrase" data-phrase="${i}">${p}</button>`).join('')}</div></div>
       <div class="f wide"><label for="co-${b.id}">Contents</label><textarea id="co-${b.id}" data-field="contents" spellcheck="false">${esc(row.contents)}</textarea></div>
     </div></div>`;
-  const proof = (b.proof || []).filter(c => c.photos && c.photos.length);
-  const allProof = b.proof || [];
+  // Every inside photo of the box shows once: next to its line (the first 4 of a line), or in a row below — one on no
+  // line, a 5th of a line, or one added after the contents were fixed by hand — so each can be opened, moved or removed.
+  const own = new Set(b.photos), onLine = c => (c.photos || []).filter(id => own.has(id)).slice(0, 4);
+  const allProof = b.proof || [], proof = allProof.filter(c => onLine(c).length);
+  const drawn = new Set(allProof.flatMap(onLine)), loose = items.filter(p => !drawn.has(p.id));
+  const looseHtml = loose.length ? `<div class="thumbs">${loose.map(p => thumbHtml(p.id)).join('')}</div>` : '';
   if (allProof.length && joinProof(b, allProof) === row.contents) h += `<div class="lines"><div class="muted">Photo proof — each contents line next to its photos. ${b.noTotals ? '' : 'Fix a count with + / −; '}two lines that are one item: “Same as above”.</div>` +
-    allProof.map((c, i) => `<div class="line"><span>${esc(b.noTotals ? noTotal(c.line) : c.line)}<span class="line-tools">${b.noTotals ? '' : `<button type="button" class="btn small" data-act="lineqty" data-i="${i}" data-d="-1" aria-label="One fewer" ${lineQty(c.line) <= 1 ? 'disabled' : ''}>−</button><input type="number" min="1" inputmode="numeric" data-act="lineqty-input" data-i="${i}" value="${lineQty(c.line)}" aria-label="Count for ${esc(noTotal(c.line))}"><button type="button" class="btn small" data-act="lineqty" data-i="${i}" data-d="1" aria-label="One more">+</button>`}${i ? `<button type="button" class="btn small" data-act="linesame" data-i="${i}">Same as above</button>` : ''}</span></span><span class="thumbs">${(c.photos || []).slice(0, 4).map(thumbHtml).join('')}</span></div>`).join('') + (items.some(p => !allProof.some(c => (c.photos || []).includes(p.id))) ? `<div class="thumbs">${items.filter(p => !allProof.some(c => (c.photos || []).includes(p.id))).map(p => thumbHtml(p.id)).join('')}</div>` : '') + `</div>`;
+    allProof.map((c, i) => `<div class="line"><span>${esc(b.noTotals ? noTotal(c.line) : c.line)}<span class="line-tools">${b.noTotals ? '' : `<button type="button" class="btn small" data-act="lineqty" data-i="${i}" data-d="-1" aria-label="One fewer" ${lineQty(c.line) <= 1 ? 'disabled' : ''}>−</button><input type="number" min="1" inputmode="numeric" data-act="lineqty-input" data-i="${i}" value="${lineQty(c.line)}" aria-label="Count for ${esc(noTotal(c.line))}"><button type="button" class="btn small" data-act="lineqty" data-i="${i}" data-d="1" aria-label="One more">+</button>`}${i ? `<button type="button" class="btn small" data-act="linesame" data-i="${i}">Same as above</button>` : ''}</span></span><span class="thumbs">${onLine(c).map(thumbHtml).join('')}</span></div>`).join('') + looseHtml + `</div>`;
   else if (proof.length) h += `<div class="lines"><div class="muted">Photo proof — each contents line next to its photos</div>` +
-    proof.map(c => `<div class="line"><span>${esc(c.line)}</span><span class="thumbs">${c.photos.slice(0, 4).map(thumbHtml).join('')}</span></div>`).join('') + `</div>`;
+    proof.map(c => `<div class="line"><span>${esc(c.line)}</span><span class="thumbs">${onLine(c).map(thumbHtml).join('')}</span></div>`).join('') + looseHtml + `</div>`;
   else if (items.length) h += `<div class="thumbs">${items.map(p => thumbHtml(p.id)).join('')}</div>`;
   h += `<div class="card-actions">${b.sendError ? `<div class="err">Automatic send failed: ${esc(b.sendError)}. This box is held; fix it and tap Send.</div>` : ''}
     ${vs === 'ready' && !S.busy ? '<button type="button" class="btn primary card-primary" data-act="send1">Send to sheet</button>' : ''}
-    ${vs === 'check' ? '<button type="button" class="btn tape card-primary" data-act="ok">Looks good</button>' : ''}
+    ${vs === 'check' || ((vs === 'sent' || vs === 'dirty') && b.flags.some(f => /^NOT IN CONTENTS — |^NOTE CHANGED AFTER THE CONTENTS/.test(f))) ? '<button type="button" class="btn tape card-primary" data-act="ok">Looks good</button>' : ''}
     ${vs === 'dirty' ? '<button type="button" class="btn tape card-primary" data-act="upd">Update sheet row</button>' : ''}
     <div class="card-pair"><button type="button" class="btn" data-act="cam">+ Camera</button><button type="button" class="btn" data-act="print" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>${S.printing.has(b.id) ? 'Printing…' : 'Print label'}</button></div>
     <div class="card-more"><div class="more-label">MORE</div><div class="row-actions">
@@ -2281,6 +2338,8 @@ function renderBar() {
   btn.disabled = !mode;
   btn.classList.toggle('done', !mode && !S.busy && sentToday);
   btn.dataset.mode = mode;
+  // Ready boxes that would go by themselves, but the watch list couldn't load yet: the bar says why they wait (autoSend).
+  $('#watchMsg').hidden = !(mode === 'send' && S.autoSend && !Array.isArray(S.watch) && S.watchFailed && S.cfg.url && S.cfg.token);
 }
 const bottomBar = $('.bar');
 const sizeBottomBar = () => document.documentElement.style.setProperty('--bar-gap', `${Math.ceil(bottomBar.getBoundingClientRect().height)}px`);
@@ -2367,13 +2426,14 @@ document.addEventListener('click', e => {
   switch (a.dataset.act) {
     case 'toggle': S.expanded.has(id) ? S.expanded.delete(id) : (S.expanded.add(id), loadPics(b)); render(); break;
     case 'inv': patchBox(id, x => { x.row.invoice = !x.row.invoice; x.edited.invoice = true; }); break;
-    case 'ok': patchBox(id, x => { x.ok = true; }); break;
+    case 'ok': patchBox(id, x => { x.ok = true; if (x.sheetRow) handFixed(x); }); break;   // in the sheet: the contents stand as they are against these photos and note
     case 'reread': releaseCurrent(id); S.held.delete(id); queueRead(id, { effort: 'high', careful: true, waiting: true }); break;   // careful mode applies to this read only
     case 'cam': openCamera(id); break;
     case 'send1':
       // The box in progress: finish it; a note typed since its read is read first (it then goes by itself when clean).
-      if (hasPendingEdit(id)) { const f = card.querySelector('[data-field]:focus'); if (f) f.blur(); if (b.photos.length && (b.note || '') !== ((b.read || {}).note || '')) queueRead(id); render(); break; }
-      if (releaseCurrent(id) && (b.note || '') !== ((b.read || {}).note || '')) { queueRead(id, { waiting: true }); render(); break; }
+      // The tap is kept: it goes once that read is Ready, whatever the auto-send setting (autoSend).
+      if (hasPendingEdit(id)) { const f = card.querySelector('[data-field]:focus'); if (f) f.blur(); if (b.photos.length && (b.note || '') !== ((b.read || {}).note || '')) { S.sendAfter.set(id, watchHits(b).join(' · ')); queueRead(id); } render(); break; }
+      if (releaseCurrent(id) && (b.note || '') !== ((b.read || {}).note || '')) { S.sendAfter.set(id, watchHits(b).join(' · ')); queueRead(id, { waiting: true }); render(); break; }
       planSend([b]); break;
     case 'resend':
       patchBox(id, x => { x.sheetRow = null; x.sentCells = null; x.wrongRow = false; x.status = 'read'; x.ok = true; x.photosLinked = false; delete x.sendTry; })
@@ -2413,7 +2473,7 @@ function saveFieldRaw(id, field, value) {
   if (field === 'note') {
     patchBox(id, x => { x.note = v; }).then(() => { const now = S.boxes.get(id); if (now && now.photos.length && id !== S.current && !S.sending.has(id) && (now.note || '') !== ((now.read || {}).note || '')) queueRead(id, { noteOnly: !!now.sheetRow }); });
   }
-  else patchBox(id, x => { x.row[field] = v; x.edited[field] = true; });
+  else patchBox(id, x => { x.row[field] = v; x.edited[field] = true; if (field === 'contents') handFixed(x); });
 }
 document.addEventListener('input', e => {
   const f = e.target.closest('[data-field]'); if (!f) return;
@@ -2439,6 +2499,7 @@ document.addEventListener('change', e => {
   const key = editKey(card.dataset.id, field); clearTimeout(editTimers.get(key)); editTimers.delete(key);
   if (field === 'note') {
     const id = card.dataset.id, b = S.boxes.get(id), was = b ? (b.note || '') : '';
+    if (b) b.note = v.trim();                        // at once: patchBox runs later, and the checks below need the new note
     patchBox(id, x => { x.note = v.trim(); });
     const ta = $('#curNote');                        // the box in progress: its note box shows the card's note at once
     if (id === S.current && ta.dataset.box === id) { ta.value = v.trim(); ta.dataset.dirty = ''; }
@@ -2452,10 +2513,10 @@ document.addEventListener('change', e => {
     return;
   }
   v = normalField(field, v);
-  patchBox(card.dataset.id, x => { x.row[field] = v; x.edited[field] = true; });
+  patchBox(card.dataset.id, x => { x.row[field] = v; x.edited[field] = true; if (field === 'contents') handFixed(x); });
 });
 async function deleteBox(id) {
-  const b = S.boxes.get(id); S.confirmDel = null; if (!b) return;
+  const b = S.boxes.get(id); S.confirmDel = null; S.sendAfter.delete(id); if (!b) return;
   if (b.sheetRow) ls.set('goneRows', JSON.stringify([...goneRows(), String(b.sheetRow)].slice(-500)));   // its row stays in the sheet: don't bring the card back
   for (const pid of b.photos) await dropPhoto(pid);
   await delBoxDb(id); S.boxes.delete(id); trkIdx = null; S.expanded.delete(id); render();
