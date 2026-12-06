@@ -8,8 +8,11 @@ const PAGE_WAIT = 3000;
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });
+// Only this app's own older copies go (its name with another version number): the TEST app (cache intake-test-v…,
+// tools/make_test_build.py) is served from this same web origin, whose caches every page on it shares.
+const MINE = k => k !== CACHE && k.replace(/\d+$/, '') === CACHE.replace(/\d+$/, '');
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(MINE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', e => {
   const req = e.request;
