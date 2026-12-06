@@ -1,0 +1,37 @@
+{
+ "key": "send",
+ "seed": 5,
+ "backend": "v11",
+ "cacheKeep": false,
+ "invariant": "I5_wrong_text",
+ "detail": "the app asks \"Box #3: its tracking (TBA100005104744) has no number, so the sheet can’t check for a repeat. Look at its day in the sheet first: if it is this box (it\", but tracking TBA100005104744 is a real number",
+ "step": 5,
+ "shrink": "11 replays",
+ "ops": [
+  {
+   "op": "arm",
+   "match": "append",
+   "fate": "lose",
+   "n": 1
+  },
+  {
+   "op": "box",
+   "b": 1,
+   "kind": "clean",
+   "trk": "tba",
+   "photos": 1
+  },
+  {
+   "op": "officeClear",
+   "b": 1
+  },
+  {
+   "op": "wait",
+   "ms": 31000
+  },
+  {
+   "op": "resolve",
+   "b": 1
+  }
+ ]
+}

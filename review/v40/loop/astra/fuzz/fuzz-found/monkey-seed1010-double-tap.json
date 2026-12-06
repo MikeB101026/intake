@@ -1,0 +1,138 @@
+{
+ "key": "monkey",
+ "version": 2,
+ "seed": 1010,
+ "backend": "ids",
+ "steps": 90,
+ "skip": [
+  "hang",
+  "writes:race",
+  "tap-effect:check-bar-shows-nothing",
+  "tap-effect:state-button-dead:keep",
+  "double-tap:attach-hint",
+  "double-tap:notthis",
+  "double-tap:keep",
+  "tap-effect:photo-viewer",
+  "writes:update-without-tap",
+  "tap-effect:check-bar-filter"
+ ],
+ "violation": {
+  "invariant": "double-tap",
+  "sig": "double-tap:ok-then-send1",
+  "detail": "a double tap on \"Looks good\" (card mkr1jj) sent box mkr1jj (DWAYNE THOMPSON) to the sheet: after the first tap, \"Send to sheet\" was under the finger, and auto-send is off [append request, step 11, last tap [ok] \"Looks good\" on card mkr1jj]"
+ },
+ "firstSeenAtStep": 68,
+ "shrunkFrom": 69,
+ "shrinkRuns": 18,
+ "shrinkComplete": false,
+ "replaysTheSame": true,
+ "ops": [
+  {
+   "op": "typeread",
+   "dt": 1600,
+   "field": "weight",
+   "text": "3"
+  },
+  {
+   "op": "busy",
+   "dt": 50,
+   "what": "insert",
+   "u": 0.3300856912974268,
+   "v": 0.4997724655549973,
+   "mine": true,
+   "then": "camcard",
+   "u2": 0.5267729288898408,
+   "v2": 0.43790773511864245,
+   "text": "7",
+   "anyDay": 0.6946186909917742
+  },
+  {
+   "op": "field",
+   "dt": 50,
+   "box": 0.6828968501649797,
+   "field": "note",
+   "text": "\"><svg onload=window.__mkX=1>",
+   "how": "keys",
+   "then": "tab",
+   "ready": false,
+   "nudge": false
+  },
+  {
+   "op": "office",
+   "dt": 800,
+   "what": "type",
+   "u": 0.37305763247422874,
+   "v": 0.5887575191445649,
+   "mine": true,
+   "anyDay": 0.873394742840901
+  },
+  {
+   "op": "busy",
+   "dt": 2600,
+   "what": "weight",
+   "u": 0.4957724323030561,
+   "v": 0.5771281300112605,
+   "mine": true,
+   "then": "camcard",
+   "u2": 0.8705189586617053,
+   "v2": 0.3612348730675876,
+   "text": "12",
+   "anyDay": 0.9562049796804786
+  },
+  {
+   "op": "photo",
+   "dt": 2600,
+   "via": "next",
+   "files": {
+    "n": 1,
+    "label": true
+   }
+  },
+  {
+   "op": "rotate",
+   "dt": 150,
+   "w": 375,
+   "h": 915
+  },
+  {
+   "op": "tap",
+   "dt": 50,
+   "u": 0.7388308381196111,
+   "v": 0.18208612874150276,
+   "files": {
+    "n": 1,
+    "label": true
+   }
+  },
+  {
+   "op": "state",
+   "dt": 31000,
+   "act": "attach",
+   "u": 0.5063456168863922,
+   "accept": true
+  },
+  {
+   "op": "card",
+   "dt": 150,
+   "box": 0.8345339198131114,
+   "u": 0.38037591706961393,
+   "nudge": false,
+   "act": "toggle"
+  },
+  {
+   "op": "lb",
+   "dt": 50,
+   "what": "kind",
+   "u": 0.1892237109132111,
+   "v": 0.9201485614757985
+  },
+  {
+   "op": "dbl",
+   "dt": 2600,
+   "act": "ok",
+   "u": 0.6885042155627161,
+   "gap": 300,
+   "accept": true
+  }
+ ]
+}

@@ -1,0 +1,43 @@
+{
+ "key": "send",
+ "seed": 903,
+ "backend": "v10",
+ "cacheKeep": false,
+ "invariant": "I5_dead_end",
+ "detail": "box ZQ001 (#3, \"CONFIRM ITS ROW\") is in MAIN LOG (MBS) row 9, but its card's row list does not offer that row (that row carries the code of another phone's card; backend v11)",
+ "step": 7,
+ "shrink": "a story built by hand from stage-1 wait_taken (the same steps the generator tells as a story)",
+ "ops": [
+  {
+   "op": "box",
+   "b": 1,
+   "kind": "clean",
+   "trk": "tba",
+   "photos": 2
+  },
+  {
+   "op": "wait",
+   "ms": 3000
+  },
+  {
+   "op": "deploy",
+   "to": "v11"
+  },
+  {
+   "op": "deploy",
+   "to": "setup"
+  },
+  {
+   "op": "otherClaim",
+   "b": 1
+  },
+  {
+   "op": "wait",
+   "ms": 65000
+  },
+  {
+   "op": "resolve",
+   "b": 1
+  }
+ ]
+}

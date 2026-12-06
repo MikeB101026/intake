@@ -1,0 +1,45 @@
+{
+ "key": "photos",
+ "seed": 9101,
+ "config": {
+  "backend": "v11",
+  "autoSend": true,
+  "swap": false,
+  "noTwins": false,
+  "noOwnDelete": false
+ },
+ "invariant": "attach-unlinked",
+ "step": 17,
+ "detail": "after healing, box E1 attached by the operator at step 17: photo #1 (202x150, label) of box E1 [mxcau9pyhngivjmex1]; Drive files of it: [\"GSF000002drivefileidxxxxxxxx\"]; the box's own rows: [103] linking [[]]; card {\"state\":\"ok\",\"why\":\"\",\"row\":103,\"linked\":true,\"savedIds\":19,\"rowLinkIds\":15} — in Drive but not linked on the row it was attached to; 19 of its photos wait; the card says: \" #4BAKER LTD…0101 · 11 lb · XPO ChangedLLL Customer Tracking # Weight (lb) InvoiceNO INVOICE Shipper / origin Note for ClaudeDamaged boxCount by colourOpened by customs ContentsITEM 2 (1 TOTAL) /// ITEM 19 (1 TOTAL) /// ITEM 20 (1 TOTAL) /// ITEM 21 (1 TOTAL) /// ITEM 22 (1 TOTAL) /// ITEM 23 (1 TOT\"",
+ "firstSeen": {
+  "step": 40,
+  "detail": "after healing, box E1 attached by the operator at step 40: photo #1 (202x150, label) of box E1 [mxc8zw4jdcsrnwoczr]; Drive files of it: [\"GSF000010drivefileidxxxxxxxx\"]; the box's own rows: [104] linking [[]]; card {\"state\":\"ok\",\"why\":\"\",\"row\":104,\"linked\":true,\"savedIds\":2,\"rowLinkIds\":2} — in Drive but not linked on the row it was attached to; 2 of its photos wait; the card says: \" #4BAKER LTD…0101 · 11 lb · XPO ChangedL Customer Tracking # Weight (lb) InvoiceNO INVOICE Shipper / origin Note for ClaudeDamaged boxCount by colourOpened by customs ContentsITEM 33 (1 TOTAL) Photo proof — each contents line next to its photos. Fix a count with + / −; two lines that are one item: “\"",
+  "ops": 40
+ },
+ "shrunk": {
+  "runs": 30,
+  "complete": false,
+  "ms": 281052,
+  "from": 25
+ },
+ "replay": "FUZZ_REPLAY=tests/fuzz-found/photos-seed9101-attach-unlinked.json node tests/v40_fuzz_photos.js",
+ "ops": [
+  { "op": "reload" },
+  { "op": "box", "via": "quick", "ent": "E0", "photos": [ { "n": 0, "w": 200, "h": 150, "kind": "label", "label": { "customer": "CORAL INC", "tracking": "DELIVERED BY XPO", "weight": "10", "shipper": "XPO" } } ], "end": "done" },
+  { "op": "officeType", "ent": "F0", "cells": [ "ACME CO", "DELIVERED BY XPO", "1", "300", "XPO", "NO INVOICE", "TABLES 0 (1 TOTAL)" ], "style": "v40" },
+  { "op": "otherAppend", "ent": "F1", "cells": [ "CORAL INC", "DELIVERED BY XPO", "1", "207", "XPO", "NO INVOICE", "CHAIRS 1 (1 TOTAL)" ], "style": "v40", "twinOf": "E0" },
+  { "op": "sync" },
+  { "op": "box", "via": "phone", "ent": "E1", "photos": [ { "n": 1, "w": 202, "h": 150, "kind": "label", "label": { "customer": "BAKER LTD", "tracking": "DELIVERED BY XPO BOL: 55450101", "weight": "11", "shipper": "XPO" } }, { "n": 2, "w": 204, "h": 150, "kind": "item" } ], "end": "none" },
+  { "op": "send", "ent": "E0" },
+  { "op": "sync" },
+  { "op": "officeInsert", "ent": "F0" },
+  { "op": "officeCopy", "ent": "E0" },
+  { "op": "officeDelete", "ent": "E0" },
+  { "op": "officeCutRow", "ent": "E0" },
+  { "op": "box", "via": "quick", "ent": "E4", "photos": [ { "n": 17, "w": 234, "h": 150, "kind": "label", "label": { "customer": "CORAL INC", "tracking": "TBA700009101004", "weight": "14", "shipper": "AMAZON" } }, { "n": 18, "w": 236, "h": 150, "kind": "label", "label": { "customer": "CORAL INC", "tracking": "TBA700009101004", "weight": "14", "shipper": "AMAZON" } }, { "n": 19, "w": 238, "h": 150, "kind": "item" }, { "n": 20, "w": 240, "h": 150, "kind": "item" }, { "n": 21, "w": 242, "h": 150, "kind": "item" }, { "n": 22, "w": 244, "h": 150, "kind": "item" }, { "n": 23, "w": 246, "h": 150, "kind": "item" }, { "n": 24, "w": 248, "h": 150, "kind": "item" }, { "n": 25, "w": 250, "h": 150, "kind": "item" }, { "n": 26, "w": 252, "h": 150, "kind": "item" }, { "n": 27, "w": 254, "h": 150, "kind": "item" }, { "n": 28, "w": 256, "h": 150, "kind": "item" }, { "n": 29, "w": 258, "h": 150, "kind": "item" }, { "n": 30, "w": 260, "h": 150, "kind": "item" }, { "n": 31, "w": 262, "h": 150, "kind": "item" }, { "n": 32, "w": 264, "h": 150, "kind": "item" } ], "end": "done" },
+  { "op": "kill", "what": "photos", "ent": "E1", "photos": [ { "n": 33, "w": 266, "h": 150, "kind": "item" } ], "processed": true },
+  { "op": "officeSort", "cols": 8 },
+  { "op": "race", "ent": "E0", "photos": [ { "n": 34, "w": 268, "h": 150, "kind": "item" } ], "then": [ { "op": "del", "ent": "E0", "taps": 2 } ] },
+  { "op": "sync" }
+ ]
+}

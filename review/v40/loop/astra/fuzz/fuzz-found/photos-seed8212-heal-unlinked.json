@@ -1,0 +1,31 @@
+{
+ "key": "photos",
+ "seed": 8212,
+ "config": {
+  "backend": "v10",
+  "autoSend": true,
+  "swap": true,
+  "noTwins": false,
+  "noOwnDelete": false
+ },
+ "invariant": "heal-unlinked",
+ "step": 3,
+ "detail": "after healing (online, retries run, queues empty, every card that asked answered) photo #24 (248x150, label) of box E3 [mxcanyc4csg0842uyf]; Drive files of it: []; the box's own rows: [100] linking [[\"GSF000001drivefileidxxxxxxxx\"]]; card {\"state\":\"legacy\",\"why\":\"\",\"row\":100,\"linked\":false,\"savedIds\":0,\"rowLinkIds\":0} — never saved to Drive; 1 of its photos wait; the card says: \" #1BAKER LTD…1203 · 13 lb · XPO ✓ Row 100CONFIRM ITS ROWSent before the sheet kept box codes (it was row 100). Its photos and changes wait until you confirm its row.This is its row…Check before sendingSame tracking as box #2 on 06 DEC 2026 — same box photographed twice? Keep one.L Customer Tracking # Weight (lb) InvoiceNO INVOICE Shipper / origin Note for ClaudeDamaged boxCount by colourOpened by \" buttons [\"toggle\",\"attach\",\"inv\",\"notephrase\",\"notephrase\",\"notephrase\",\"cam\",\"print\",\"reread\",\"totals\",\"printn\",\"del\"]",
+ "firstSeen": {
+  "step": 40,
+  "detail": "after healing (online, retries run, queues empty, every card that asked answered) photo #0 (200x150, label) of box E0 [mxc8a0qk7a276ukpk0]; Drive files of it: []; the box's own rows: [101] linking [[\"GSF000016drivefileidxxxxxxxx\"]]; card {\"state\":\"legacy\",\"why\":\"\",\"row\":100,\"linked\":false,\"savedIds\":0,\"rowLinkIds\":0} — never saved to Drive; 6 of its photos wait; the card says: \" #1BAKER LTD…2000 · 10 lb · AMAZON ChangedCONFIRM ITS ROWSent before the sheet kept box codes (it was row 100). Its photos and changes wait until you confirm its row.This is its row…Check before sendingSame tracking as box #66 on 06 DEC 2026 — same box photographed twice? Keep one.L Customer Tracking # Weight (lb) InvoiceNO INVOICE Shipper / origin Note for ClaudeDamaged boxCount by colourOpened b\" buttons [\"toggle\",\"attach\",\"inv\",\"notephrase\",\"notephrase\",\"notephrase\",\"lineqty-input\",\"lineqty\",\"lineqty-input\",\"lineqty\",\"linesame\",\"lineqty-input\",\"lineqty\",\"linesame\",\"lineqty-input\",\"lineqty\",\"linesame\",\"lineqty-input\",\"lineqty\",\"linesame\",\"cam\",\"print\",\"reread\",\"totals\",\"printn\",\"del\"]",
+  "ops": 40
+ },
+ "shrunk": {
+  "runs": 41,
+  "complete": true,
+  "ms": 218044,
+  "from": 40
+ },
+ "replay": "FUZZ_REPLAY=tests/fuzz-found/photos-seed8212-heal-unlinked.json node tests/v40_fuzz_photos.js",
+ "ops": [
+  { "op": "box", "via": "gallery", "ent": "E3", "photos": [ { "n": 24, "w": 248, "h": 150, "kind": "label", "label": { "customer": "BAKER LTD", "tracking": "DELIVERED BY XPO BOL: 55461203", "weight": "13", "shipper": "XPO" } } ], "end": "finish" },
+  { "op": "deploy", "to": "v11" },
+  { "op": "otherClaim", "k": 0, "photo": { "n": 27, "w": 254, "h": 150, "kind": "item" } }
+ ]
+}

@@ -1,0 +1,39 @@
+{
+ "key": "send",
+ "seed": 111,
+ "backend": "v11off",
+ "cacheKeep": true,
+ "invariant": "I5_untold_moved",
+ "detail": "box ZQ002 (#4, vendor, its try disturbed, held: wait-weak) is not in the sheet, auto-send does not send it, and nothing on the screen says why (backend v11off; card: Ready; notice: \"\")",
+ "step": 38,
+ "shrink": "68 replays; the minimal list breaks it as I5_untold_wait: box ZQ004 (#3, bol, held: wait-weak) is not in the sheet, auto-send does not send it, and nothing on the screen says why (backend v11off; card: Ready; notice: \"\")",
+ "ops": [
+  {
+   "op": "arm",
+   "match": "append",
+   "fate": "drop",
+   "n": 1
+  },
+  {
+   "op": "box",
+   "b": 4,
+   "kind": "clean",
+   "trk": "bol",
+   "photos": 1
+  },
+  {
+   "op": "offline",
+   "on": true
+  },
+  {
+   "op": "box",
+   "b": 6,
+   "kind": "clean",
+   "trk": "vendor",
+   "photos": 1
+  },
+  {
+   "op": "bar"
+  }
+ ]
+}

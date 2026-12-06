@@ -1,0 +1,74 @@
+{
+ "test": "v40_fuzz_rows",
+ "cfg": {
+  "seed": 3,
+  "mode": "v11",
+  "autoSend": false,
+  "twins": false
+ },
+ "invariant": "write-foreign",
+ "severity": "high",
+ "message": "photo save (photosId) made for box:box01 wrote AV–BJ of row 100, which is a row typed by hand (hand:h1) (BOLT LLC | 1Z999AA10000000102 | 1 | 22 | UPS | NO INVOICE | WIDGET Q2 (1 TOTAL))",
+ "foundAtStep": 8,
+ "note": "shrunk from 9 to 5 operations in 24 replays",
+ "ops": [
+  {
+   "op": "arm",
+   "what": "lose",
+   "on": "append"
+  },
+  {
+   "op": "newBox",
+   "id": "box01",
+   "cells": [
+    "BOLT LLC",
+    "1Z999AA10000000101",
+    "1",
+    "21",
+    "UPS",
+    "NO INVOICE",
+    "WIDGET Q1 (1 TOTAL)"
+   ],
+   "photos": [
+    {
+     "pid": "box01p0",
+     "w": 800,
+     "h": 300,
+     "kind": "label"
+    },
+    {
+     "pid": "box01p1",
+     "w": 796,
+     "h": 300,
+     "kind": "item",
+     "item": "WIDGET Q1"
+    }
+   ]
+  },
+  {
+   "op": "send",
+   "ent": "box:box01",
+   "dlg": true
+  },
+  {
+   "op": "clearRow",
+   "ent": "box:box01"
+  },
+  {
+   "op": "typeInto",
+   "at": "empty:e1",
+   "typed": {
+    "id": "h1",
+    "cells": [
+     "BOLT LLC",
+     "1Z999AA10000000102",
+     "1",
+     "22",
+     "UPS",
+     "NO INVOICE",
+     "WIDGET Q2 (1 TOTAL)"
+    ]
+   }
+  }
+ ]
+}

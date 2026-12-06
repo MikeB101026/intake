@@ -1,0 +1,39 @@
+{
+ "key": "send",
+ "seed": 113,
+ "backend": "v11",
+ "cacheKeep": false,
+ "invariant": "I2_twice_moved",
+ "detail": "box ZQ024 (#29) was written again (backend v10): MARC row 29, and it already was in MARC row 28",
+ "step": 97,
+ "shrink": "42 replays; the minimal list breaks it as I2_twice_wait: box ZQ024 (#4) was written again (backend v10): MAIN LOG (MBS) row 11, and it already was in MAIN LOG (MBS) row 10",
+ "ops": [
+  {
+   "op": "box",
+   "b": 23,
+   "kind": "clean",
+   "trk": "vendor",
+   "photos": 1
+  },
+  {
+   "op": "arm",
+   "match": "append",
+   "fate": "park",
+   "n": 1,
+   "then": "lose",
+   "exec": "late"
+  },
+  {
+   "op": "box",
+   "b": 24,
+   "kind": "clean",
+   "trk": "dupBox",
+   "photos": 1,
+   "dup": 23
+  },
+  {
+   "op": "deploy",
+   "to": "v10"
+  }
+ ]
+}

@@ -1,0 +1,39 @@
+{
+ "key": "reads",
+ "fmt": 2,
+ "seed": 7124,
+ "backend": "11off",
+ "autoSend": false,
+ "alwaysHigh": false,
+ "invariant": "I5-edit-lost:totals",
+ "message": "box #1(k0): contents was typed by hand as \"ITEM 2 (5 TOTAL) ///\\nITEM 3 (1 TOTAL)\" and now reads \"ITEM 2 ///\\nITEM 3\" (after 2 taps on No/Add (TOTAL); it should read \"ITEM 2 (5 TOTAL) ///\\nITEM 3 (1 TOTAL)\")",
+ "skip": "I10-photo-on-line,I1-identical:verify:full-read,I1-identical:verify:labels-grew,I2-paid-on-unload,I7-read-while-shooting,I5-stale:weight,I1-identical:classify:slow-sort,I4-liveness:offline-stays,I4-liveness:sheet-check-dead,I1-identical:main:during-read,I1-identical:merge:during-read,I1-identical:label:during-read,I5-office-fix,I5-edit-lost:weight-typed,I4-liveness:shots-unread",
+ "shrunk": true,
+ "shrinkTries": 11,
+ "from": "totals.json",
+ "ops": [
+  {
+   "op": "phone",
+   "back": true,
+   "n": 3,
+   "kind": "item"
+  },
+  {
+   "op": "finish"
+  },
+  {
+   "op": "edit",
+   "box": 0,
+   "field": "contents",
+   "value": "ITEM 2 (5 TOTAL) ///\nITEM 3 (1 TOTAL)"
+  },
+  {
+   "op": "totals",
+   "box": 0
+  },
+  {
+   "op": "totals",
+   "box": 0
+  }
+ ]
+}

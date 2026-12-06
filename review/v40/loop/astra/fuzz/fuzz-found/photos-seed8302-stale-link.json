@@ -1,0 +1,42 @@
+{
+ "key": "photos",
+ "seed": 8302,
+ "config": {
+  "backend": "v11off",
+  "autoSend": true,
+  "swap": true,
+  "noTwins": false,
+  "noOwnDelete": false
+ },
+ "invariant": "stale-link",
+ "step": 14,
+ "detail": "after healing, row 101 of E10 still links LABEL 1 = photo #43 (Drive GSF000001drivefileidxxxxxxxx), which the operator moved to M11 at step 12; the card: \" #3BAKER LTD…2010 · 20 lb · AMAZON ✓ Row 101\"",
+ "firstSeen": {
+  "step": 40,
+  "detail": "after healing, row 106 of E10 still links LABEL 1 = photo #43 (Drive GSF000025drivefileidxxxxxxxx), which the operator moved to M11 at step 38; the card: \" #11BAKER LTD…2010 · 20 lb · AMAZON ✓ Row 106\"",
+  "ops": 40
+ },
+ "shrunk": {
+  "runs": 23,
+  "complete": false,
+  "ms": 161707,
+  "from": 40
+ },
+ "replay": "FUZZ_REPLAY=tests/fuzz-found/photos-seed8302-stale-link.json node tests/v40_fuzz_photos.js",
+ "ops": [
+  { "op": "deploy", "to": "v11" },
+  { "op": "officeEdit", "ent": "E3", "weight": 846 },
+  { "op": "officeOverwrite", "ent": "E3", "newEnt": "O1", "cells": [ "CORAL INC", "TBA700008302901", "1", "207", "AMAZON", "NO INVOICE", "CHAIRS 1 (1 TOTAL)" ] },
+  { "op": "reload" },
+  { "op": "box", "via": "quick", "ent": "E8", "photos": [ { "n": 36, "w": 272, "h": 150, "kind": "label", "label": { "customer": "CORAL INC", "tracking": "DELIVERED BY XPO", "weight": "18", "shipper": "XPO" } }, { "n": 37, "w": 274, "h": 150, "kind": "item" }, { "n": 38, "w": 276, "h": 150, "kind": "item" }, { "n": 39, "w": 278, "h": 150, "kind": "item" }, { "n": 40, "w": 280, "h": 150, "kind": "item" }, { "n": 41, "w": 282, "h": 150, "kind": "item" } ], "end": "done" },
+  { "op": "barTap" },
+  { "op": "net", "mode": "lost" },
+  { "op": "box", "via": "phone", "ent": "E9", "photos": [ { "n": 42, "w": 284, "h": 150, "kind": "label", "label": { "customer": "BAKER LTD", "tracking": "DELIVERED BY XPO", "weight": "19", "shipper": "XPO" } } ], "end": "finish" },
+  { "op": "officeType", "ent": "F3", "cells": [ "ACME CO", "DELIVERED BY XPO", "1", "309", "XPO", "NO INVOICE", "TABLES 3 (1 TOTAL)" ], "style": "v40" },
+  { "op": "box", "via": "phone", "ent": "E10", "photos": [ { "n": 43, "w": 286, "h": 150, "kind": "label", "label": { "customer": "BAKER LTD", "tracking": "TBA700008302010", "weight": "20", "shipper": "AMAZON" } } ], "end": "none" },
+  { "op": "finish" },
+  { "op": "decide", "ent": "E2", "how": "office", "wrong": false, "resend": false },
+  { "op": "lbMove", "photo": 43, "to": "new", "newEnt": "M11" },
+  { "op": "race", "ent": "E6", "photos": [ { "n": 46, "w": 292, "h": 150, "kind": "item" } ], "then": [ { "op": "camCard", "ent": "E6", "photos": [ { "n": 44, "w": 288, "h": 150, "kind": "item" }, { "n": 45, "w": 290, "h": 150, "kind": "item" } ], "end": "close" } ] }
+ ]
+}

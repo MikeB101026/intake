@@ -1,0 +1,51 @@
+{
+ "key": "photos",
+ "seed": 7118,
+ "config": {
+  "backend": "v11",
+  "autoSend": true,
+  "swap": false,
+  "noTwins": false,
+  "noOwnDelete": false
+ },
+ "invariant": "silent-wait",
+ "step": 24,
+ "detail": "after healing 3 kept photo(s) of box E1 are not linked on its own row 102 (linked: 15) and its card says nothing of it: \" #2BAKER LTD…YXPO · 11 lb · XPO ChangedCheck before sendingNo label photo — add one or type the row.No label photo Customer Tracking # Weight (lb) InvoiceNO INVOICE Shipper / origin Note for ClaudeDamaged boxCount by colourOpened by customs ContentsITEM 18 (1 TOTAL) /// ITEM 21 (1 TOTAL) /// ITEM 22\" … \"✓ In the sheet at row 102 · photos linked in AV–BJ.\"; bar \"Update 2 changed rows\"",
+ "firstSeen": {
+  "step": 24,
+  "detail": "after healing 3 kept photo(s) of box E1 are not linked on its own row 102 (linked: 15) and its card says nothing of it: \" #2BAKER LTD…YXPO · 11 lb · XPO ChangedCheck before sendingNo label photo — add one or type the row.No label photo Customer Tracking # Weight (lb) InvoiceNO INVOICE Shipper / origin Note for ClaudeDamaged boxCount by colourOpened by customs ContentsITEM 18 (1 TOTAL) /// ITEM 21 (1 TOTAL) /// ITEM 22\" … \"✓ In the sheet at row 102 · photos linked in AV–BJ.\"; bar \"Update 2 changed rows\"",
+  "ops": 24
+ },
+ "shrunk": {
+  "runs": 0,
+  "complete": false,
+  "ms": 0
+ },
+ "replay": "FUZZ_REPLAY=tests/fuzz-found/photos-seed7118-silent-wait.json node tests/v40_fuzz_photos.js",
+ "ops": [
+  { "op": "net", "mode": "drop" },
+  { "op": "box", "via": "gallery", "ent": "E0", "photos": [ { "n": 0, "w": 200, "h": 150, "kind": "label", "label": { "customer": "BAKER LTD", "tracking": "TBA700007118000", "weight": "10", "shipper": "AMAZON" } }, { "n": 1, "w": 202, "h": 150, "kind": "item" } ], "end": "finish" },
+  { "op": "officeInsert", "ent": "E0" },
+  { "op": "sync" },
+  { "op": "box", "via": "quick", "ent": "E1", "photos": [ { "n": 2, "w": 204, "h": 150, "kind": "label", "label": { "customer": "BAKER LTD", "tracking": "DELIVERED BY XPO", "weight": "11", "shipper": "XPO" } }, { "n": 3, "w": 206, "h": 150, "kind": "item" }, { "n": 4, "w": 208, "h": 150, "kind": "item" }, { "n": 5, "w": 210, "h": 150, "kind": "item" }, { "n": 6, "w": 212, "h": 150, "kind": "item" }, { "n": 7, "w": 214, "h": 150, "kind": "item" }, { "n": 8, "w": 216, "h": 150, "kind": "item" }, { "n": 9, "w": 218, "h": 150, "kind": "item" }, { "n": 10, "w": 220, "h": 150, "kind": "item" }, { "n": 11, "w": 222, "h": 150, "kind": "item" }, { "n": 12, "w": 224, "h": 150, "kind": "item" }, { "n": 13, "w": 226, "h": 150, "kind": "item" }, { "n": 14, "w": 228, "h": 150, "kind": "item" }, { "n": 15, "w": 230, "h": 150, "kind": "item" }, { "n": 16, "w": 232, "h": 150, "kind": "item" } ], "end": "close" },
+  { "op": "lbRemove", "photo": 1, "taps": 2 },
+  { "op": "otherAppend", "ent": "F0", "cells": [ "CORAL INC", "DELIVERED BY XPO", "1", "300", "XPO", "NO INVOICE", "TABLES 0 (1 TOTAL)" ], "style": "v40" },
+  { "op": "officeDelete", "ent": "E0" },
+  { "op": "otherLink", "ent": "F0", "photos": [ { "n": 17, "w": 234, "h": 150, "kind": "label" } ], "style": "v40" },
+  { "op": "box", "via": "quick", "ent": "E1", "photos": [ { "n": 18, "w": 236, "h": 150, "kind": "item" } ], "end": "finish" },
+  { "op": "net", "mode": "ok" },
+  { "op": "send", "ent": "E1" },
+  { "op": "otherLink", "ent": "F0", "photos": [ { "n": 19, "w": 238, "h": 150, "kind": "item" } ], "style": "v40" },
+  { "op": "camCard", "ent": "E1", "photos": [ { "n": 20, "w": 240, "h": 150, "kind": "item" }, { "n": 21, "w": 242, "h": 150, "kind": "item" }, { "n": 22, "w": 244, "h": 150, "kind": "item" } ], "end": "close" },
+  { "op": "legacy", "ent": "L2", "photos": [ { "n": 23, "w": 246, "h": 150, "kind": "label", "label": { "customer": "BAKER LTD", "tracking": "DELIVERED BY XPO BOL: 55451802", "weight": "12", "shipper": "XPO" } }, { "n": 24, "w": 248, "h": 150, "kind": "item" }, { "n": 25, "w": 250, "h": 150, "kind": "item" } ], "late": 1, "saved": true },
+  { "op": "lbRemove", "photo": 0, "taps": 2 },
+  { "op": "purge", "taps": 2, "fresh": true, "split": [ { "op": "officeCutCells", "ent": "L2", "newEnt": "O1", "cells": [ "ACME CO", "DELIVERED BY XPO", "1", "207", "XPO", "NO INVOICE", "CHAIRS 1 (1 TOTAL)" ], "cols": "AG", "weight": 253 }, { "op": "sync" } ] },
+  { "op": "officeSort" },
+  { "op": "lbRemove", "photo": 23, "taps": 2 },
+  { "op": "lbMove", "photo": 20, "to": "new", "newEnt": "M3" },
+  { "op": "race", "ent": "L2", "photos": [ { "n": 26, "w": 252, "h": 150, "kind": "item" } ], "then": [ { "op": "lbRemove", "photo": 24, "taps": 2 } ] },
+  { "op": "net", "mode": "drop" },
+  { "op": "otherLink", "ent": "F0", "photos": [ { "n": 27, "w": 254, "h": 150, "kind": "item" } ], "style": "v40" },
+  { "op": "officeEdit", "ent": "E1", "weight": 329 }
+ ]
+}

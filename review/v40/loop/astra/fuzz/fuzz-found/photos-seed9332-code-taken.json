@@ -1,0 +1,33 @@
+{
+ "key": "photos",
+ "seed": 9332,
+ "config": {
+  "backend": "v10",
+  "autoSend": true,
+  "swap": true,
+  "noTwins": false,
+  "noOwnDelete": false
+ },
+ "invariant": "code-taken",
+ "step": 4,
+ "detail": "row 101 (the row of F0: BAKER LTD / DELIVERED BY XPO / 1 / 300) lost the box code othf0xq.01bd of F0, though the write was for othc4k4q — by the other phone's claim attach (backend v11) at step 4, answered {\"error\":\"A row was inserted or deleted in the sheet at the moment row 101 was attached, s; a row was deleted above by hand inside that write",
+ "firstSeen": {
+  "step": 13,
+  "detail": "row 101 (the row of F0: BAKER LTD / DELIVERED BY XPO / 1 / 300) lost the box code othf0xq.0a6f of F0, though the write was for othc13k4q — by the other phone's claim attach (backend v11) at step 13, answered {\"error\":\"A row was inserted or deleted in the sheet at the moment row 101 was attached, s; a row was inserted by hand inside that write",
+  "ops": 14
+ },
+ "shrunk": {
+  "runs": 32,
+  "complete": true,
+  "ms": 98096,
+  "from": 14
+ },
+ "replay": "FUZZ_REPLAY=tests/fuzz-found/photos-seed9332-code-taken.json node tests/v40_fuzz_photos.js",
+ "ops": [
+  { "op": "box", "via": "gallery", "ent": "E0", "photos": [ { "n": 0, "w": 200, "h": 150, "kind": "label", "label": { "customer": "ACME CO", "tracking": "DELIVERED BY XPO BOL: 55473200", "weight": "10", "shipper": "XPO" } } ], "end": "finish" },
+  { "op": "deploy", "to": "v11" },
+  { "op": "otherClaim", "k": 7, "photo": { "n": 3, "w": 206, "h": 150, "kind": "item" }, "edit": "insert" },
+  { "op": "otherAppend", "ent": "F0", "cells": [ "BAKER LTD", "DELIVERED BY XPO", "1", "300", "XPO", "NO INVOICE", "TABLES 0 (1 TOTAL)" ], "style": "v40" },
+  { "op": "otherClaim", "k": 4, "photo": { "n": 11, "w": 222, "h": 150, "kind": "item" }, "edit": "deleteAbove" }
+ ]
+}

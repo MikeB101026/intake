@@ -1,0 +1,52 @@
+{
+ "test": "v40_fuzz_rows",
+ "cfg": {
+  "seed": 14,
+  "mode": "v11",
+  "autoSend": true,
+  "twins": false
+ },
+ "invariant": "live-bound",
+ "severity": "medium",
+ "message": "nobody touched box:box05's row (now row 100: BOLT LLC | 1Z999AA10000000101 | 1 | 27 | UPS | NO INVOICE | WIDGET Q11 (1 TOTAL)), but its card says row 100 (legacy) [sent] «Sent before the sheet kept box codes (it was row 100). Its photos and changes wait until you confirm its row.This is its row…»",
+ "foundAtStep": 33,
+ "note": "shrunk from 33 to 3 operations in 19 replays",
+ "ops": [
+  {
+   "op": "backend",
+   "to": "rollback"
+  },
+  {
+   "op": "newBox",
+   "id": "box05",
+   "cells": [
+    "BOLT LLC",
+    "1Z999AA10000000101",
+    "1",
+    "27",
+    "UPS",
+    "NO INVOICE",
+    "WIDGET Q11 (1 TOTAL)"
+   ],
+   "photos": [
+    {
+     "pid": "box05p0",
+     "w": 760,
+     "h": 300,
+     "kind": "label"
+    },
+    {
+     "pid": "box05p1",
+     "w": 756,
+     "h": 300,
+     "kind": "item",
+     "item": "WIDGET Q11"
+    }
+   ]
+  },
+  {
+   "op": "backend",
+   "to": "upgrade"
+  }
+ ]
+}

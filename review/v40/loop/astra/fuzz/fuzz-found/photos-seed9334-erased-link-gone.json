@@ -1,0 +1,33 @@
+{
+ "key": "photos",
+ "seed": 9334,
+ "config": {
+  "backend": "v11",
+  "autoSend": true,
+  "swap": false,
+  "noTwins": false,
+  "noOwnDelete": false
+ },
+ "invariant": "erased-link-gone",
+ "step": 5,
+ "detail": "gone from the phone at step 5 (purge); Drive has it, its own row linked it until step 1 but not when it left (the office cleared that row's link cells at step 2): photo #0 (200x150, label) of box E0 [mxcdb9h8pmw23kipy7]; Drive files of it: [\"GSF000001drivefileidxxxxxxxx\"]; the box's own rows: [] linking []; card {\"state\":\"ok\",\"why\":\"\",\"row\":100,\"linked\":true,\"savedIds\":4,\"rowLinkIds\":4}",
+ "firstSeen": {
+  "step": 5,
+  "detail": "gone from the phone at step 5 (purge); Drive has it, its own row linked it until step 1 but not when it left (the office cleared that row's link cells at step 2): photo #0 (200x150, label) of box E0 [mxcdb9h8pmw23kipy7]; Drive files of it: [\"GSF000001drivefileidxxxxxxxx\"]; the box's own rows: [] linking []; card {\"state\":\"ok\",\"why\":\"\",\"row\":100,\"linked\":true,\"savedIds\":4,\"rowLinkIds\":4}",
+  "ops": 6
+ },
+ "shrunk": {
+  "runs": 0,
+  "complete": false,
+  "ms": 0
+ },
+ "replay": "FUZZ_REPLAY=tests/fuzz-found/photos-seed9334-erased-link-gone.json node tests/v40_fuzz_photos.js",
+ "ops": [
+  { "op": "box", "via": "quick", "ent": "E0", "photos": [ { "n": 0, "w": 200, "h": 150, "kind": "label", "label": { "customer": "ACME CO", "tracking": "TBA700009334000", "weight": "10", "shipper": "AMAZON" } }, { "n": 1, "w": 202, "h": 150, "kind": "item" }, { "n": 2, "w": 204, "h": 150, "kind": "item" }, { "n": 3, "w": 206, "h": 150, "kind": "item" } ], "end": "next" },
+  { "op": "box", "via": "phone", "ent": "E1", "photos": [ { "n": 4, "w": 208, "h": 150, "kind": "label", "label": { "customer": "ACME CO", "tracking": "TBA700009334001", "weight": "11", "shipper": "AMAZON" } }, { "n": 5, "w": 210, "h": 150, "kind": "item" }, { "n": 6, "w": 212, "h": 150, "kind": "item" } ], "end": "finish" },
+  { "op": "officeClearLinks", "ent": "E0", "all": true, "k": 6 },
+  { "op": "box", "via": "gallery", "ent": "E2", "photos": [ { "n": 7, "w": 214, "h": 150, "kind": "label", "label": { "customer": "ACME CO", "tracking": "TBA700009334002", "weight": "12", "shipper": "AMAZON" } }, { "n": 8, "w": 216, "h": 150, "kind": "item" } ], "end": "finish" },
+  { "op": "officeDelete", "ent": "E0" },
+  { "op": "purge", "taps": 2, "fresh": false }
+ ]
+}

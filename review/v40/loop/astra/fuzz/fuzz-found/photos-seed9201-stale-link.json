@@ -1,0 +1,50 @@
+{
+ "key": "photos",
+ "seed": 9201,
+ "config": {
+  "backend": "v10",
+  "autoSend": false,
+  "swap": true,
+  "noTwins": false,
+  "noOwnDelete": false
+ },
+ "invariant": "stale-link",
+ "step": 22,
+ "detail": "after healing, row 100 of E1 still links PHOTO 1 = photo #6 (Drive GSF000003drivefileidxxxxxxxx), which the operator removed at step 12; the card: \" #1BAKER LTD…1001 · 55 lb · AMAZON ✓ Row 100\"",
+ "firstSeen": {
+  "step": 40,
+  "detail": "after healing, row 105 of E1 still links PHOTO 1 = photo #6 (Drive GSF000003drivefileidxxxxxxxx), which the operator removed at step 25; the card: \" #2BAKER LTD…1001 · 42 lb · AMAZON Changed\"",
+  "ops": 40
+ },
+ "shrunk": {
+  "runs": 24,
+  "complete": false,
+  "ms": 174206,
+  "from": 40
+ },
+ "replay": "FUZZ_REPLAY=tests/fuzz-found/photos-seed9201-stale-link.json node tests/v40_fuzz_photos.js",
+ "ops": [
+  { "op": "box", "via": "quick", "ent": "E1", "photos": [ { "n": 4, "w": 208, "h": 150, "kind": "label", "label": { "customer": "BAKER LTD", "tracking": "TBA700009201001", "weight": "11", "shipper": "AMAZON" } } ], "end": "next" },
+  { "op": "net", "mode": "drop" },
+  { "op": "camCard", "ent": "E1", "photos": [ { "n": 5, "w": 210, "h": 150, "kind": "item" }, { "n": 6, "w": 212, "h": 150, "kind": "item" } ], "end": "close" },
+  { "op": "camCard", "ent": "E0", "photos": [ { "n": 7, "w": 214, "h": 150, "kind": "item" }, { "n": 8, "w": 216, "h": 150, "kind": "item" }, { "n": 9, "w": 218, "h": 150, "kind": "item" }, { "n": 10, "w": 220, "h": 150, "kind": "item" }, { "n": 11, "w": 222, "h": 150, "kind": "item" } ], "end": "close" },
+  { "op": "send", "ent": "E1" },
+  { "op": "net", "mode": "ok" },
+  { "op": "deploy", "to": "v11off" },
+  { "op": "deploy", "to": "v11" },
+  { "op": "officeCutCells", "ent": "E0" },
+  { "op": "sync" },
+  { "op": "decide", "ent": "E0", "how": "keep", "wrong": false, "resend": false },
+  { "op": "camCard", "ent": "E0", "photos": [ { "n": 12, "w": 224, "h": 150, "kind": "item" } ], "end": "done" },
+  { "op": "lbRemove", "photo": 6, "taps": 2 },
+  { "op": "camCard", "ent": "E1", "photos": [ { "n": 13, "w": 226, "h": 150, "kind": "item" } ], "end": "close" },
+  { "op": "officeDelete", "ent": "E1" },
+  { "op": "cardEdit", "ent": "E1", "weight": 55 },
+  { "op": "box", "via": "gallery", "ent": "E2", "photos": [ { "n": 14, "w": 228, "h": 150, "kind": "label", "label": { "customer": "ACME CO", "tracking": "DELIVERED BY XPO BOL: 55460102", "weight": "12", "shipper": "XPO" } }, { "n": 15, "w": 230, "h": 150, "kind": "item" }, { "n": 16, "w": 232, "h": 150, "kind": "item" }, { "n": 17, "w": 234, "h": 150, "kind": "item" }, { "n": 18, "w": 236, "h": 150, "kind": "item" }, { "n": 19, "w": 238, "h": 150, "kind": "item" } ], "end": "none" },
+  { "op": "officeClear", "ent": "F0", "cols": "all" },
+  { "op": "purge", "taps": 2, "fresh": true },
+  { "op": "decide", "ent": "E1", "how": "office", "wrong": true, "resend": true },
+  { "op": "finish" },
+  { "op": "idbDrop", "n": 2 }
+ ]
+}

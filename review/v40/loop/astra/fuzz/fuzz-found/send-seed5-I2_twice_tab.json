@@ -1,0 +1,38 @@
+{
+ "key": "send",
+ "seed": 5,
+ "backend": "v11",
+ "cacheKeep": false,
+ "invariant": "I2_twice_tab",
+ "detail": "box ZQ005 (#8) was written again (backend v10): MAIN LOG (MBS) row 15, and it already was in MAIN LOG (MBS) row 12",
+ "step": 45,
+ "shrink": "24 replays; the minimal list breaks it as I2_twice_wait: box ZQ005 (#3) was written again (backend v10): MAIN LOG (MBS) row 10, and it already was in MAIN LOG (MBS) row 9",
+ "ops": [
+  {
+   "op": "auto",
+   "on": false
+  },
+  {
+   "op": "arm",
+   "match": "append",
+   "fate": "lose",
+   "n": 1
+  },
+  {
+   "op": "box",
+   "b": 5,
+   "kind": "clean",
+   "trk": "vendor",
+   "photos": 1
+  },
+  {
+   "op": "cardSend",
+   "b": 5,
+   "confirm": true
+  },
+  {
+   "op": "deploy",
+   "to": "v10"
+  }
+ ]
+}

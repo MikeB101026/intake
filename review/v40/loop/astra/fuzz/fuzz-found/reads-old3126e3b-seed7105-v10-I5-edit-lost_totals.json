@@ -1,0 +1,39 @@
+{
+ "key": "reads",
+ "fmt": 2,
+ "seed": 7105,
+ "backend": "v10",
+ "autoSend": true,
+ "alwaysHigh": false,
+ "invariant": "I5-edit-lost:totals",
+ "message": "box #1(k0): contents was typed by hand as \"ITEM 1 (5 TOTAL) ///\\nITEM 2 (1 TOTAL) ///\\nITEM 3 (1 TOTAL)\" and now reads \"ITEM 1 ///\\nITEM 2 ///\\nITEM 3\" (after 2 taps on No/Add (TOTAL); it should read \"ITEM 1 (5 TOTAL) ///\\nITEM 2 (1 TOTAL) ///\\nITEM 3 (1 TOTAL)\")",
+ "skip": "I10-photo-on-line",
+ "shrunk": true,
+ "shrinkTries": 20,
+ "ops": [
+  {
+   "op": "phone",
+   "back": true,
+   "n": 4,
+   "kind": "item",
+   "look": "blurry"
+  },
+  {
+   "op": "finish"
+  },
+  {
+   "op": "edit",
+   "box": 0,
+   "field": "contents",
+   "value": "ITEM 1 (5 TOTAL) ///\nITEM 2 (1 TOTAL) ///\nITEM 3 (1 TOTAL)"
+  },
+  {
+   "op": "totals",
+   "box": 0
+  },
+  {
+   "op": "totals",
+   "box": 0
+  }
+ ]
+}

@@ -1,0 +1,70 @@
+{
+ "test": "v40_fuzz_rows",
+ "cfg": {
+  "seed": 11,
+  "mode": "v11",
+  "autoSend": true,
+  "twins": false
+ },
+ "invariant": "links-foreign",
+ "severity": "medium",
+ "message": "row 100 (another phone's row (other:oth01)) links photo(s) box01p0 of box:box01, box01p1 of box:box01",
+ "foundAtStep": 9,
+ "note": "shrunk from 10 to 3 operations in 8 replays",
+ "ops": [
+  {
+   "op": "newBox",
+   "id": "box01",
+   "cells": [
+    "CORAL INC",
+    "DELIVERED BY ABC SUPPLY",
+    "1",
+    "22",
+    "ABC",
+    "NO INVOICE",
+    "WIDGET Q2 (1 TOTAL)"
+   ],
+   "photos": [
+    {
+     "pid": "box01p0",
+     "w": 800,
+     "h": 300,
+     "kind": "label"
+    },
+    {
+     "pid": "box01p1",
+     "w": 796,
+     "h": 300,
+     "kind": "item",
+     "item": "WIDGET Q2"
+    }
+   ]
+  },
+  {
+   "op": "clearRow",
+   "ent": "box:box01"
+  },
+  {
+   "op": "otherAppend",
+   "id": "oth01",
+   "cells": [
+    "CORAL INC",
+    "DELIVERED BY ABC SUPPLY",
+    "1",
+    "23",
+    "ABC",
+    "NO INVOICE",
+    "WIDGET Q3 (1 TOTAL)"
+   ],
+   "photos": [
+    {
+     "pid": "oth01p0",
+     "w": 792,
+     "h": 300,
+     "label": "LABEL 1"
+    }
+   ],
+   "v39": false
+  }
+ ]
+}

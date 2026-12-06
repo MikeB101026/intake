@@ -1,0 +1,1 @@
+{"key":"reads","fmt":2,"seed":9102,"backend":"v11","autoSend":true,"alwaysHigh":false,"invariant":"I10-photo-on-line","note":"the only inside photo is blurry: nothing read at all","ops":[{"op":"phone","back":true,"n":1,"kind":"label"},{"op":"phone","back":true,"n":2,"kind":"item","look":"blurry"},{"op":"finish"}]}

@@ -1,0 +1,53 @@
+{
+ "key": "photos",
+ "seed": 8008,
+ "config": {
+  "backend": "v10",
+  "autoSend": true,
+  "swap": true,
+  "noTwins": false,
+  "noOwnDelete": false
+ },
+ "invariant": "heal-unlinked",
+ "step": 26,
+ "detail": "after healing (online, retries run, queues empty, every card that asked answered) photo #0 (200x150, label) of box E0 [mxccna9lv4yfyl8hu8]; Drive files of it: []; the box's own rows: [101] linking [[\"GSF000021drivefileidxxxxxxxx\"]]; card {\"state\":\"legacy\",\"why\":\"\",\"row\":100,\"linked\":false,\"savedIds\":0,\"rowLinkIds\":0} — never saved to Drive; 3 of its photos wait; the card says: \" #1CORAL INC…0800 · 10 lb · XPO ChangedCONFIRM ITS ROWSent before the sheet kept box codes (it was row 100). Its photos and changes wait until you confirm its row.This is its row…Check before sendingSame tracking as box #6 on 06 DEC 2026 — same box photographed twice? Keep one.L Customer Tracking # Weight (lb) InvoiceNO INVOICE Shipper / origin Note for ClaudeDamaged boxCount by colourOpened by cu\" buttons [\"toggle\",\"attach\",\"inv\",\"notephrase\",\"notephrase\",\"notephrase\",\"lineqty-input\",\"lineqty\",\"lineqty-input\",\"lineqty\",\"linesame\",\"cam\",\"print\",\"reread\",\"totals\",\"printn\",\"del\"]",
+ "firstSeen": {
+  "step": 26,
+  "detail": "after healing (online, retries run, queues empty, every card that asked answered) photo #0 (200x150, label) of box E0 [mxccna9lv4yfyl8hu8]; Drive files of it: []; the box's own rows: [101] linking [[\"GSF000021drivefileidxxxxxxxx\"]]; card {\"state\":\"legacy\",\"why\":\"\",\"row\":100,\"linked\":false,\"savedIds\":0,\"rowLinkIds\":0} — never saved to Drive; 3 of its photos wait; the card says: \" #1CORAL INC…0800 · 10 lb · XPO ChangedCONFIRM ITS ROWSent before the sheet kept box codes (it was row 100). Its photos and changes wait until you confirm its row.This is its row…Check before sendingSame tracking as box #6 on 06 DEC 2026 — same box photographed twice? Keep one.L Customer Tracking # Weight (lb) InvoiceNO INVOICE Shipper / origin Note for ClaudeDamaged boxCount by colourOpened by cu\" buttons [\"toggle\",\"attach\",\"inv\",\"notephrase\",\"notephrase\",\"notephrase\",\"lineqty-input\",\"lineqty\",\"lineqty-input\",\"lineqty\",\"linesame\",\"cam\",\"print\",\"reread\",\"totals\",\"printn\",\"del\"]",
+  "ops": 26
+ },
+ "shrunk": {
+  "runs": 0,
+  "complete": false,
+  "ms": 0
+ },
+ "replay": "FUZZ_REPLAY=tests/fuzz-found/photos-seed8008-heal-unlinked.json node tests/v40_fuzz_photos.js",
+ "ops": [
+  { "op": "sync" },
+  { "op": "box", "via": "quick", "ent": "E0", "photos": [ { "n": 0, "w": 200, "h": 150, "kind": "label", "label": { "customer": "CORAL INC", "tracking": "DELIVERED BY XPO BOL: 55440800", "weight": "10", "shipper": "XPO" } }, { "n": 1, "w": 202, "h": 150, "kind": "item" } ], "end": "done" },
+  { "op": "race", "ent": "E0", "photos": [ { "n": 2, "w": 204, "h": 150, "kind": "item" } ], "then": [ { "op": "officeClearLinks", "ent": "E0", "all": true }, { "op": "purge", "taps": 2 } ] },
+  { "op": "expand", "ent": "E0" },
+  { "op": "officeInsert", "ent": "E0" },
+  { "op": "legacy", "ent": "L1", "photos": [ { "n": 3, "w": 206, "h": 150, "kind": "label", "label": { "customer": "ACME CO", "tracking": "DELIVERED BY XPO BOL: 55440801", "weight": "11", "shipper": "XPO" } }, { "n": 4, "w": 208, "h": 150, "kind": "item" }, { "n": 5, "w": 210, "h": 150, "kind": "item" }, { "n": 6, "w": 212, "h": 150, "kind": "item" }, { "n": 7, "w": 214, "h": 150, "kind": "item" }, { "n": 8, "w": 216, "h": 150, "kind": "item" } ], "late": 0, "saved": true },
+  { "op": "box", "via": "phone", "ent": "E2", "photos": [ { "n": 9, "w": 218, "h": 150, "kind": "label", "label": { "customer": "ACME CO", "tracking": "DELIVERED BY XPO BOL: 55440802", "weight": "12", "shipper": "XPO" } }, { "n": 10, "w": 220, "h": 150, "kind": "item" } ], "end": "finish" },
+  { "op": "sync" },
+  { "op": "officeRedate", "ent": "L1" },
+  { "op": "officeDelete", "ent": "E2" },
+  { "op": "deploy", "to": "v11" },
+  { "op": "officeCopy", "ent": "E0" },
+  { "op": "officeClear", "ent": "E0", "cols": "all" },
+  { "op": "box", "via": "gallery", "ent": "E3", "photos": [ { "n": 11, "w": 222, "h": 150, "kind": "label", "label": { "customer": "CORAL INC", "tracking": "TBA700008008003", "weight": "13", "shipper": "AMAZON" } }, { "n": 12, "w": 224, "h": 150, "kind": "item" }, { "n": 13, "w": 226, "h": 150, "kind": "item" }, { "n": 14, "w": 228, "h": 150, "kind": "item" }, { "n": 15, "w": 230, "h": 150, "kind": "item" }, { "n": 16, "w": 232, "h": 150, "kind": "item" }, { "n": 17, "w": 234, "h": 150, "kind": "item" }, { "n": 18, "w": 236, "h": 150, "kind": "item" }, { "n": 19, "w": 238, "h": 150, "kind": "item" }, { "n": 20, "w": 240, "h": 150, "kind": "item" }, { "n": 21, "w": 242, "h": 150, "kind": "item" }, { "n": 22, "w": 244, "h": 150, "kind": "item" }, { "n": 23, "w": 246, "h": 150, "kind": "item" }, { "n": 24, "w": 248, "h": 150, "kind": "item" } ], "end": "finish" },
+  { "op": "deploy", "to": "v10" },
+  { "op": "cardEdit", "ent": "L1", "weight": 55 },
+  { "op": "officeCopy", "ent": "L1" },
+  { "op": "officeInsert", "ent": "E3" },
+  { "op": "deploy", "to": "v11" },
+  { "op": "purge", "taps": 2, "fresh": true, "split": [ { "op": "officeOverwrite", "ent": "L1", "newEnt": "O0", "cells": [ "CORAL INC", "TBA700008008900", "1", "200", "AMAZON", "NO INVOICE", "CHAIRS 0 (1 TOTAL)" ], "cols": "AG", "weight": 112 }, { "op": "sync" } ] },
+  { "op": "officeEdit", "ent": "E3", "weight": 222 },
+  { "op": "sync" },
+  { "op": "officeCopy", "ent": "E3" },
+  { "op": "officeClearLinks", "ent": "E3", "all": true, "k": 1 },
+  { "op": "otherClaim", "k": 6, "photo": { "n": 25, "w": 250, "h": 150, "kind": "item" } },
+  { "op": "drive", "mode": "failAt", "k": 4 }
+ ]
+}

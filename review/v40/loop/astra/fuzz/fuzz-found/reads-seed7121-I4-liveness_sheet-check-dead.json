@@ -1,0 +1,20 @@
+{
+ "key": "reads",
+ "fmt": 2,
+ "seed": 7121,
+ "backend": "v11",
+ "autoSend": true,
+ "alwaysHigh": false,
+ "invariant": "I4-liveness:sheet-check-dead",
+ "message": "the backend has answered again for 9 minutes, but in the last 4 of them the app never asked the sheet for the day's rows (its 30-second sheet check): a sheet check that hung has no time limit, so no other one starts until the app is restarted",
+ "skip": "I10-photo-on-line,I1-identical:verify:full-read,I1-identical:verify:labels-grew,I2-paid-on-unload,I7-read-while-shooting,I5-stale:weight,I1-identical:classify:slow-sort,I4-liveness:offline-stays,I5-edit-lost:totals,I1-identical:main:during-read,I1-identical:merge:during-read,I1-identical:label:during-read,I5-office-fix,I5-edit-lost:weight-typed,I4-liveness:shots-unread",
+ "shrunk": true,
+ "shrinkTries": 1,
+ "from": "sheetdead.json",
+ "ops": [
+  {
+   "op": "net",
+   "mode": "stall"
+  }
+ ]
+}

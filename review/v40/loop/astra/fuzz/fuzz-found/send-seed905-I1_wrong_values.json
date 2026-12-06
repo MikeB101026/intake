@@ -1,0 +1,39 @@
+{
+ "key": "send",
+ "seed": 905,
+ "backend": "v10",
+ "cacheKeep": false,
+ "invariant": "I1_wrong_values",
+ "detail": "box ZQ001 (#3) shows \"✓ Row 9\" but its row (MAIN LOG (MBS) 9) does not hold what the operator typed last: weight \"3\" ≠ typed \"77\" (backend v10)",
+ "step": 5,
+ "shrink": "a story built by hand from stage-1 wait_mark_edit (the same steps the generator tells as a story)",
+ "ops": [
+  {
+   "op": "arm",
+   "match": "append",
+   "fate": "lose",
+   "n": 1
+  },
+  {
+   "op": "box",
+   "b": 1,
+   "kind": "clean",
+   "trk": "tba",
+   "photos": 1
+  },
+  {
+   "op": "edit",
+   "b": 1,
+   "field": "weight",
+   "text": "77"
+  },
+  {
+   "op": "cardSend",
+   "b": 1
+  },
+  {
+   "op": "plan",
+   "choice": "mark"
+  }
+ ]
+}

@@ -1,0 +1,31 @@
+{
+ "key": "photos",
+ "seed": 9002,
+ "config": {
+  "backend": "v11",
+  "autoSend": true,
+  "swap": false,
+  "noTwins": false,
+  "noOwnDelete": false
+ },
+ "invariant": "erased-link-gone",
+ "step": 2,
+ "detail": "gone from the phone at step 2 (purge); Drive has it, its own row linked it until step 0 but not when it left (the office cleared that row's link cells at step 1): photo #14 (228x150, label) of box E1 [mxc9mhrg7fbr03t3lk]; Drive files of it: [\"GSF000001drivefileidxxxxxxxx\"]; the box's own rows: [100] linking [[]]; card {\"state\":\"ok\",\"why\":\"\",\"row\":100,\"linked\":true,\"savedIds\":1,\"rowLinkIds\":1}",
+ "firstSeen": {
+  "step": 20,
+  "detail": "gone from the phone at step 20 (purge); Drive has it, its own row linked it until step 18 but not when it left (the office cleared that row's link cells at step 19): photo #14 (228x150, label) of box E1 [mxc8wm9ah7425nqflc]; Drive files of it: [\"GSF000014drivefileidxxxxxxxx\"]; the box's own rows: [103] linking [[]]; card {\"state\":\"ok\",\"why\":\"\",\"row\":103,\"linked\":true,\"savedIds\":6,\"rowLinkIds\":6}",
+  "ops": 21
+ },
+ "shrunk": {
+  "runs": 14,
+  "complete": true,
+  "ms": 43849,
+  "from": 21
+ },
+ "replay": "FUZZ_REPLAY=tests/fuzz-found/photos-seed9002-erased-link-gone.json node tests/v40_fuzz_photos.js",
+ "ops": [
+  { "op": "box", "via": "quick", "ent": "E1", "photos": [ { "n": 14, "w": 228, "h": 150, "kind": "label", "label": { "customer": "CORAL INC", "tracking": "DELIVERED BY XPO BOL: 55440201", "weight": "11", "shipper": "XPO" } } ], "end": "next" },
+  { "op": "officeClearLinks", "ent": "E1", "all": true, "k": 2 },
+  { "op": "purge", "taps": 2, "fresh": true }
+ ]
+}

@@ -1,0 +1,38 @@
+{
+ "key": "reads",
+ "fmt": 2,
+ "seed": 8023,
+ "backend": "switch",
+ "autoSend": false,
+ "alwaysHigh": false,
+ "invariant": "I4-liveness:shots-unread",
+ "message": "box #1(k0) is owed a read (photo at step 3) that never came, 9 minutes after the backend answered again, and its card (\"check\") shows no error to act on",
+ "skip": "I10-photo-on-line,I1-identical:verify:full-read,I1-identical:verify:labels-grew,I2-paid-on-unload,I7-read-while-shooting,I5-stale:weight,I1-identical:classify:slow-sort,I4-liveness:offline-stays,I4-liveness:sheet-check-dead,I5-edit-lost:totals,I1-identical:main:during-read,I1-identical:merge:during-read,I1-identical:label:during-read,I5-office-fix,I5-edit-lost:weight-typed",
+ "shrunk": true,
+ "shrinkTries": 14,
+ "from": "reads-seed8023-switch-I5-stale_kind.json",
+ "ops": [
+  {
+   "op": "phone",
+   "back": true,
+   "n": 3,
+   "kind": "item"
+  },
+  {
+   "op": "finish"
+  },
+  {
+   "op": "camOnCard",
+   "box": 0
+  },
+  {
+   "op": "camShot",
+   "n": 4,
+   "kind": "item",
+   "look": "blurry"
+  },
+  {
+   "op": "reload"
+  }
+ ]
+}

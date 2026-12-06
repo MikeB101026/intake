@@ -1,0 +1,68 @@
+{
+ "test": "v40_fuzz_rows",
+ "cfg": {
+  "seed": 21,
+  "mode": "v11",
+  "autoSend": false,
+  "twins": false
+ },
+ "invariant": "photo-lost",
+ "severity": "high",
+ "message": "photo mxddppxhr6isy3 (shot for hand:h1) is gone from the phone, and its card was never deleted (the card itself is gone)",
+ "foundAtStep": 17,
+ "note": "shrunk from 18 to 6 operations in 33 replays",
+ "ops": [
+  {
+   "op": "typeNew",
+   "id": "h1",
+   "cells": [
+    "CORAL INC",
+    "DELIVERED BY XPO",
+    "1",
+    "21",
+    "XPO",
+    "NO INVOICE",
+    "WIDGET Q1 (1 TOTAL)"
+   ]
+  },
+  {
+   "op": "otherAppend",
+   "id": "oth02",
+   "cells": [
+    "BOLT LLC",
+    "DELIVERED BY XPO BOL: 55443322",
+    "1",
+    "22",
+    "XPO",
+    "NO INVOICE",
+    "WIDGET Q5 (1 TOTAL)"
+   ],
+   "photos": [],
+   "v39": false
+  },
+  {
+   "op": "sync"
+  },
+  {
+   "op": "typeOver",
+   "ent": "hand:h1",
+   "set": {
+    "7": "WIDGET Q7 (1 TOTAL)"
+   }
+  },
+  {
+   "op": "syncHold"
+  },
+  {
+   "op": "shotDuringSync",
+   "ent": "hand:h1",
+   "photo": {
+    "pid": "mxddppxhr6isy3",
+    "w": 792,
+    "h": 300,
+    "kind": "item",
+    "item": "WIDGET Q8"
+   }
+  }
+ ]
+}

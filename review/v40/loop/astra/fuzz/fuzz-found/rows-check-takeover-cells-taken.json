@@ -1,0 +1,18 @@
+{
+ "test": "v40_fuzz_rows",
+ "cfg": { "seed": 17, "mode": "v11", "autoSend": true, "twins": false },
+ "invariant": "cells-taken",
+ "severity": "high",
+ "message": "the card of box:box01 shows customer and tracking of hand:h1 (another delivery) after Not this box and Send as a new row",
+ "note": "written from the chain the fuzzer found in seed 17 / seed 14 (v11, 80 steps): no lost answer, no 'again'",
+ "ops": [
+  { "op": "newBox", "id": "box01", "cells": ["CORAL INC","DELIVERED BY ABC SUPPLY","1","21","ABC","NO INVOICE","WIDGET Q1 (1 TOTAL)"], "photos": [{"pid":"box01p0","w":800,"h":300,"kind":"label"},{"pid":"box01p1","w":796,"h":300,"kind":"item","item":"WIDGET Q1"}] },
+  { "op": "clearRow", "ent": "box:box01" },
+  { "op": "sync" },
+  { "op": "typeInto", "at": "empty:e1", "typed": { "id": "h1", "cells": ["ACME CO","DELIVERED BY XPO","1","22","XPO","NO INVOICE","WIDGET Q2 (1 TOTAL)"] } },
+  { "op": "sync" },
+  { "op": "addPhoto", "ent": "box:box01", "photo": { "pid": "box01x2", "w": 792, "h": 300, "kind": "item", "item": "WIDGET Q3" } },
+  { "op": "notThis", "ent": "box:box01" },
+  { "op": "resend", "ent": "box:box01", "dlg": true }
+ ]
+}

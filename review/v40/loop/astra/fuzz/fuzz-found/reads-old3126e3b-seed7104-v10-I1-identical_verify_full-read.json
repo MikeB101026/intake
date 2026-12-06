@@ -1,0 +1,37 @@
+{
+ "key": "reads",
+ "fmt": 2,
+ "seed": 7104,
+ "backend": "v10",
+ "autoSend": true,
+ "alwaysHigh": true,
+ "invariant": "I1-identical:verify:full-read",
+ "message": "box #1(k0): the paid verify[photos 1; high waiting] request was sent twice (requests #5 at step 1 [ok] and #9) with no Read again, reload or failure between them",
+ "skip": "I10-photo-on-line",
+ "shrunk": true,
+ "shrinkTries": 28,
+ "ops": [
+  {
+   "op": "phone",
+   "back": true,
+   "n": 1,
+   "kind": "label"
+  },
+  {
+   "op": "finish"
+  },
+  {
+   "op": "camOnCard",
+   "box": 0
+  },
+  {
+   "op": "camShot",
+   "n": 5,
+   "kind": "item"
+  },
+  {
+   "op": "camClose",
+   "dbl": true
+  }
+ ]
+}

@@ -1,0 +1,29 @@
+{
+ "key": "monkey",
+ "version": 2,
+ "seed": 103,
+ "backend": "ids",
+ "ops": [
+  {
+   "op": "hold",
+   "dt": 150,
+   "kinds": [
+    "dayRows"
+   ]
+  },
+  {
+   "op": "wait",
+   "dt": 31000
+  }
+ ],
+ "skip": [],
+ "violation": {
+  "invariant": "hang",
+  "sig": "hang:sync:dayRows",
+  "detail": "after 310 s of a network that does not answer, the sheet check is still running (no other check starts): its dayRows request has no time limit. Hanging now: dayRows; last tap none"
+ },
+ "shrunkFrom": 3,
+ "shrinkRuns": 3,
+ "shrinkComplete": false,
+ "replaysTheSame": true
+}

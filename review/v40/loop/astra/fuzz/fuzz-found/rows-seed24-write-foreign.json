@@ -1,0 +1,82 @@
+{
+ "test": "v40_fuzz_rows",
+ "cfg": {
+  "seed": 24,
+  "mode": "v11",
+  "autoSend": false,
+  "twins": false
+ },
+ "invariant": "write-foreign",
+ "severity": "high",
+ "message": "photo save (photosId) made for box:box02 wrote AV–BJ of row 100, which is a row typed by hand (hand:h2) (CORAL INC | DELIVERED BY ABC SUPPLY | 1 | 24 | ABC | NO INVOICE | WIDGET Q4 (1 TOTAL))",
+ "foundAtStep": 10,
+ "note": "shrunk from 11 to 7 operations in 18 replays",
+ "ops": [
+  {
+   "op": "arm",
+   "what": "offlineAfter",
+   "on": "append"
+  },
+  {
+   "op": "newBox",
+   "id": "box02",
+   "cells": [
+    "CORAL INC",
+    "DELIVERED BY ABC SUPPLY",
+    "1",
+    "23",
+    "ABC",
+    "NO INVOICE",
+    "WIDGET Q3 (1 TOTAL)"
+   ],
+   "photos": [
+    {
+     "pid": "box02p0",
+     "w": 792,
+     "h": 300,
+     "kind": "label"
+    },
+    {
+     "pid": "box02p1",
+     "w": 788,
+     "h": 300,
+     "kind": "item",
+     "item": "WIDGET Q3"
+    }
+   ]
+  },
+  {
+   "op": "send",
+   "ent": "box:box02",
+   "dlg": true
+  },
+  {
+   "op": "clearRow",
+   "ent": "box:box02"
+  },
+  {
+   "op": "online"
+  },
+  {
+   "op": "typeInto",
+   "at": "empty:e1",
+   "typed": {
+    "id": "h2",
+    "cells": [
+     "CORAL INC",
+     "DELIVERED BY ABC SUPPLY",
+     "1",
+     "24",
+     "ABC",
+     "NO INVOICE",
+     "WIDGET Q4 (1 TOTAL)"
+    ]
+   }
+  },
+  {
+   "op": "resend",
+   "ent": "box:box02",
+   "dlg": true
+  }
+ ]
+}

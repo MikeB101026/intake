@@ -1,0 +1,92 @@
+{
+ "test": "v40_fuzz_rows",
+ "cfg": {
+  "seed": 44,
+  "mode": "v10",
+  "autoSend": false,
+  "twins": false
+ },
+ "invariant": "edit-lost",
+ "note": "hand-written from the stage-1 scenario (rows-wait-mark-edit-edit-lost); replayed by the fuzzer",
+ "ops": [
+  {
+   "op": "arm",
+   "what": "lose",
+   "on": "append"
+  },
+  {
+   "op": "newBox",
+   "id": "box01",
+   "cells": [
+    "BEN COLE",
+    "1Z999AA10000000101",
+    "1",
+    "4",
+    "UPS",
+    "NO INVOICE",
+    "WIDGET Q1 (1 TOTAL)"
+   ],
+   "photos": [
+    {
+     "pid": "box01p0",
+     "w": 800,
+     "h": 300,
+     "kind": "label"
+    },
+    {
+     "pid": "box01p1",
+     "w": 796,
+     "h": 300,
+     "kind": "item",
+     "item": "WIDGET Q1"
+    }
+   ]
+  },
+  {
+   "op": "send",
+   "ent": "box:box01",
+   "dlg": true
+  },
+  {
+   "op": "edit",
+   "ent": "box:box01",
+   "field": "weight",
+   "value": "9"
+  },
+  {
+   "op": "send",
+   "ent": "box:box01",
+   "dlg": true
+  },
+  {
+   "op": "planAdopt",
+   "i": 0
+  },
+  {
+   "op": "sync"
+  },
+  {
+   "op": "backend",
+   "to": "upgrade"
+  },
+  {
+   "op": "backend",
+   "to": "setup"
+  },
+  {
+   "op": "sync"
+  },
+  {
+   "op": "attachOpen",
+   "ent": "box:box01"
+  },
+  {
+   "op": "attachRow",
+   "i": 0,
+   "dlg": true
+  },
+  {
+   "op": "sync"
+  }
+ ]
+}

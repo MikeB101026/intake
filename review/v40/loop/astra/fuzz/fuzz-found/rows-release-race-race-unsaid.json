@@ -1,0 +1,131 @@
+{
+ "test": "v40_fuzz_rows",
+ "cfg": {
+  "seed": 47,
+  "mode": "v11",
+  "autoSend": true,
+  "twins": false
+ },
+ "invariant": "race-unsaid",
+ "note": "hand-written from the stage-1 scenario (rows-release-race-race-unsaid); replayed by the fuzzer",
+ "ops": [
+  {
+   "op": "newBox",
+   "id": "box01",
+   "cells": [
+    "ACME CO",
+    "DELIVERED BY XPO",
+    "1",
+    "21",
+    "XPO",
+    "NO INVOICE",
+    "WIDGET Q1 (1 TOTAL)"
+   ],
+   "photos": [
+    {
+     "pid": "box01p0",
+     "w": 800,
+     "h": 300,
+     "kind": "label"
+    },
+    {
+     "pid": "box01p1",
+     "w": 796,
+     "h": 300,
+     "kind": "item",
+     "item": "WIDGET Q1"
+    }
+   ]
+  },
+  {
+   "op": "newBox",
+   "id": "box02",
+   "cells": [
+    "BOLT LLC",
+    "DELIVERED BY XPO",
+    "1",
+    "22",
+    "XPO",
+    "NO INVOICE",
+    "WIDGET Q2 (1 TOTAL)"
+   ],
+   "photos": [
+    {
+     "pid": "box02p0",
+     "w": 792,
+     "h": 300,
+     "kind": "label"
+    },
+    {
+     "pid": "box02p1",
+     "w": 788,
+     "h": 300,
+     "kind": "item",
+     "item": "WIDGET Q2"
+    }
+   ]
+  },
+  {
+   "op": "newBox",
+   "id": "box03",
+   "cells": [
+    "CORAL INC",
+    "DELIVERED BY XPO",
+    "1",
+    "23",
+    "XPO",
+    "NO INVOICE",
+    "WIDGET Q3 (1 TOTAL)"
+   ],
+   "photos": [
+    {
+     "pid": "box03p0",
+     "w": 784,
+     "h": 300,
+     "kind": "label"
+    },
+    {
+     "pid": "box03p1",
+     "w": 780,
+     "h": 300,
+     "kind": "item",
+     "item": "WIDGET Q3"
+    }
+   ]
+  },
+  {
+   "op": "sync"
+  },
+  {
+   "op": "typeOver",
+   "ent": "box:box02",
+   "set": {
+    "4": "30"
+   }
+  },
+  {
+   "op": "sync"
+  },
+  {
+   "op": "edit",
+   "ent": "box:box02",
+   "field": "contents",
+   "value": "WIDGET Q9 (1 TOTAL)"
+  },
+  {
+   "op": "raceLock",
+   "on": "claim",
+   "act": {
+    "op": "deleteRow",
+    "ent": "box:box01"
+   }
+  },
+  {
+   "op": "notThis",
+   "ent": "box:box02"
+  },
+  {
+   "op": "sync"
+  }
+ ]
+}

@@ -1,0 +1,30 @@
+{
+ "key": "send",
+ "seed": 128,
+ "backend": "v11",
+ "cacheKeep": false,
+ "invariant": "I5_dead_end",
+ "detail": "box ZQ020 (#25): the operator tapped keep on its row (26, 27), and its card still says ROW COPIED (backend v11; notice: \"Rows 26 and 27 hold exactly the same, so the app can’t tell which to keep. Nothing was changed.Dismiss\")",
+ "step": 75,
+ "shrink": "11 replays",
+ "ops": [
+  {
+   "op": "arm",
+   "match": "append",
+   "fate": "lose",
+   "n": 1
+  },
+  {
+   "op": "box",
+   "b": 20,
+   "kind": "clean",
+   "trk": "bol",
+   "photos": 1
+  },
+  {
+   "op": "officeCopy",
+   "b": 20,
+   "whole": true
+  }
+ ]
+}

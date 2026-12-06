@@ -1,0 +1,76 @@
+{
+ "test": "v40_fuzz_rows",
+ "cfg": {
+  "seed": 20,
+  "mode": "v11off",
+  "autoSend": true,
+  "twins": false
+ },
+ "invariant": "write-foreign",
+ "severity": "high",
+ "message": "photo save (photosId) made for box:box03 wrote AV–BJ of row 100, which is a row typed by hand (hand:h2) (CORAL INC | 1Z999AA10000000103 | 1 | 26 | UPS | NO INVOICE | WIDGET Q7 (1 TOTAL))",
+ "foundAtStep": 23,
+ "note": "shrunk from 24 to 6 operations in 30 replays (stopped early: maybe not minimal)",
+ "ops": [
+  {
+   "op": "backend",
+   "to": "setup"
+  },
+  {
+   "op": "newBox",
+   "id": "box03",
+   "cells": [
+    "CORAL INC",
+    "1Z999AA10000000102",
+    "1",
+    "25",
+    "UPS",
+    "NO INVOICE",
+    "WIDGET Q6 (1 TOTAL)"
+   ],
+   "photos": [
+    {
+     "pid": "box03p0",
+     "w": 776,
+     "h": 300,
+     "kind": "label"
+    },
+    {
+     "pid": "box03p1",
+     "w": 772,
+     "h": 300,
+     "kind": "item",
+     "item": "WIDGET Q6"
+    }
+   ]
+  },
+  {
+   "op": "clearRow",
+   "ent": "box:box03"
+  },
+  {
+   "op": "sync"
+  },
+  {
+   "op": "typeInto",
+   "at": "empty:e1",
+   "typed": {
+    "id": "h2",
+    "cells": [
+     "CORAL INC",
+     "1Z999AA10000000103",
+     "1",
+     "26",
+     "UPS",
+     "NO INVOICE",
+     "WIDGET Q7 (1 TOTAL)"
+    ]
+   }
+  },
+  {
+   "op": "resend",
+   "ent": "box:box03",
+   "dlg": true
+  }
+ ]
+}

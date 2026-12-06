@@ -1,0 +1,34 @@
+{
+ "key": "photos",
+ "seed": 9111,
+ "config": {
+  "backend": "v11",
+  "autoSend": false,
+  "swap": false,
+  "noTwins": false,
+  "noOwnDelete": false
+ },
+ "invariant": "erased-link-gone",
+ "step": 5,
+ "detail": "gone from the phone at step 5 (purge); Drive has it, its own row linked it until step 3 but not when it left: photo #0 (200x150, label) of box E0 [mxc9phkv3ctn6qyoje]; Drive files of it: [\"GSF000001drivefileidxxxxxxxx\"]; the box's own rows: [100] linking [[]]; card {\"state\":\"ok\",\"why\":\"\",\"row\":100,\"linked\":true,\"savedIds\":2,\"rowLinkIds\":2}",
+ "firstSeen": {
+  "step": 12,
+  "detail": "gone from the phone at step 12 (purge); Drive has it, its own row linked it until step 10 but not when it left: photo #1 (202x150, item) of box E0 [mxc92bc95h0b1bsjog]; Drive files of it: [\"GSF000002drivefileidxxxxxxxx\"]; the box's own rows: [100] linking [[]]; card {\"state\":\"ok\",\"why\":\"\",\"row\":100,\"linked\":true,\"savedIds\":4,\"rowLinkIds\":3}",
+  "ops": 13
+ },
+ "shrunk": {
+  "runs": 34,
+  "complete": false,
+  "ms": 153351,
+  "from": 13
+ },
+ "replay": "FUZZ_REPLAY=tests/fuzz-found/photos-seed9111-erased-link-gone.json node tests/v40_fuzz_photos.js",
+ "ops": [
+  { "op": "box", "via": "quick", "ent": "E0", "photos": [ { "n": 0, "w": 200, "h": 150, "kind": "label", "label": { "customer": "CORAL INC", "tracking": "TBA700009111000", "weight": "10", "shipper": "AMAZON" } }, { "n": 1, "w": 202, "h": 150, "kind": "item" } ], "end": "done" },
+  { "op": "send", "ent": "E0" },
+  { "op": "officeRedate", "ent": "E0" },
+  { "op": "sync" },
+  { "op": "officeRetype", "ent": "E0" },
+  { "op": "purge", "taps": 2, "fresh": true }
+ ]
+}

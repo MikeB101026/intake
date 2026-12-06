@@ -1,0 +1,502 @@
+{
+ "key": "monkey",
+ "version": 2,
+ "seed": 1007,
+ "backend": "ids",
+ "steps": 90,
+ "skip": [
+  "hang",
+  "writes:race"
+ ],
+ "violation": {
+  "invariant": "tap-effect",
+  "sig": "tap-effect:check-bar-shows-nothing",
+  "detail": "after a tap on “4 boxes need checking — tap to see them” no box that needs checking is on the screen (between the top and the bottom bar)"
+ },
+ "firstSeenAtStep": 63,
+ "shrunkFrom": 64,
+ "shrinkRuns": 1,
+ "shrinkComplete": false,
+ "replaysTheSame": true,
+ "ops": [
+  {
+   "op": "purge",
+   "dt": 50,
+   "gap": 300
+  },
+  {
+   "op": "settings",
+   "dt": 50,
+   "what": "open",
+   "u": 0.02650230983272195,
+   "v": 0.584653333062306
+  },
+  {
+   "op": "tap",
+   "dt": 1600,
+   "u": 0.0844988590106368,
+   "v": 0.16287340689450502,
+   "files": {
+    "n": 2,
+    "label": false
+   }
+  },
+  {
+   "op": "release",
+   "dt": 2600
+  },
+  {
+   "op": "camcard",
+   "dt": 400,
+   "u": 0.5112665123306215,
+   "v": 0.9059730113949627,
+   "n": 1,
+   "leave": false
+  },
+  {
+   "op": "race",
+   "dt": 400,
+   "what": "tap",
+   "u": 0.04499214352108538
+  },
+  {
+   "op": "office",
+   "dt": 800,
+   "what": "insert",
+   "u": 0.6965947281569242,
+   "v": 0.933369787177071,
+   "mine": true,
+   "anyDay": 0.6821081871166825
+  },
+  {
+   "op": "race",
+   "dt": 150,
+   "what": "shoot",
+   "u": 0.37876819516532123
+  },
+  {
+   "op": "purge",
+   "dt": 800,
+   "gap": 300
+  },
+  {
+   "op": "state",
+   "dt": 50,
+   "act": "attach-row",
+   "u": 0.4695240966975689,
+   "accept": true
+  },
+  {
+   "op": "office",
+   "dt": 150,
+   "what": "tracking",
+   "u": 0.6118436329998076,
+   "v": 0.3339093418326229,
+   "mine": true,
+   "anyDay": 0.5271976457443088
+  },
+  {
+   "op": "field",
+   "dt": 2600,
+   "box": 0.829855487216264,
+   "field": "weight",
+   "text": "5",
+   "how": "fill",
+   "then": "tab",
+   "ready": false,
+   "nudge": false
+  },
+  {
+   "op": "dbl",
+   "dt": 400,
+   "act": "keep",
+   "u": 0.41606610687449574,
+   "gap": 120,
+   "accept": true
+  },
+  {
+   "op": "bar",
+   "dt": 150,
+   "what": "send"
+  },
+  {
+   "op": "office",
+   "dt": 50,
+   "what": "sort",
+   "u": 0.3947858111932874,
+   "v": 0.4151641873177141,
+   "mine": true,
+   "anyDay": 0.2629561894573271
+  },
+  {
+   "op": "office",
+   "dt": 1600,
+   "what": "insert",
+   "u": 0.18547966121695936,
+   "v": 0.21413964801467955,
+   "mine": true,
+   "anyDay": 0.05895636836066842
+  },
+  {
+   "op": "office",
+   "dt": 50,
+   "what": "type",
+   "u": 0.34537908155471087,
+   "v": 0.4013132522813976,
+   "mine": true,
+   "anyDay": 0.44571914919652045
+  },
+  {
+   "op": "dbl",
+   "dt": 2600,
+   "act": "adopt",
+   "u": 0.5275658059399575,
+   "gap": 700,
+   "accept": false
+  },
+  {
+   "op": "field",
+   "dt": 400,
+   "box": 0.32962037809193134,
+   "field": "contents",
+   "text": "ALPHA SHOE (2 TOTAL)",
+   "how": "fill",
+   "then": "enter",
+   "ready": false,
+   "nudge": false
+  },
+  {
+   "op": "bar",
+   "dt": 1600,
+   "what": "send"
+  },
+  {
+   "op": "type",
+   "dt": 800,
+   "u": 0.36379968584515154,
+   "text": "https://example.invalid/exec",
+   "then": "enter"
+  },
+  {
+   "op": "busy",
+   "dt": 50,
+   "what": "cutCells",
+   "u": 0.8320201560854912,
+   "v": 0.2591210659593344,
+   "mine": true,
+   "then": "update",
+   "u2": 0.12410731101408601,
+   "v2": 0.5615472113713622,
+   "text": "7",
+   "anyDay": 0.8177356766536832
+  },
+  {
+   "op": "day",
+   "dt": 150,
+   "u": 0.10354009130969644
+  },
+  {
+   "op": "gallery",
+   "dt": 50,
+   "files": {
+    "n": 3,
+    "label": true
+   }
+  },
+  {
+   "op": "other",
+   "dt": 150,
+   "what": "append",
+   "u": 0.559170056367293
+  },
+  {
+   "op": "camcard",
+   "dt": 50,
+   "u": 0.9368771533481777,
+   "v": 0.47303791670128703,
+   "n": 1,
+   "leave": false
+  },
+  {
+   "op": "fixrow",
+   "dt": 50,
+   "u": 0.6162524502724409,
+   "field": "tracking",
+   "text": "TBA555000111222",
+   "twice": false,
+   "gap": 120
+  },
+  {
+   "op": "purge",
+   "dt": 50,
+   "gap": 300
+  },
+  {
+   "op": "state",
+   "dt": 50,
+   "act": "notthis",
+   "u": 0.6350868730805814,
+   "accept": true
+  },
+  {
+   "op": "office",
+   "dt": 50,
+   "what": "weight",
+   "u": 0.7921690468210727,
+   "v": 0.5507309138774872,
+   "mine": true,
+   "anyDay": 0.3974284732248634
+  },
+  {
+   "op": "field",
+   "dt": 800,
+   "box": 0.9096385783050209,
+   "field": "contents",
+   "text": "LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS LINE OF CONTENTS ",
+   "how": "fill",
+   "then": "stay",
+   "ready": false,
+   "nudge": false
+  },
+  {
+   "op": "net",
+   "dt": 2600,
+   "mode": "lossy"
+  },
+  {
+   "op": "gallery",
+   "dt": 150,
+   "files": {
+    "n": 3,
+    "label": false
+   }
+  },
+  {
+   "op": "office",
+   "dt": 1600,
+   "what": "cutCells",
+   "u": 0.02744995872490108,
+   "v": 0.22738193487748504,
+   "mine": true,
+   "anyDay": 0.7414720128290355
+  },
+  {
+   "op": "race",
+   "dt": 2600,
+   "what": "shoot",
+   "u": 0.22352251620031893
+  },
+  {
+   "op": "purge",
+   "dt": 50,
+   "gap": 9000
+  },
+  {
+   "op": "tap",
+   "dt": 400,
+   "u": 0.29470097506418824,
+   "v": 0.9925865698605776,
+   "files": {
+    "n": 1,
+    "label": true
+   }
+  },
+  {
+   "op": "typeread",
+   "dt": 1600,
+   "field": "customer",
+   "text": "<img src=x onerror=\"window.__mkX=1\">"
+  },
+  {
+   "op": "reload",
+   "dt": 400
+  },
+  {
+   "op": "card",
+   "dt": 50,
+   "box": 0.5540697760879993,
+   "u": 0.45439368463121355,
+   "nudge": false,
+   "act": "notephrase"
+  },
+  {
+   "op": "fixrow",
+   "dt": 800,
+   "u": 0.6819931459613144,
+   "field": "customer",
+   "text": "MARIA LOPEZ",
+   "twice": false,
+   "gap": 300
+  },
+  {
+   "op": "card",
+   "dt": 150,
+   "box": 0.17294825240969658,
+   "u": 0.8122057307045907,
+   "nudge": false,
+   "act": "upd"
+  },
+  {
+   "op": "finish",
+   "dt": 150
+  },
+  {
+   "op": "office",
+   "dt": 50,
+   "what": "delete",
+   "u": 0.25012294109910727,
+   "v": 0.9020857254508883,
+   "mine": true,
+   "anyDay": 0.2937109605409205
+  },
+  {
+   "op": "tap",
+   "dt": 400,
+   "u": 0.0781681565567851,
+   "v": 0.05821478250436485,
+   "files": {
+    "n": 1,
+    "label": true
+   }
+  },
+  {
+   "op": "hold",
+   "dt": 1600,
+   "kinds": [
+    "claude"
+   ]
+  },
+  {
+   "op": "busy",
+   "dt": 50,
+   "what": "delete",
+   "u": 0.04952838993631303,
+   "v": 0.8268513099756092,
+   "mine": true,
+   "then": "update",
+   "u2": 0.2679882070515305,
+   "v2": 0.20193769759498537,
+   "text": "12",
+   "anyDay": 0.29144219076260924
+  },
+  {
+   "op": "release",
+   "dt": 800
+  },
+  {
+   "op": "pend",
+   "dt": 150,
+   "what": "clear",
+   "u": 0.7256559303496033
+  },
+  {
+   "op": "office",
+   "dt": 9000,
+   "what": "clear",
+   "u": 0.7839981028810143,
+   "v": 0.029696658719331026,
+   "mine": true,
+   "anyDay": 0.08098685229197145
+  },
+  {
+   "op": "finish",
+   "dt": 50
+  },
+  {
+   "op": "type",
+   "dt": 50,
+   "u": 0.9475562451407313,
+   "text": "https://example.invalid/exec",
+   "then": "stay"
+  },
+  {
+   "op": "cam",
+   "dt": 50,
+   "what": "open",
+   "u": 0.5879773322958499
+  },
+  {
+   "op": "field",
+   "dt": 50,
+   "box": 0.4992246236652136,
+   "field": "weight",
+   "text": "12.6",
+   "how": "fill",
+   "then": "enter",
+   "ready": true,
+   "nudge": false
+  },
+  {
+   "op": "settings",
+   "dt": 50,
+   "what": "ap",
+   "u": 0.7049975725822151,
+   "v": 0.903462992515415
+  },
+  {
+   "op": "typetap",
+   "dt": 800,
+   "box": 0.17598164081573486,
+   "u": 0.7684689019806683,
+   "field": "weight",
+   "text": "2 kg",
+   "nudge": false,
+   "act": "send1"
+  },
+  {
+   "op": "purge",
+   "dt": 50,
+   "gap": 300
+  },
+  {
+   "op": "office",
+   "dt": 31000,
+   "what": "sortAH",
+   "u": 0.07237631967291236,
+   "v": 0.22072604461573064,
+   "mine": true,
+   "anyDay": 0.32636345690116286
+  },
+  {
+   "op": "busy",
+   "dt": 9000,
+   "what": "insert",
+   "u": 0.46365135884843767,
+   "v": 0.6754332850687206,
+   "mine": true,
+   "then": "update",
+   "u2": 0.025437374133616686,
+   "v2": 0.31245655519887805,
+   "text": "7",
+   "anyDay": 0.991559160174802
+  },
+  {
+   "op": "reload",
+   "dt": 50
+  },
+  {
+   "op": "bar",
+   "dt": 400,
+   "what": "skip"
+  },
+  {
+   "op": "tap",
+   "dt": 31000,
+   "u": 0.0242998783942312,
+   "v": 0.29440793208777905,
+   "files": {
+    "n": 1,
+    "label": false
+   }
+  },
+  {
+   "op": "finish",
+   "dt": 50
+  },
+  {
+   "op": "bar",
+   "dt": 400,
+   "what": "send"
+  }
+ ]
+}

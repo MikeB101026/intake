@@ -1,0 +1,77 @@
+{
+ "test": "v40_fuzz_rows",
+ "cfg": {
+  "seed": 5,
+  "mode": "v11",
+  "autoSend": true,
+  "twins": false
+ },
+ "invariant": "write-foreign",
+ "severity": "high",
+ "message": "photo save (photosId) made for box:box02 wrote AV–BJ of row 100, which is a row typed by hand (hand:h1) (BOLT LLC | DELIVERED BY XPO | 1 | 23 | XPO | NO INVOICE | WIDGET Q5 (1 TOTAL))",
+ "foundAtStep": 13,
+ "note": "shrunk from 14 to 6 operations in 23 replays",
+ "ops": [
+  {
+   "op": "arm",
+   "what": "offlineAfter",
+   "on": "append"
+  },
+  {
+   "op": "newBox",
+   "id": "box02",
+   "cells": [
+    "BOLT LLC",
+    "DELIVERED BY XPO",
+    "1",
+    "23",
+    "XPO",
+    "NO INVOICE",
+    "WIDGET Q4 (1 TOTAL)"
+   ],
+   "photos": [
+    {
+     "pid": "box02p0",
+     "w": 788,
+     "h": 300,
+     "kind": "label"
+    },
+    {
+     "pid": "box02p1",
+     "w": 784,
+     "h": 300,
+     "kind": "item",
+     "item": "WIDGET Q4"
+    }
+   ]
+  },
+  {
+   "op": "clearRow",
+   "ent": "box:box02"
+  },
+  {
+   "op": "online"
+  },
+  {
+   "op": "typeInto",
+   "at": "empty:e1",
+   "typed": {
+    "id": "h1",
+    "cells": [
+     "BOLT LLC",
+     "DELIVERED BY XPO",
+     "1",
+     "23",
+     "XPO",
+     "NO INVOICE",
+     "WIDGET Q5 (1 TOTAL)"
+    ]
+   }
+  },
+  {
+   "op": "resend",
+   "ent": "box:box02",
+   "dlg": true
+  }
+ ]
+}

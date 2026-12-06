@@ -1,0 +1,60 @@
+{
+ "key": "reads",
+ "fmt": 2,
+ "seed": 7125,
+ "backend": "v11",
+ "autoSend": true,
+ "alwaysHigh": false,
+ "invariant": "I0-purge:unlinked",
+ "message": "box #1(k0): the purge erased photo 1 from the phone, but its row (98) links no Drive file of it (the office deleted or emptied its row at step 3) — the card is \"dirty\" (ok)",
+ "skip": "I1-identical:verify:full-read,I1-identical:verify:labels-grew,I2-paid-on-unload,I7-read-while-shooting,I5-stale:weight,I1-identical:classify:slow-sort,I4-liveness:offline-stays,I4-liveness:sheet-check-dead,I5-edit-lost:totals,I1-identical:main:during-read,I1-identical:merge:during-read,I1-identical:label:during-read,I5-office-fix,I5-edit-lost:weight-typed,I4-liveness:shots-unread,I10-photo-on-line",
+ "shrunk": true,
+ "shrinkTries": 14,
+ "ops": [
+  {
+   "op": "phone",
+   "back": false,
+   "n": 1,
+   "kind": "label"
+  },
+  {
+   "op": "quiet"
+  },
+  {
+   "op": "reread",
+   "box": 0,
+   "dbl": true
+  },
+  {
+   "op": "officeRow",
+   "box": 0,
+   "kind": "retype"
+  },
+  {
+   "op": "wait",
+   "ms": 31000
+  },
+  {
+   "op": "edit",
+   "box": 0,
+   "field": "weight",
+   "value": "12"
+  },
+  {
+   "op": "wait",
+   "ms": 31000
+  },
+  {
+   "op": "stateBtn",
+   "box": 0,
+   "act": "attach"
+  },
+  {
+   "op": "wait",
+   "ms": 31000
+  },
+  {
+   "op": "purge"
+  }
+ ]
+}

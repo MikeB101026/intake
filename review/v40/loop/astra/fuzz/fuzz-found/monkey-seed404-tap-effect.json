@@ -1,0 +1,34 @@
+{
+ "key": "monkey",
+ "version": 2,
+ "seed": 404,
+ "backend": "fake",
+ "ops": [
+  {
+   "op": "field",
+   "dt": 800,
+   "box": 0.4860585769638419,
+   "field": "weight",
+   "text": "99999",
+   "how": "keys",
+   "then": "stay"
+  },
+  {
+   "op": "lb",
+   "dt": 50,
+   "what": "close",
+   "u": 0.1117228667717427,
+   "v": 0.9521649735979736
+  }
+ ],
+ "skip": [],
+ "violation": {
+  "invariant": "tap-effect",
+  "sig": "tap-effect:photo-viewer",
+  "detail": "a tap on a photo (P1p0) did not open the photo viewer"
+ },
+ "shrunkFrom": 2,
+ "shrinkRuns": 2,
+ "shrinkComplete": true,
+ "replaysTheSame": true
+}

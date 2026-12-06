@@ -1,0 +1,47 @@
+{
+ "key": "reads",
+ "fmt": 2,
+ "seed": 7103,
+ "backend": "v10",
+ "autoSend": false,
+ "alwaysHigh": false,
+ "invariant": "I7-read-while-shooting:later",
+ "message": "box #1(k0): a full read (merge[photos 4,7; low], step 6) was paid while + Camera is open on its card, and a shot followed: DONE reads the box again",
+ "skip": "I10-photo-on-line,I1-identical:verify:full-read,I1-identical:verify:labels-grew,I2-paid-on-unload,I5-stale:weight,I1-identical:classify:slow-sort,I4-liveness:offline-stays,I4-liveness:sheet-check-dead,I5-edit-lost:totals,I1-identical:main:during-read,I1-identical:merge:during-read,I1-identical:label:during-read,I5-office-fix,I5-edit-lost:weight-typed,I4-liveness:shots-unread",
+ "shrunk": true,
+ "shrinkTries": 27,
+ "from": "later.json",
+ "ops": [
+  {
+   "op": "phone",
+   "back": true,
+   "n": 4,
+   "kind": "item"
+  },
+  {
+   "op": "net",
+   "mode": "lost"
+  },
+  {
+   "op": "reread",
+   "box": 0
+  },
+  {
+   "op": "net",
+   "mode": "ok"
+  },
+  {
+   "op": "camOnCard",
+   "box": 0
+  },
+  {
+   "op": "camShot",
+   "n": 7,
+   "kind": "item"
+  },
+  {
+   "op": "wait",
+   "ms": 31000
+  }
+ ]
+}

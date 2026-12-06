@@ -1,0 +1,33 @@
+{
+ "key": "photos",
+ "seed": 9108,
+ "config": {
+  "backend": "v11",
+  "autoSend": false,
+  "swap": false,
+  "noTwins": false,
+  "noOwnDelete": false
+ },
+ "invariant": "link-wrong-row",
+ "step": 4,
+ "detail": "the append wrote box E1 into row 100, which still links photo #0 of box E0 (Drive GSF000001drivefileidxxxxxxxx): ACME CO / TBA700009108001 / 1 / 11 — by this phone's append (backend v11) at step 4",
+ "firstSeen": {
+  "step": 14,
+  "detail": "the append wrote box E1 into row 100, which still links photo #0 of box E0 (Drive GSF000001drivefileidxxxxxxxx): ACME CO / TBA700009108001 / 1 / 11 — by this phone's append (backend v11) at step 14",
+  "ops": 15
+ },
+ "shrunk": {
+  "runs": 27,
+  "complete": true,
+  "ms": 91490,
+  "from": 15
+ },
+ "replay": "FUZZ_REPLAY=tests/fuzz-found/photos-seed9108-link-wrong-row.json node tests/v40_fuzz_photos.js",
+ "ops": [
+  { "op": "box", "via": "gallery", "ent": "E0", "photos": [ { "n": 0, "w": 200, "h": 150, "kind": "label", "label": { "customer": "CORAL INC", "tracking": "TBA700009108000", "weight": "10", "shipper": "AMAZON" } } ], "end": "finish" },
+  { "op": "box", "via": "quick", "ent": "E1", "photos": [ { "n": 4, "w": 208, "h": 150, "kind": "label", "label": { "customer": "ACME CO", "tracking": "TBA700009108001", "weight": "11", "shipper": "AMAZON" } } ], "end": "next" },
+  { "op": "send", "ent": "E0" },
+  { "op": "officeClear", "ent": "E0", "cols": "AG" },
+  { "op": "send", "ent": "E1" }
+ ]
+}

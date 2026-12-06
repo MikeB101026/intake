@@ -1,0 +1,9 @@
+{ "test": "v40_fuzz_rows", "cfg": { "seed": 5, "mode": "v10", "autoSend": true, "twins": false }, "invariant": "live-bound", "severity": "medium",
+  "note": "the chain of seed 5 (v10→v11, steps 13-19) of the first long session",
+  "ops": [
+  { "op": "newBox", "id": "box01", "cells": ["ACME CO","1Z999AA10000000101","1","25","UPS","NO INVOICE","WIDGET Q6 (1 TOTAL)"], "photos": [{"pid":"box01p0","w":800,"h":300,"kind":"label"},{"pid":"box01p1","w":796,"h":300,"kind":"item","item":"WIDGET Q6"}] },
+  { "op": "backend", "to": "upgrade" },
+  { "op": "backend", "to": "setup" },
+  { "op": "otherClaim", "ent": "box:box01", "id": "oc01x", "photo": { "pid": "oc1p", "w": 776, "h": 300 } },
+  { "op": "sync" }
+ ] }

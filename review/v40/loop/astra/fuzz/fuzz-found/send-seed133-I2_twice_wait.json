@@ -1,0 +1,29 @@
+{
+ "key": "send",
+ "seed": 133,
+ "backend": "v11",
+ "cacheKeep": false,
+ "invariant": "I2_twice_wait",
+ "detail": "box ZQ001 (#3) was written again (backend v10): MAIN LOG (MBS) row 10, and it already was in MAIN LOG (MBS) row 9",
+ "step": 7,
+ "shrink": "10 replays",
+ "ops": [
+  {
+   "op": "deploy",
+   "to": "v10"
+  },
+  {
+   "op": "arm",
+   "match": "append",
+   "fate": "lose",
+   "n": 1
+  },
+  {
+   "op": "box",
+   "b": 1,
+   "kind": "clean",
+   "trk": "vendor",
+   "photos": 1
+  }
+ ]
+}

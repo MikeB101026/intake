@@ -1,0 +1,42 @@
+{
+ "key": "reads",
+ "fmt": 2,
+ "seed": 7103,
+ "backend": "v10",
+ "autoSend": false,
+ "alwaysHigh": false,
+ "invariant": "I1-identical:verify:full-read",
+ "message": "box #1(k0): the paid verify[photos 1; medium waiting] request was sent twice (requests #3 at step 4 [ok] and #8) with no Read again, reload or failure between them",
+ "skip": "I10-photo-on-line",
+ "shrunk": true,
+ "shrinkTries": 10,
+ "ops": [
+  {
+   "op": "net",
+   "mode": "mergeerr"
+  },
+  {
+   "op": "phone",
+   "back": true,
+   "n": 1,
+   "kind": "label"
+  },
+  {
+   "op": "phone",
+   "back": true,
+   "n": 2,
+   "kind": "item",
+   "look": "blurry"
+  },
+  {
+   "op": "phone",
+   "back": true,
+   "n": 3,
+   "kind": "item",
+   "look": "blurry"
+  },
+  {
+   "op": "finish"
+  }
+ ]
+}
