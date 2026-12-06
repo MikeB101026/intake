@@ -299,6 +299,8 @@ function setTab_(req, who) {
   if (!/^[0-9a-f]{12}$/.test(id)) throw new Error('Unknown device.');
   const tab = String(req.tab || req.log || '').trim() || mainTab_();
   if (logTabs_().indexOf(tab) < 0) throw new Error('Unknown log "' + tab + '".');
+  // A device never moves itself off the main log: it could not move itself back (only a main-log device may move one).
+  if (who.id && id === who.id && !isMain_(tab)) throw new Error('A device can’t move itself to ' + logName_(tab) + ' (it couldn’t move back). Move it from another device of ' + mainTab_() + '.');
   return withLock_(() => {
     const rec = PROPS.getProperty('DEV_' + id);
     if (!rec) throw new Error('Unknown device.');
