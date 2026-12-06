@@ -1,10 +1,13 @@
 """Turn the phone app into a TEST build that can never touch the live app or the live log.
 
 The test app is served from https://mikeb101026.github.io/intake-test/, the same web origin as the live app, so the
-build must keep everything that origin shares apart:
+build must keep everything that origin shares apart. Every name comes from one app id, TEST_ID ("intake-test"):
+  - the app's APP_ID (index.html) is "intake-test", and the names the app gives what the origin shares come from it:
+    the IndexedDB database "intake-test" (boxes and photos), the one-copy Web Lock "intake-test-app", its
+    BroadcastChannel "intake-test-one-copy" and its stop mark (so the test app never waits behind the live one, or
+    stops it); the build stops if the app names one of those by a fixed text instead
   - localStorage keys get the prefix "intake-test:" (access code, backend address, settings, work meter)
-  - the IndexedDB database is "intake-test" instead of "intake" (boxes and photos)
-  - the offline cache is "intake-test-v…", and the test service worker only clears its own old caches
+  - the offline cache is "intake-test-v…"; each service worker clears only its own old caches (sw.js)
   - the built-in backend address is the TEST backend (or empty, so the app asks for one; never the live one)
 It also marks the app TEST everywhere a person looks: a red bar on top, the tab title, the home-screen name.
 
@@ -15,11 +18,17 @@ import argparse, pathlib, re, shutil, sys
 
 SRC = pathlib.Path(__file__).resolve().parent.parent
 LIVE_BACKEND_RE = re.compile(r"const DEFAULT_BACKEND = '[^']*';")
+TEST_ID = "intake-test"
+# A name given by a fixed text to what the origin shares (not from APP_ID), or localStorage reached past the shim below:
+# the test build would share it with the live app.
+SHARED_FIXED_RE = re.compile(r"""(?:indexedDB\.(?:open|deleteDatabase)|locks\.request|BroadcastChannel|"""
+                             r"""sessionStorage\.(?:getItem|setItem|removeItem)|caches\.(?:open|delete|has))\(\s*['"`]"""
+                             r"""|(?:window|self|globalThis)\.(?:localStorage|sessionStorage)""")
 
 SHIM = """'use strict';
 /* TEST BUILD: this app shares its web address with the live app, so every saved setting is kept under its own prefix. */
 const localStorage = (() => {
-  const P = 'intake-test:';
+  const P = '""" + TEST_ID + """:';
   const S = () => window.localStorage;
   const keys = () => { const out = []; const s = S(); for (let j = 0; j < s.length; j++) { const k = s.key(j); if (k && k.startsWith(P)) out.push(k.slice(P.length)); } return out; };
   return {
@@ -53,8 +62,12 @@ def main():
     live = LIVE_BACKEND_RE.search(html)
     if not live or a.backend and a.backend in live.group(0):
         sys.exit("make_test_build: could not find DEFAULT_BACKEND, or the TEST address equals the live one")
+    fixed = SHARED_FIXED_RE.findall(html)
+    if fixed:
+        sys.exit(f"make_test_build: index.html names what the web origin shares by a fixed text ({fixed}), not from APP_ID; "
+                 "the test build would share it with the live app")
     html = sub_once(html, "(function () {\n'use strict';", "(function () {\n" + SHIM, "script start")
-    html = sub_once(html, "indexedDB.open('intake', 1)", "indexedDB.open('intake-test', 1)", "IndexedDB name")
+    html = sub_once(html, "const APP_ID = 'intake';", f"const APP_ID = '{TEST_ID}';", "app id")
     html = sub_once(html, "<title>700 Islands Intake", "<title>TEST · 700 Islands Intake", "title")
     html = sub_once(html, 'name="theme-color" content="#15191B"', 'name="theme-color" content="#8A1C17"', "theme colour")
     html = sub_once(html, '<div class="wrap">', BANNER, "page wrapper")
@@ -65,9 +78,10 @@ def main():
     m = re.search(r"const CACHE = 'intake-(v\d+)';", sw)
     if not m:
         sys.exit("make_test_build: CACHE name not found in sw.js")
-    sw = sw.replace(m.group(0), f"const CACHE = 'intake-test-{m.group(1)}';")
-    sw = sub_once(sw, "keys.filter(k => k !== CACHE)", "keys.filter(k => k.startsWith('intake-test-') && k !== CACHE)",
-                  "cache clean-up")   # never delete the live app's cache
+    sw = sw.replace(m.group(0), f"const CACHE = '{TEST_ID}-{m.group(1)}';")
+    # never delete the live app's cache: sw.js clears only caches of its own name (CACHE with another version number);
+    # checked only, the text stays as it is
+    sub_once(sw, "k.replace(/\\d+$/, '') === CACHE.replace(/\\d+$/, '')", "", "cache clean-up of its own caches only")
     (out / "sw.js").write_text(sw, encoding="utf-8", newline="\n")
 
     man = (SRC / "manifest.webmanifest").read_text(encoding="utf-8")

@@ -395,6 +395,11 @@ button{cursor:pointer}
 <script>
 (function () {
 'use strict';
+/* Build-time app id. The TEST app is served from this same web origin (…/intake-test/ beside …/intake/), and every page
+   of an origin shares its storage, locks and channels: the names this app uses there (boxes and photos, the one-copy
+   lock, channel and stop mark) come from this id, which tools/make_test_build.py makes 'intake-test' (that script also
+   gives the test app's saved settings their own prefix and its offline cache its own name). */
+const APP_ID = 'intake';
 
 /* ================= rules Claude reads (mirror of the project's CLAUDE.md) ================= */
 const RULES = `LABEL RULES (one row per box)
@@ -544,7 +549,7 @@ let IDB;
 function idb() {
   if (IDB) return IDB;
   const p = IDB = new Promise((res, rej) => {
-    const r = indexedDB.open('intake', 1);
+    const r = indexedDB.open(APP_ID, 1);
     r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('photos', { keyPath: 'id' }); d.createObjectStore('boxes', { keyPath: 'id' }); };
     r.onsuccess = () => {
       const d = r.result, drop = () => { if (IDB === p) IDB = null; };
@@ -1679,6 +1684,11 @@ function mergeReadOpts(a, o) { const noteOnly = !!(a.noteOnly && o.noteOnly); re
    what was asked, never the speed) until that read ends: one cut off by the app closing, or that couldn't reach the
    backend, is asked again by readWaiting (start-up, the backend answering again). */
 const netFail = b => /No connection to the backend|took too long/.test(b.readError || '');
+/* A read that took too long is most likely paid for all the same (the backend finishes it after the phone gave up, and
+   its answer is lost), so readWaiting tries it again by itself only once (slowRetry: kept on the box, over app starts,
+   until a read ends well). Taking too long again, it is left to the operator: Read again. */
+const SLOW = /took too long/;
+const slowErr = (b, m) => SLOW.test(m) && b.slowRetry ? 'Reading this box took too long again, so it isn’t tried again by itself (each try may be paid for). Tap Read again.' : m;
 function queueRead(id, opts) {
   opts = opts || {};
   const q = S.readQ.find(j => j.id === id), run = S.readOpts.get(id);
@@ -1781,7 +1791,7 @@ async function readBox(id, opts) {
         await putPhoto(undecided[i]);
       }
     } catch (e) {
-      await patchBox(id, b => { if (!b.sheetRow) b.status = 'error'; b.readError = (e && e.message) || 'Claude couldn’t sort the photos. Tap Read again.'; });
+      await patchBox(id, b => { if (!b.sheetRow) b.status = 'error'; b.readError = slowErr(b, (e && e.message) || 'Claude couldn’t sort the photos. Tap Read again.'); });
       return;
     }
   }
@@ -1858,11 +1868,11 @@ async function readBox(id, opts) {
       b.flags = [...new Set([...flags, ...extra])];
       b.badges = [...new Set((Array.isArray(res.badges) ? res.badges : []).map(caps).filter(Boolean))];
       b.read = { at: Date.now(), effort: escalated ? 'high' : first, escalated, careful, ahead: !!r.ahead, labelPhoto: parseInt(res.label_photo, 10) || null, weightPrinted: wp, unit: res.weight_unit || '', verify, ms, note: noteUsed };
-      b.readError = ''; b.ok = false; readRetries.delete(id);
+      b.readError = ''; b.ok = false; readRetries.delete(id); delete b.slowRetry;
       if (b.status !== 'sent') b.status = 'read';
     });
   } catch (e) {
-    await patchBox(id, b => { if (b.status !== 'sent') b.status = 'error'; b.readError = e.message || 'Reading failed. Tap Read again.'; });
+    await patchBox(id, b => { if (b.status !== 'sent') b.status = 'error'; b.readError = slowErr(b, e.message || 'Reading failed. Tap Read again.'); });
   }
   const now = S.boxes.get(id);
   return !!(now && !now.sheetRow && (now.note || '') !== noteUsed);   // true: read it again with the new note
@@ -3711,14 +3721,16 @@ async function saveCfg(url, token, first) {
 const readRetries = new Map();
 /* Retry failed offline reads a few times when the phone reconnects, comes back on screen, starts, or the backend answers
    again (syncDay). A read already waiting or running is never asked twice. A box in the sheet: the read it is owed
-   (readPending) — cut off by the app closing, or no signal — not one of a box whose photos were cleared (Read again is). */
+   (readPending) — cut off by the app closing, or no signal — not one of a box whose photos were cleared (Read again is).
+   One that took too long goes again once only (slowErr): it was most likely paid for. */
 function readWaiting() {
-  const net = b => /No connection to the backend|took too long/.test(b.readError || '') && (readRetries.get(b.id) || 0) < 3;
+  const net = b => /No connection to the backend|took too long/.test(b.readError || '') && (readRetries.get(b.id) || 0) < 3 && !(SLOW.test(b.readError) && b.slowRetry);
   const wait = b => b.photos.length && b.id !== S.current && !S.active.has(b.id) && !S.readQ.some(j => j.id === b.id) && (b.sheetRow
     ? !!b.readPending && (!b.readError || net(b)) && !(b.photosPurged && !b.readPending.careful)
     : b.status === 'new' || (b.status === 'error' && (/Set up the backend|isn’t connected/.test(b.readError || '') || net(b))));
   for (const b of allBoxes().filter(wait).sort((a, c) => (a.createdAt || 0) - (c.createdAt || 0))) {
     if (net(b)) readRetries.set(b.id, (readRetries.get(b.id) || 0) + 1);
+    if (SLOW.test(b.readError || '')) { b.slowRetry = true; patchBox(b.id, x => { x.slowRetry = true; }); }   // its one retry
     queueRead(b.id, b.sheetRow ? Object.assign({}, b.readPending) : undefined);
   }
 }
@@ -3916,6 +3928,7 @@ async function markOldPurges() {
    that waited starts afresh (a reload), so what the other copy changed meanwhile is read again. Phones without Web
    Locks (iOS before 15.4) work as before. */
 const ONE = { ch: null, got: false, asked: false, shown: false, taking: false, leaving: false, el: null };
+const ONE_STOP = APP_ID + ':oneStopped';               // (per tab; the test app's own: see APP_ID)
 function oneScreen(text, onUse) {
   let el = ONE.el;
   if (!el) {
@@ -3933,15 +3946,15 @@ async function oneLeave() {                            // the other copy asked t
   const until = Date.now() + 30000;
   try { await Promise.race([Promise.all([nativeQ, CAM.queue]), new Promise(r => setTimeout(r, 25000))]); } catch (e) {}
   while ((S.busy || S.sending.size || S.saving > 0 || S.ending > 0) && Date.now() < until) await new Promise(r => setTimeout(r, 200));
-  try { sessionStorage.setItem('oneStopped', '1'); } catch (e) {}
+  try { sessionStorage.setItem(ONE_STOP, '1'); } catch (e) {}
   location.reload();                                   // nothing of this copy keeps running; it shows that it stopped
 }
 function oneCopy() {
   if (!navigator.locks || typeof navigator.locks.request !== 'function') return Promise.resolve();
-  try { ONE.ch = new BroadcastChannel('intake-one-copy'); } catch (e) {}
+  try { ONE.ch = new BroadcastChannel(APP_ID + '-one-copy'); } catch (e) {}   // the test app's are its own (APP_ID)
   return new Promise(go => {
     const take = () => {
-      try { sessionStorage.removeItem('oneStopped'); } catch (e) {}
+      try { sessionStorage.removeItem(ONE_STOP); } catch (e) {}
       ONE.shown = ONE.taking = true; oneScreen('Waiting for the app in the other tab or window to save its work and stop… (If nothing happens, close the other one.)');
       if (ONE.ch) ONE.ch.postMessage('takeover');
       ask();
@@ -3950,7 +3963,7 @@ function oneCopy() {
     function ask() {
       if (ONE.asked) return; ONE.asked = true;
       try {
-        navigator.locks.request('intake-app', () => {
+        navigator.locks.request(APP_ID + '-app', () => {
           ONE.got = true;
           if (ONE.shown) location.reload(); else go();   // waited behind the other copy: start afresh
           return new Promise(() => {});                    // held for as long as this page is open
@@ -3959,7 +3972,7 @@ function oneCopy() {
       setTimeout(() => { if (!ONE.got) blocked(); }, 1500);   // a copy being reloaded lets go within a moment
     }
     if (ONE.ch) ONE.ch.onmessage = e => { if (e.data === 'takeover' && ONE.got && !ONE.leaving) oneLeave(); };
-    let stopped = false; try { stopped = sessionStorage.getItem('oneStopped') === '1'; } catch (e) {}
+    let stopped = false; try { stopped = sessionStorage.getItem(ONE_STOP) === '1'; } catch (e) {}
     if (stopped && ONE.ch) { ONE.shown = true; oneScreen('The app was opened in another tab or window, so this one stopped. Close it, or tap Use it here.', take); }
     else ask();
   });
