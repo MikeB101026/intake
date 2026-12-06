@@ -66,14 +66,16 @@ function backendV10(ctl) {
     await t.ev('syncDay()'); await G.idle(t);
     let cards = await G.boxes(t);
     if (cards.some(b => b.imported)) fail('(B) the row came back as a second card: ' + cards.filter(b => b.imported).map(b => `#${b.seq} ${b.customer} row ${b.sheetRow}`).join(', '));
-    // the operator taps Send on JOHN's card (unless the sync already marked it as sent at its row)
-    if ((await G.box(t, 'x')).sheetRow !== row) {
-      await G.G2.expand(t, 'x');
-      await t.page.click('[data-id="x"] [data-act="send1"]'); await G.idle(t);
-      p = await plan(t);
-      if (!p.shown || !p.adopt) fail('(B) no "mark as sent" for its own row: ' + (p.shown ? p.text : await G.noticeText(t)));
-      else { await t.page.click('#plan [data-adopt]'); await G.idle(t); }
-    }
+    // The row no longer holds exactly what this phone sent (the office changed the name), so the sync must NOT take it
+    // as this box's lost send by itself (that rule would also take another box's row); the operator decides: Send on
+    // JOHN's card offers "mark as sent" for it.
+    const after = await G.box(t, 'x');
+    if (after.sheetRow != null) fail(`(B) the sync took the hand-changed row ${after.sheetRow} as JOHN's by itself`);
+    await G.G2.expand(t, 'x');
+    await t.page.click('[data-id="x"] [data-act="send1"]'); await G.idle(t);
+    p = await plan(t);
+    if (!p.shown || !p.adopt) fail('(B) no "mark as sent" for its own row: ' + (p.shown ? p.text : await G.noticeText(t)));
+    else { await t.page.click('#plan [data-adopt]'); await G.idle(t); }
     await t.ev('syncDay()'); await G.idle(t);
     const x = await G.box(t, 'x');
     if (x.sheetRow !== row || x.view !== 'sent' || x.row.customer !== 'JOHN SMITH') fail(`(B) JOHN: row ${x.sheetRow}, ${x.view}, ${x.row.customer}`);
