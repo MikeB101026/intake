@@ -39,10 +39,11 @@ const NAME = 'v40_rows_app';
     if (ctl.ops.filter(x => x === 'append').length) fail('auto-send ran while watch list unavailable');
 
     // A repeat in another tab cannot be adopted as this phone's lost send.
-    await t.ev(`api = async (op, payload) => op === 'ping' ? { v: 3, tab: 'MAIN LOG' } : op === 'append' ? { dupes: { '94009999999999999999': 106 }, dupeInfo: { '94009999999999999999': { tab: 'MARC', row: 106, name: 'OTHER BOX' } }, tab: 'MAIN LOG' } : op === 'dayRows' ? { rows: [{ row: 106, cells: ['OTHER BOX', '94009999999999999999', '1', '7', 'UPS', 'NO INVOICE', 'OTHER'] }] } : {}`);
     const d = G.readyBox({ id: 'd', seq: 4, sheetRow: null, row: { customer: 'THIS PHONE', tracking: '94009999999999999999', weight: '5', shipper: 'UPS', contents: 'BOX (1 TOTAL)' } });
     d.sendTry = { at: Date.now(), from: 100 };
     await G.seed(t, [d]);
+    // After seed: seed reloads the page, which would drop this stand-in backend.
+    await t.ev(`api = async (op, payload) => op === 'ping' ? { v: 3, tab: 'MAIN LOG' } : op === 'append' ? { dupes: { '94009999999999999999': 106 }, dupeInfo: { '94009999999999999999': { tab: 'MARC', row: 106, name: 'OTHER BOX' } }, tab: 'MAIN LOG' } : op === 'dayRows' ? { rows: [{ row: 106, cells: ['OTHER BOX', '94009999999999999999', '1', '7', 'UPS', 'NO INVOICE', 'OTHER'] }] } : {}`);
     await t.ev('S.plan = null; S.busy = false; planSend([S.boxes.get("d")])'); await G.idle(t);
     if ((await G.box(t, 'd')).sheetRow) fail('adopted another tab row');
     const plan = await t.ev('!!S.plan && S.plan.dupes.length');

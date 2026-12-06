@@ -148,11 +148,11 @@ button{cursor:pointer}
 .confirm{background:var(--bad-bg);color:var(--bad-ink);border-radius:8px;padding:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .muted{color:var(--muted);font-size:14px}
 .bar{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--card);border-top:1px solid var(--line);padding:10px 16px calc(10px + env(safe-area-inset-bottom,0px))}
-.bar-in{max-width:760px;margin:0 auto;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.bar-in{max-width:760px;margin:0 auto;display:flex;gap:10px;align-items:stretch;flex-wrap:wrap}
 .bar .btn{min-height:52px}
 .bar .btn.primary{flex:1;min-width:180px;padding:13px 14px;font-size:17px}
 .plan{max-width:760px;margin:0 auto 8px;background:var(--flag-bg);color:var(--flag-ink);border-radius:8px;padding:10px;font-size:14px}
-.barmsg{font-size:14px;color:var(--muted)}
+.barmsg{font-size:14px;color:var(--muted);align-self:center}
 @media(max-width:360px){.bar{padding-left:10px;padding-right:10px}.bar-in{flex-wrap:nowrap}.bar .btn.primary{min-width:0;flex:1 1 0;padding-left:6px;padding-right:6px;font-size:15px}#phoneCamBtn{flex:0 1 auto;padding-left:8px;padding-right:8px}#copyBtn{display:none}}
 .textcopy{width:100%;min-height:80px;font-family:var(--f-mono);font-size:12px;margin-top:8px}
 /* settings */
@@ -2384,7 +2384,7 @@ document.addEventListener('click', e => {
     case 'lineqty': lineStep(id, +a.dataset.i, +a.dataset.d); break;
     case 'notephrase': {
       const f = card.querySelector('[data-field="note"]'), phrase = notePhrases[+a.dataset.phrase];
-      if (f && phrase) { f.value = [f.value.trim(), phrase].filter(Boolean).join(f.value.trim() ? '; ' : ''); f.dispatchEvent(new Event('input', { bubbles: true })); }
+      if (f && phrase) { f.value = [f.value.trim(), phrase].filter(Boolean).join(f.value.trim() ? '; ' : ''); f.dispatchEvent(new Event('change', { bubbles: true })); }   // saved at once, like leaving the note field
       break;
     }
     case 'linesame': lineSame(id, +a.dataset.i); break;
