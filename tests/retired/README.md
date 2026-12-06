@@ -7,4 +7,4 @@
 - `r_R20_done_in_sheet.js`: hard-codes the obsolete backend v9 500-row limitation; this folder uses live backend v10, and V38-4 fixes older-day paging.
 - `g6_watch_error.js`: requires v38 named-range watch-list errors and recovery, which are not part of the live v10 backend.
 - `r_R8_rollback.js`: checks v38 movable watch-list rollback properties, which are not part of the live v10 backend.
-g2_over15.js and g2_purge.js: retired because they expect only 15 of 17 photos to be uploaded or treat legacy saved counts as Drive proof; v40 uploads all photos and purge requires exact Drive confirmation.
+- `g2_over15.js`: expects only 15 of 17 photos to be uploaded, which conflicts with the owner decision to upload every photo for boxes with more than 15 photos.

@@ -57,8 +57,9 @@ try {
   const late = G6.loadBackend({ props: { LOGS: 'MARC', 'NEXT_ROW:MARC': '901' } }), ls = late.ss.getSheetByName('MARC');
   G6.sepRow(ls, 2, D); G6.boxRow(ls, 3, D, ['OLDER DAY TARGET', '1Z0000000000TARGET01', '1', '2', 'UPS', 'NO INVOICE', 'TARGET (1 TOTAL)']);
   for (let row = 4; row < 450; row++) ls.set(row, 2, `1Z${String(row).padStart(16, '0')}`);
-  G6.sepRow(ls, 450, D1);
+  G6.sepRow(ls, 450, D); // a late box for D wrote another separator; it must not end D's backward scan
   for (let row = 451; row <= 900; row++) ls.set(row, 2, `1Z${String(row).padStart(16, '0')}`);
+  G6.sepRow(ls, 901, D1);
   const lateDay = late.ctx.dayRows_({ day: D }, { log: 'MARC' });
   if (!(lateDay.rows || []).some(r => r.row === 3)) fail('MARC pagination stopped at a later old-day separator before the requested day');
 } catch (e) { fail('exception ' + (e.stack || e.message)); }

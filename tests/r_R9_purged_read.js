@@ -13,7 +13,7 @@ const PORT = +process.env.PORT || 10400;
   const t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), port: PORT, backend: L.makeBackend(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
-  const MSG = /older photos were cleared from this phone, so it isn’t read again — type what the new photo adds into Contents\./;
+  const MSG = /its photos were cleared from this phone, so it isn’t read again — type what the photo adds into Contents\./;
   try {
     await t.page.waitForTimeout(500);
     await L.phonePhoto(t, 'L1'); await L.phonePhoto(t, 'A'); await L.phonePhoto(t, 'B'); await L.phonePhoto(t, 'C');
@@ -25,8 +25,8 @@ const PORT = +process.env.PORT || 10400;
     const lines = 'ALPHA SHOE (1 TOTAL) ///\nBRAVO SOCK (1 TOTAL) ///\nCHARLIE LAMP (1 TOTAL)';
     if (ctl.sheet.rows[0].cells[6] !== lines) throw new Error('setup: sheet contents ' + JSON.stringify(ctl.sheet.rows[0].cells[6]));
     await t.ev(`S.boxes.get(${q}).createdAt = Date.now() - 8 * 86400000, 1`);
-    await t.ev(`document.querySelector('#purgeBtn').click(), 1`);
-    await L.waitFor(t, `S.boxes.get(${q}).photos.length === 0 && !!S.boxes.get(${q}).purged`, 10000);
+    await t.ev(`document.querySelector('#purgeBtn').click(), document.querySelector('#purgeBtn').click(), 1`);
+    await L.waitFor(t, `S.boxes.get(${q}).photos.length === 0 && S.boxes.get(${q}).photosPurged`, 10000);
     const state = () => t.ev(`JSON.stringify({ view: viewStatus(S.boxes.get(${q})), contents: S.boxes.get(${q}).row.contents, n: S.boxes.get(${q}).photos.length,
       bar: document.querySelector('#sendBtn').textContent, notice: document.querySelector('#notice').hidden ? '' : document.querySelector('#notice').textContent })`).then(JSON.parse);
     const check = async (step, n) => {

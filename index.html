@@ -153,7 +153,7 @@ button{cursor:pointer}
 .bar .btn.primary{flex:1;min-width:180px;padding:13px 14px;font-size:17px}
 .plan{max-width:760px;margin:0 auto 8px;background:var(--flag-bg);color:var(--flag-ink);border-radius:8px;padding:10px;font-size:14px}
 .barmsg{font-size:14px;color:var(--muted)}
-@media(max-width:360px){.bar{padding-left:10px;padding-right:10px}.bar-in{flex-wrap:nowrap}.bar .btn.primary{min-width:0;flex:1 1 0;padding-left:6px;padding-right:6px;font-size:15px}#phoneCamBtn{flex:0 1 auto;padding-left:8px;padding-right:8px}}
+@media(max-width:360px){.bar{padding-left:10px;padding-right:10px}.bar-in{flex-wrap:nowrap}.bar .btn.primary{min-width:0;flex:1 1 0;padding-left:6px;padding-right:6px;font-size:15px}#phoneCamBtn{flex:0 1 auto;padding-left:8px;padding-right:8px}#copyBtn{display:none}}
 .textcopy{width:100%;min-height:80px;font-family:var(--f-mono);font-size:12px;margin-top:8px}
 /* settings */
 .sheet{position:fixed;inset:0;z-index:30;background:var(--bg);overflow:auto}
@@ -592,7 +592,7 @@ const S = {
   autoSend: ls.get('autoSend') !== '0', alwaysHigh: ls.get('alwaysHigh') === '1', autoPrint: ls.get('autoPrint') === '1', noTotals: ls.get('noTotals') === '1',
   autoPrintN: Math.min(20, Math.max(1, parseInt(ls.get('autoPrintN'), 10) || 1)), pp: null,
   nextRowSeen: +ls.get('nextRowSeen') || 0,
-  bv: 0, sortP: new Map(), held: new Set(), sending: new Set(), linking: null, printing: new Set(), ready: false, storagePersisted: null, purgeConfirm: false, lbDelConfirm: false
+  bv: 0, sortP: new Map(), held: new Set(), sending: new Set(), afterReadSend: new Set(), linking: null, printing: new Set(), ready: false, storagePersisted: null, purgeConfirm: false, lbDelConfirm: false
 };
 let resolveReady;
 const READY = new Promise(r => { resolveReady = r; });
@@ -1289,9 +1289,16 @@ async function attachToBox(boxId, photos) {
       await putPhotoAndBox(p, next);
       Object.assign(next, { photos: [...next.photos] }); S.photos.set(p.id, p);
     }
-    if (next.sheetRow && photos.length) { next.photosLinked = false; delete next.linkError; }
+    if (next.sheetRow && photos.length && !next.imported) {
+      if (next.photosLinked && !next.legacyPhotoLinks && !(next.savedIds || []).length && !(b.photos || []).some(id => (S.photos.get(id) || {}).driveId)) {
+        next.legacyPhotoLinks = true; next.legacySavedCount = Math.min(15, (b.photos || []).length);
+      }
+      next.photosLinked = false; delete next.linkError;
+      await putBox(next);
+    }
     S.boxes.set(boxId, next); trkIdx = null; paceDirty(); render();
     if (next.sheetRow && photos.length) queueLinks(boxId);
+    if (next.sheetRow && next.photosPurged && photos.length) notice(`Box #${next.seq}: its photos were cleared from this phone, so it isn’t read again — type what the photo adds into Contents.`, true);
   });
 }
 let sorting = false;
@@ -1371,7 +1378,14 @@ function pump() {
       const more = S.again.get(job.id); S.again.delete(job.id);
       // The note changed, a photo was added or "Read again" was tapped during the read: read it again before it can be sent.
       if ((again || more) && !S.readQ.some(j => j.id === job.id)) S.readQ.unshift({ id: job.id, opts: Object.assign({}, job.opts, more || {}) });
-      render(); readProg(); pump(); autoSend();
+      const sendAfter = S.afterReadSend.has(job.id) && !again && !more;
+      if (sendAfter) {
+        S.afterReadSend.delete(job.id);
+        const b = S.boxes.get(job.id);
+        if (b && !b.sheetRow && viewStatus(b) === 'ready') planSend([b]);
+        else notice(`Box #${b ? b.seq : ''} was read, but it needs a check before sending.`, true);
+      }
+      render(); readProg(); pump(); if (!sendAfter) autoSend();
     });
   }
   readProg(); render();
@@ -1444,11 +1458,12 @@ async function readBox(id, opts) {
     ms.read = Math.round(performance.now() - t1);
     ms.total = Math.round(performance.now() - T0);
     const { res, verify, contents, flags } = r;
+    const noteOnly = wasSent && !!opts.noteOnly && noteUsed !== ((b0.read || {}).note || '');
     await patchBox(id, b => {
       const ed = b.edited || {};
       const keep = (k, val) => b.sheetRow && String(val ?? '') === '' && String(b.row[k] ?? '') !== '';   // a box in the sheet: a blank read never empties a filled field
       const set = (k, val) => { if (!ed[k] && !keep(k, val)) b.row[k] = val; };
-      if (labels.length) {
+      if (labels.length && !noteOnly) {
         set('customer', caps(res.customer) || 'NO NAME ON LABEL');
         let t = normTrack(res.tracking);
         if (verify && !verify.match && verify.second && !/\?/.test(verify.second) && verify.sure) {
@@ -1461,7 +1476,7 @@ async function readBox(id, opts) {
         set('weight', w);
         set('shipper', normShipper(res.shipper));
         set('invoice', !!res.invoice);
-      } else if (res.invoice && !ed.invoice) b.row.invoice = true;
+      } else if (!noteOnly && res.invoice && !ed.invoice) b.row.invoice = true;
       if (!ed.contents && !(contents.length === 0 && keep('contents', ''))) { b.row.contents = joinProof(b, contents); b.proof = contents; }
       const wp = String(res.weight_printed || ''), extra = [];
       if (/kg/i.test(res.weight_unit || '') && wp) extra.push(`${wp} KG = ${b.row.weight} LB`);
@@ -1692,6 +1707,12 @@ const dirtyBoxes = () => allBoxes().filter(b => b.day === S.day && b.sheetRow &&
    The boxes lock as "Sending…" the moment it's tapped, so there's nothing to tap twice. */
 async function planSend(only, auto) {
   let list = (only || sendable()).filter(b => !b.sheetRow && !S.sending.has(b.id)); if (!list.length || S.busy) return;
+  const stale = list.filter(b => b.photos.length && (b.note || '') !== ((b.read || {}).note || ''));
+  if (stale.length) {
+    for (const b of stale) { S.afterReadSend.add(b.id); queueRead(b.id, { noteOnly: false }); }
+    list = list.filter(b => !stale.includes(b));
+    if (!list.length) return;
+  }
   S.busy = true; for (const b of list) S.sending.add(b.id); render();
   barMsg(`Sending ${list.length} box${list.length === 1 ? '' : 'es'}…`);
   try {
@@ -1751,7 +1772,7 @@ async function adoptRows(ds, tab = S.plan && S.plan.tab) {
     if (!d.info || !d.info.tab || !d.info.day || !tab) throw new Error('Couldn’t verify which log and day contain this repeat. It was not marked as sent.');
     if (d.info.tab !== tab) throw new Error('This repeat is in another person’s tab and cannot be marked as sent here.');
     if (d.info.day !== d.b.day) throw new Error('This repeat is from another day and cannot be marked as this box.');
-    await patchBox(d.b.id, x => { x.sheetRow = +d.row; x.status = 'sent'; x.sentCells = cells(x); x.sentAt = Date.now(); delete x.sendTry; });
+    await patchBox(d.b.id, x => { x.sheetRow = +d.row; x.status = 'sent'; x.sentCells = cells(x); x.sentAt = Date.now(); delete x.sendTry; delete x.sendError; });
     S.held.delete(d.b.id); S.sending.delete(d.b.id); queueLinks(d.b.id);
   }
   notice(`✓ ${ds.map(d => `Box #${d.b.seq} was already in the sheet at row ${d.row}`).join('; ')} — marked as sent, nothing written twice.`);
@@ -1762,8 +1783,9 @@ async function sendFailed(list, e, automatic) {
   await Promise.all(saves);
   S.busy = false; barMsg(''); notice(e.message, true);
   if (automatic) S.autoSendFails = (S.autoSendFails || 0) + 1;
-  if (automatic && S.autoSendFails >= 3) { S.autoSend = false; S.autoSendPaused = true; notice('Auto-send paused after three failures. Reopen the app after checking the failing box.', true); }
+  if (automatic && S.autoSendFails >= 3) { S.autoSendPaused = true; notice('Auto-send paused after three failures. Reopen the app after checking the failing box.', true); }
   render();
+  if (automatic && !S.autoSendPaused) autoSend();
 }
 /* Item 7: a box that read clean (no warnings at all) goes to the sheet on its own, one at a time. */
 function autoSend() {
@@ -1828,14 +1850,15 @@ async function runLinks() {
   } finally { LINK.running = false; render(); }
 }
 async function linkPhotos(b) {
-  if (!b || !b.sheetRow || b.photosLinked) return;
+  if (!b || !b.sheetRow || b.photosLinked || b.imported) return;
   const version = await backendV();
-  const ph = await ensurePhotos(b.photos.map(id => S.photos.get(id)).filter(Boolean));
+  const known = b.photos.map(id => S.photos.get(id)).filter(Boolean), legacy = b.legacyPhotoLinks ? Math.min(b.legacySavedCount || 15, known.length) : 0;
+  const linked = known.filter((p, i) => p.driveId || i < legacy), ph = await ensurePhotos(known.filter((p, i) => !p.driveId && i >= legacy));
   const ordered = [...ph.filter(p => p.kind === 'label'), ...ph.filter(p => p.kind !== 'label')];
   if (!ordered.length) { await patchBox(b.id, x => { x.photosLinked = true; }); return; }
   S.linking = b.id; render();
   try {
-    let nl = 0, ni = 0;
+    let nl = linked.filter(p => p.kind === 'label').length, ni = linked.filter(p => p.kind !== 'label').length;
     // Same picture sizes the reading used, so they're already encoded: nothing to redo on the phone.
     const photos = await Promise.all(ordered.map(p => {
       const lab = p.kind === 'label', label = lab ? `LABEL ${++nl}` : `INSIDE ${++ni}`;
@@ -1850,7 +1873,10 @@ async function linkPhotos(b) {
       const p = ordered[i], file = byLabel.get(photos[i].label);
       p.driveId = file.id; await putPhoto(p);
     }
-    await patchBox(b.id, x => { x.photosLinked = true; x.linkedBv = exact ? Math.max(11, version) : version; if (exact) { x.savedIds = [...byLabel.values()].map(v => v.id); delete x.legacyPhotoLinks; delete x.legacySavedCount; } else { x.legacyPhotoLinks = true; x.legacySavedCount = Math.min(15, ordered.length); } delete x.linkError; });
+    const uploaded = new Set(ordered.map(p => p.id)), latest = S.boxes.get(b.id);
+    const pending = latest && latest.photos.some((id, i) => { const p = S.photos.get(id); return p && !p.driveId && i >= legacy && !uploaded.has(id); });
+    await patchBox(b.id, x => { x.photosLinked = !pending; x.linkedBv = exact ? Math.max(11, version) : version; if (exact) { x.savedIds = [...new Set([...(x.savedIds || []), ...byLabel.values()].map(v => typeof v === 'string' ? v : v.id))]; if (!x.legacyPhotoLinks) delete x.legacySavedCount; } else { x.legacyPhotoLinks = true; x.legacySavedCount = Math.min(15, ordered.length); } delete x.linkError; });
+    if (pending) queueLinks(b.id);
     if (exact) for (const p of ph) { B64.delete(p.blob); CROPS.delete(p.blob); }      // free memory only after exact Drive ids arrive
   } finally { S.linking = null; }
 }
@@ -2183,6 +2209,7 @@ function cardHtml(b) {
   const m = b.read && b.read.ms;
   if (m) h += `<div class="muted">Read in ${(m.total / 1000).toFixed(1)} s after you finished the box${b.read.ahead ? ' (read ahead while shooting)' : ''} — sorting ${((m.sort || 0) / 1000).toFixed(1)} · reading + tracking check ${((m.read || 0) / 1000).toFixed(1)}` +
     ` · ${b.read.escalated ? 'medium, then high (something looked unsure)' : (b.read.effort || 'high') + ' effort'}${b.read.careful ? ' · careful model' : ''}</div>`;
+  if (b.sheetRow && b.photosPurged) h += '<div class="muted">Older photos of this box were already cleared.</div>';
   if (b.sheetRow) { const saved = driveSavedIds(b), legacy = b.legacyPhotoLinks ? Math.min(b.legacySavedCount || 15, b.photos.length) : 0, missed = Math.max(0, b.photos.length - saved.size - legacy), more = b.photos.length > 15 && !missed && !legacy ? ` · ${b.photos.length - 15} more in the Drive photo folder` : ''; h += `<div class="muted">✓ In the sheet at row ${b.sheetRow} · ${b.photosLinked ? 'photos linked in AV–BJ' : (S.linking === b.id || LINK.q.includes(b.id) ? 'saving photos…' : (b.linkError ? 'photos not saved yet — tap “Save photos” below' : 'photos waiting to save'))}${legacy ? ` · ${legacy} older Drive link${legacy === 1 ? '' : 's'} kept on phone until exact confirmation` : ''}${missed ? ` · ${missed} photo${missed === 1 ? '' : 's'} ${legacy ? 'without an exact Drive ID' : 'not saved to Drive'}` : more}.</div>`; }
   return h + `</div></article>`;
 }
@@ -2259,6 +2286,7 @@ const bottomBar = $('.bar');
 const sizeBottomBar = () => document.documentElement.style.setProperty('--bar-gap', `${Math.ceil(bottomBar.getBoundingClientRect().height)}px`);
 new ResizeObserver(sizeBottomBar).observe(bottomBar);
 sizeBottomBar();
+function validDay(d) { if (!/^\d{4}-\d{2}-\d{2}$/.test(d || '')) return false; const x = new Date(d + 'T00:00:00Z'); return Number.isFinite(x.getTime()) && x.toISOString().slice(0, 10) === d; }
 function renderPlan() {
   const el = $('#plan');
   if (!S.plan) { el.hidden = true; el.innerHTML = ''; return; }
@@ -2268,7 +2296,7 @@ function renderPlan() {
     `<div class="row-actions" style="margin-top:8px">` +
     dupes.map((d, i) => d.info && d.info.tab && d.info.day === d.b.day && S.plan.tab && d.info.tab === S.plan.tab
       ? `<button type="button" class="btn small primary" data-adopt="${i}">#${d.b.seq} is row ${d.row} · mark as sent</button>`
-      : `<span class="muted">#${d.b.seq}: ${!d.info || !d.info.tab ? 'log tab could not be confirmed' : d.info.tab !== S.plan.tab ? `row is in ${esc(d.info.tab)}` : d.info.day !== d.b.day ? `row ${d.row}, an earlier day` : `row is in ${esc(d.info.tab)}`}; not safe to mark here</span>`).join('') +
+      : `<span class="muted">#${d.b.seq}: ${!d.info || !d.info.tab ? 'log tab could not be confirmed' : d.info.tab !== S.plan.tab ? `row is in ${esc(d.info.tab)}` : d.info.day !== d.b.day ? `row ${d.row}, ${validDay(d.info.day) ? 'logged on another day' : 'day could not be confirmed'}` : `row is in ${esc(d.info.tab)}`}; not safe to mark here</span>`).join('') +
     `<button type="button" class="btn small" id="planSkip">Skip</button><button type="button" class="btn small" id="planCancel">Cancel</button></div>`;
   el.hidden = false;
   el.querySelectorAll('[data-adopt]').forEach(btn => btn.onclick = async () => {
@@ -2344,6 +2372,7 @@ document.addEventListener('click', e => {
     case 'cam': openCamera(id); break;
     case 'send1':
       // The box in progress: finish it; a note typed since its read is read first (it then goes by itself when clean).
+      if (hasPendingEdit(id)) { const f = card.querySelector('[data-field]:focus'); if (f) f.blur(); if (b.photos.length && (b.note || '') !== ((b.read || {}).note || '')) queueRead(id); render(); break; }
       if (releaseCurrent(id) && (b.note || '') !== ((b.read || {}).note || '')) { queueRead(id, { waiting: true }); render(); break; }
       planSend([b]); break;
     case 'resend':
@@ -2355,12 +2384,12 @@ document.addEventListener('click', e => {
     case 'lineqty': lineStep(id, +a.dataset.i, +a.dataset.d); break;
     case 'notephrase': {
       const f = card.querySelector('[data-field="note"]'), phrase = notePhrases[+a.dataset.phrase];
-      if (f && phrase) { f.value = [f.value.trim(), phrase].filter(Boolean).join(f.value.trim() ? '; ' : ''); f.dispatchEvent(new Event('change', { bubbles: true })); }
+      if (f && phrase) { f.value = [f.value.trim(), phrase].filter(Boolean).join(f.value.trim() ? '; ' : ''); f.dispatchEvent(new Event('input', { bubbles: true })); }
       break;
     }
     case 'linesame': lineSame(id, +a.dataset.i); break;
     case 'totals': toggleTotals(id); break;
-    case 'upd': updateRows(); break;
+    case 'upd': updateRows(id); break;
     case 'upd-undo': undoUpdate(id); break;
     case 'del': S.confirmDel = id; render(); break;
     case 'del-no': S.confirmDel = null; render(); break;
@@ -2382,7 +2411,7 @@ function saveFieldRaw(id, field, value) {
   const b = S.boxes.get(id); if (!b || !b.row) return;
   const v = normalField(field, value);
   if (field === 'note') {
-    patchBox(id, x => { x.note = v; });
+    patchBox(id, x => { x.note = v; }).then(() => { const now = S.boxes.get(id); if (now && now.photos.length && id !== S.current && !S.sending.has(id) && (now.note || '') !== ((now.read || {}).note || '')) queueRead(id, { noteOnly: !!now.sheetRow }); });
   }
   else patchBox(id, x => { x.row[field] = v; x.edited[field] = true; });
 }
@@ -2413,9 +2442,13 @@ document.addEventListener('change', e => {
     patchBox(id, x => { x.note = v.trim(); });
     const ta = $('#curNote');                        // the box in progress: its note box shows the card's note at once
     if (id === S.current && ta.dataset.box === id) { ta.value = v.trim(); ta.dataset.dirty = ''; }
+    if (b && b.sheetRow && (b.photosPurged || !b.photos.length) && (b.note || '') !== was) {
+      const why = b.photosPurged ? `Box #${b.seq}: its photos were cleared from this phone` : b.imported ? `Box #${b.seq} is another phone’s box` : `Box #${b.seq} has no photos on this phone`;
+      notice(`${why}, so it isn’t read again — type what the note adds into Contents.`, true);
+    }
     // A box not in the sheet yet is read again with the new note (a box being read right now is read again
     // as soon as it finishes; the box in progress gets it when you tap Finish; a box being sent keeps its row).
-    if (b && (b.note || '') !== was && !b.sheetRow && b.photos.length && b.id !== S.current && !S.sending.has(id)) queueRead(id);
+    if (b && (b.note || '') !== was && b.photos.length && b.id !== S.current && !S.sending.has(id)) queueRead(id, { noteOnly: !!b.sheetRow });
     return;
   }
   v = normalField(field, v);
@@ -2654,9 +2687,9 @@ function driveSavedIds(b) {
 }
 function purgeCandidates() {
   const cutoff = Date.now() - 7 * 86400000, out = [];
-  for (const b of allBoxes()) if (b.sheetRow && b.createdAt <= cutoff) {
+  for (const b of allBoxes()) if (b.sheetRow && !b.wrongRow && b.createdAt <= cutoff) {
     const saved = driveSavedIds(b);
-    for (const id of b.photos || []) if (saved.has(id)) out.push({ b, id });
+    for (const id of b.photos || []) { const p = S.photos.get(id); if (saved.has(id) && (!b.sentAt || !p || !p.t || p.t <= b.sentAt)) out.push({ b, id }); }
   }
   return out;
 }
@@ -2669,7 +2702,7 @@ $('#purgeBtn').addEventListener('click', async () => {
   }
   S.purgeConfirm = false; let n = 0; const byBox = new Map();
   for (const { b, id } of candidates) { await dropPhoto(id); n++; if (!byBox.has(b.id)) byBox.set(b.id, b); }
-  for (const b of byBox.values()) { b.photos = (b.photos || []).filter(id => S.photos.has(id)); await putBox(b); }
+  for (const b of byBox.values()) { b.photos = (b.photos || []).filter(id => S.photos.has(id)); b.photosPurged = true; await putBox(b); }
   $('#purgeBtn').textContent = 'Delete photos of boxes already in the sheet (older than 7 days)';
   $('#storeInfo').textContent = `Deleted ${n} photo${n === 1 ? '' : 's'} saved to Drive. Unsaved photos were kept.`; render();
 });
@@ -2677,17 +2710,13 @@ $('#purgeBtn').addEventListener('click', async () => {
 /* ================= boot ================= */
 (async () => {
   render();                                            // draw immediately; saved boxes fill in a moment later
+  let bootPhotos = [];
   try {
     const [photos, boxes] = await Promise.all([allPhotosMeta(), allBoxesDb()]);
+    bootPhotos = photos;
     for (const p of photos) S.photos.set(p.id, p);
     for (const b of boxes) { if (b.status === 'reading' || b.status === 'queued') { b.status = 'new'; S.resume = (S.resume || []).concat(b); } S.boxes.set(b.id, b); }
     trkIdx = null;
-    for (const p of [...S.photos.values()]) if (p.box) {
-      const b = S.boxes.get(p.box), full = await getPhoto(p.id);
-      if (!full || !full.blob) continue;
-      if (!b) { full.box = null; S.photos.set(full.id, full); await putPhoto(full); }
-      else if (!(b.photos || []).includes(p.id)) await attachToBox(b.id, [full]);
-    }
   } catch (e) { notice('This phone’s storage couldn’t be opened. Photos won’t be kept.', true); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().then(v => { S.storagePersisted = !!v; if (!$('#settings').hidden) storageInfo(); }).catch(() => {}); } catch (e) {}
   S.ready = true; resolveReady();
@@ -2698,6 +2727,13 @@ $('#purgeBtn').addEventListener('click', async () => {
   $('#shutter').disabled = false; $('#camDone').disabled = false; $('#camDone').textContent = 'DONE';
   $('#curFinish').disabled = false; $('#curFinish').textContent = 'Finish this box →';
   render();
+  // Repair orphaned photo metadata after the first screen is ready; full blobs may be large.
+  (async () => { for (const p of bootPhotos) if (p.box) {
+    const b = S.boxes.get(p.box), full = await getPhoto(p.id);
+    if (!full || !full.blob) continue;
+    if (!b) { full.box = null; S.photos.set(full.id, full); await putPhoto(full); }
+    else if (!(b.photos || []).includes(p.id)) await attachToBox(b.id, [full]);
+  } })().catch(() => {});
   paceBoot();                                          // work meter strip under the header
   tabShow();
   if (S.cfg.url && S.cfg.token) {
@@ -2720,6 +2756,11 @@ $('#purgeBtn').addEventListener('click', async () => {
     warmCache();
     syncDay();
   }
+  window.addEventListener('online', () => {
+    for (const b of allBoxes()) if (b.sheetRow && b.photos.length && !b.photosLinked && !b.imported) queueLinks(b.id);
+    for (const b of (S.resume || []).filter(x => !x.sheetRow && x.photos.length)) queueRead(b.id);
+    autoSend();
+  });
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) $('#camBtn').disabled = true;
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   setInterval(() => { $('#todayChip').textContent = capsDate(TODAY()); paceShow(); }, 60000);

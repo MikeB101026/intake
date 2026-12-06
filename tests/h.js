@@ -99,7 +99,13 @@ function defaultReply(body, fake) {
     }
     case 'warm': return { ok: true };
     case 'watch': return { names: [] };
-    case 'dayRows': return { rows: fake.rows[tab].filter(r => r.day === body.day), tab, from: 10 };
+    case 'dayRows': {
+      // MARC can contain a late separator for the requested day; continue across it to collect the original block too.
+      const rows = fake.rows[tab], matches = tab === 'MARC'
+        ? rows.filter(r => (r.separatorDay || r.day) === body.day && !r.separator)
+        : rows.filter(r => r.day === body.day);
+      return { rows: matches, tab, from: 10 };
+    }
     case 'append': {
       const trackings = (body.rows || []).map(r => String(r.cells[1] || ''));
       const d = defaultReply({ op: 'dupes', trackings, token: body.token }, fake);

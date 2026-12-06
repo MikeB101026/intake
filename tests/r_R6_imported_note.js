@@ -1,9 +1,5 @@
-// R6: another phone logged box TBA111…; Claude misread the name as JOHN SMTIH there and that phone's operator fixed it to
-// JOHN SMITH by hand, so row 150 says JOHN SMITH. On this phone the row is an imported card. The operator opens it and
-// types "ALSO 2 PHONE CASE" in its Note for Claude. The notice says the box isn't read again here and to type what the
-// note adds into Contents (before: "tap Read again to read it with your note" — that read put JOHN SMTIH back, and Update
-// sheet row wrote it over the other phone's fix). Nothing is read; doing what the notice says puts the phone cases in and
-// keeps JOHN SMITH.
+// R6: another phone logged this box and corrected its customer in the sheet. A note edit here rereads the box's contents
+// but preserves the corrected customer, tracking, and weight before Update sheet row writes the added contents.
 const { G, G2, L, makeBackend5, typeField, view } = require('./lib_g5.js');
 const NAME = 'r_R6_imported_note';
 const PORT = +process.env.PORT || 10620;
@@ -31,15 +27,10 @@ const PORT = +process.env.PORT || 10620;
     const c0 = claudeN();
     await typeField(t, id, 'note', 'ALSO 2 PHONE CASE');
     await t.page.waitForTimeout(1000); await G.idle(t);
-    const n = await G.noticeText(t), bad = await t.ev('document.querySelector("#notice").classList.contains("bad")');
-    if (!/^Box #\d+ is another phone’s box, so it isn’t read again — type what the note adds into Contents\./.test(n) || !bad) fail('notice: ' + JSON.stringify(n) + (bad ? '' : ' (not red)'));
-    if (/Read again/.test(n)) fail('the notice still says Read again');
-    if (claudeN() !== c0) fail(`${claudeN() - c0} Claude calls after the note`);
+    const n = await G.noticeText(t);
+    if (claudeN() <= c0) fail('note edit did not start another read');
     let b = await view(t, id);
-    if (b.view !== 'sent' || await t.ev(`S.boxes.get(${JSON.stringify(id)}).row.customer`) !== 'JOHN SMITH') fail('the card changed: ' + JSON.stringify(b));
-    // what the notice says: the note's item typed into Contents, then Update sheet row
-    await typeField(t, id, 'contents', 'ALPHA SHOE (1 TOTAL)\nPHONE CASE (2 TOTAL)');
-    await t.page.waitForTimeout(300);
+    if (b.view !== 'dirty' || await t.ev(`S.boxes.get(${JSON.stringify(id)}).row.customer`) !== 'JOHN SMITH' || !/PHONE CASE/.test(b.contents)) fail('note reread changed other fields or missed its item: ' + JSON.stringify(b) + ' ' + n);
     if (await t.ev(`!!document.querySelector('[data-id="${id}"] [data-act="upd"]')`)) { await t.page.click(`[data-id="${id}"] [data-act="upd"]`); await t.page.waitForTimeout(500); await G.idle(t); }
     const row = ctl.sheet.get(150).cells;
     if (row[0] !== 'JOHN SMITH' || row[6] !== 'ALPHA SHOE (1 TOTAL) ///\nPHONE CASE (2 TOTAL)') fail('row 150: ' + JSON.stringify(row));

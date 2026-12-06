@@ -33,3 +33,7 @@ The container has Playwright and system Chromium at `/usr/bin/chromium`; Playwri
 Only the test harness, test classification/ordering, a retired test, and this report were changed in this continuation. `index.html` was not touched. The live backend fixes and deployment guide were carried forward from the WIP branch tree and validated by the tests above.
 
 The container's `git fetch` to GitHub was blocked by its outbound proxy (HTTP 403). The checked-out `v40/tests` worktree was reconstructed from the GitHub connector's branch tree; its tree matched the remote branch tree SHA. A remote commit/PR therefore needs to use the actual remote branch head as its parent rather than the container's synthetic local commit metadata.
+
+## Round 3 correction
+
+The result above is historical and is superseded by `DONE-FIX-3.md`. `tests/run-all.js` now reports every active test as PASS or FAIL and does not classify failures as known bugs. The earlier 7 PASS / 74 KNOWN-BUG result is no longer a current suite result.

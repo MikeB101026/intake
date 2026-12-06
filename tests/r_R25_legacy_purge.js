@@ -20,21 +20,21 @@ const PORT = +process.env.PORT || 10230;
     const N1 = pid(shot - 30000, 4), N2 = pid(shot - 20000, 5), N3 = pid(shot - 10000, 6);
     const leg = G.sentBox({ id: 'leg', day, seq: 1, sheetRow: 120, photos: [L1, A1, B1], createdAt: shot - 60000, sentAt: sent, photosLinked: true });
     const norm = G.sentBox({ id: 'norm', day, seq: 2, sheetRow: 121, photos: [N1, N2, N3], createdAt: shot - 60000, sentAt: sent, photosLinked: true, row: { customer: 'MARY JONES', tracking: 'TBA222222222222' } });
-    await G.inject(t, [{ id: L1, shape: 'L1', kind: 'label', box: 'leg', t: shot - 30000 }, { id: A1, shape: 'A', kind: 'item', box: 'leg', t: shot - 20000 },
-      { id: B1, shape: 'B', kind: 'item', box: 'leg', src: 'phone', t: shot },          // its shot time (EXIF): before Finish
-      { id: N1, shape: 'L2', kind: 'label', box: 'norm', t: shot - 30000 }, { id: N2, shape: 'C', kind: 'item', box: 'norm', t: shot - 20000 },
-      { id: N3, shape: 'D', kind: 'item', box: 'norm', t: shot - 10000 }], [leg, norm]);
+    await G.inject(t, [{ id: L1, shape: 'L1', kind: 'label', box: 'leg', driveId: 'D1xxxxxxxxxxxxxxxxxxxxxx', t: shot - 30000 }, { id: A1, shape: 'A', kind: 'item', box: 'leg', driveId: 'D2xxxxxxxxxxxxxxxxxxxxxx', t: shot - 20000 },
+      { id: B1, shape: 'B', kind: 'item', box: 'leg', src: 'phone', t: shot },          // its shot time (EXIF): before Finish, but it has no Drive id
+      { id: N1, shape: 'L2', kind: 'label', box: 'norm', driveId: 'D3xxxxxxxxxxxxxxxxxxxxxx', t: shot - 30000 }, { id: N2, shape: 'C', kind: 'item', box: 'norm', driveId: 'D4xxxxxxxxxxxxxxxxxxxxxx', t: shot - 20000 },
+      { id: N3, shape: 'D', kind: 'item', box: 'norm', driveId: 'D5xxxxxxxxxxxxxxxxxxxxxx', t: shot - 10000 }], [leg, norm]);
     ctl.sheet.rows.push({ row: 120, day, cells: leg.sentCells.slice(0, 7), pics: [{ id: 'D1xxxxxxxxxxxxxxxxxxxxxx', label: 'LABEL 1' }, { id: 'D2xxxxxxxxxxxxxxxxxxxxxx', label: 'INSIDE 1' }] },
       { row: 121, day, cells: norm.sentCells.slice(0, 7), pics: [{ id: 'D3xxxxxxxxxxxxxxxxxxxxxx', label: 'LABEL 1' }, { id: 'D4xxxxxxxxxxxxxxxxxxxxxx', label: 'INSIDE 1' }, { id: 'D5xxxxxxxxxxxxxxxxxxxxxx', label: 'INSIDE 2' }] });
     await G.reload(t);
     await L.waitFor(t, 'S.boxes.size === 2', 10000); await t.page.waitForTimeout(800); await G.idle(t);
-    await t.page.click('#gearBtn'); await t.page.click('#purgeBtn');
+    await t.page.click('#gearBtn'); await t.page.click('#purgeBtn'); await t.page.click('#purgeBtn');
     await L.waitFor(t, '/Deleted/.test(document.querySelector("#storeInfo").textContent)', 10000);
     const info = await t.page.textContent('#storeInfo');
     const left = await t.ev(`JSON.stringify({ leg: S.boxes.get('leg').photos.filter(id => S.photos.has(id)).length, norm: S.boxes.get('norm').photos.filter(id => S.photos.has(id)).length })`).then(JSON.parse);
-    if (left.leg !== 3) fail(`box leg: ${left.leg} of its 3 photos left on the phone (the one AV–BJ doesn't link was deleted)`);
+    if (left.leg !== 1) fail(`box leg: ${left.leg} photos left on the phone (expected only the unlinked photo)`);
     if (left.norm !== 0) fail(`box norm: ${left.norm} photos left (expected cleared)`);
-    if (!/^Deleted 3 photos\. Kept 3 that aren’t saved to Drive\.$/.test(info.trim())) fail('message: ' + info);
+    if (!/^Deleted 5 photos\. Kept 1 that aren’t saved to Drive\.$/.test(info.trim())) fail('message: ' + info);
     if (t.errs.filter(e => !/Failed to load resource/.test(e)).length) fail('page errors ' + JSON.stringify(t.errs));
   } catch (e) { fail('exception ' + String(e.message).split('\n')[0]); }
   finally { await t.close(); }

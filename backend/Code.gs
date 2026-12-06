@@ -512,7 +512,7 @@ function dayRows_(req, who) {
   const tab = tabOf_(who), sh = sheetOf_(tab), end = findEnd_(sh, tab), floor = Math.max(2, end.L - 3000);
   const to = Math.min(end.L + 50, stopOf_(sh, tab));                     // a few past the end: rows typed without a tracking number
   let from = Math.max(2, end.L - 500), vals = sh.getRange(from, 1, to - from + 1, 8).getDisplayValues();
-  const started = () => vals.some(r => !String(r[0]).trim() && dayOf_(r[1]) && (isMain_(tab) ? dayOf_(r[1]) <= day : dayOf_(r[1]) === day));
+  const started = () => isMain_(tab) && vals.some(r => !String(r[0]).trim() && dayOf_(r[1]) && dayOf_(r[1]) <= day);
   while (from > floor && !started()) {
     const lo = Math.max(floor, from - 500);
     vals = sh.getRange(lo, 1, from - lo, 8).getDisplayValues().concat(vals);
@@ -757,10 +757,16 @@ function savePhotos_(req, who) {
     return { label: p.label, id: file.getId(), url: file.getUrl() };
   });
   const links = saved.slice(0, 15);
-  const cells = links.map(l => '=HYPERLINK("' + l.url + '","' + l.label + '")');
-  while (cells.length < 15) cells.push('');
   withLock_(function() {
     if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking)) throw new Error('Sheet row ' + row + ' changed while photos were uploading. Links were not written.');
+    const cells = sh.getRange(row, +prop('PHOTO_COL'), 1, 15).getFormulas()[0];
+    // Keep links from earlier sends; a phone may only have the newly added photos.
+    let slot = 0;
+    for (const l of links) {
+      if (cells.some(f => String(f).includes('/d/' + l.id))) continue;
+      while (slot < 15 && cells[slot]) slot++;
+      if (slot < 15) cells[slot++] = '=HYPERLINK("' + l.url + '","' + l.label + '")';
+    }
     sh.getRange(row, +prop('PHOTO_COL'), 1, 15).setValues([cells]);
   });
   return { links, saved };
