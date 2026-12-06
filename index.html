@@ -871,13 +871,17 @@ function backendV(fresh) {                                             // asked 
   if (!fresh && +ls.get('bv3:' + S.cfg.url) >= 3) return Promise.resolve(S.bv = +ls.get('bv3:' + S.cfg.url));   // known v3+ backend: skip the round trip
   return bvP || (bvP = api('ping').catch(() => new Promise(r => setTimeout(r, 500)).then(() => api('ping'))).then(j => { S.bv = j.v || 1; S.bvLive = true; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv)); return S.bv; }).catch(() => { bvP = null; throw new Error('Couldn’t check the backend version. Check your signal and try again.'); }));
 }
-/** o: {prompt, images:[{blob, max}], effort, careful, fast, system} */
+/* Every read gives up in the end: boxes are read one at a time, so one request hanging on bad signal would hold every
+   box behind it. Long enough for a careful high-effort read (a timed-out read may still be paid for); a sort or merge
+   (the quick model) answers in seconds. */
+let READ_MS = 180000, QUICK_MS = 60000;
+/** o: {prompt, images:[{blob, max}], effort, careful, fast, system, timeout} */
 async function claude(o) {
   const v = await backendV();
   const images = await Promise.all((o.images || []).map(x => toApiB64(x.blob, x.max)));
   const body = { prompt: o.prompt, images, effort: o.effort || 'low', careful: !!o.careful, fast: !!o.fast, waiting: !!o.waiting };
   if (o.system) { if (v >= 2) body.system = o.system; else body.prompt = o.system + '\n\n' + o.prompt; }   // old backend: rules inline
-  const j = await api('claude', body, o.timeout);
+  const j = await api('claude', body, o.timeout || (o.fast ? QUICK_MS : READ_MS));
   return parseJson(j.text);
 }
 function warmCache() { backendV().then(v => { if (v >= 2) api('warm', { system: SYS }).catch(() => {}); }).catch(() => {}); }
@@ -1163,11 +1167,13 @@ function releaseCurrent(id) {
   S.current = null; ls.set('curBox', ''); camBoxLabel();
   return true;
 }
-function finishCurrent() {
+/* waiting false: NEXT BOX (in the camera or the Android app's): the worker keeps shooting the next package and nobody
+   waits on this read, so it goes at normal speed (owner: fast mode only when the worker waits on the card). */
+function finishCurrent(waiting = true) {
   saveCurNote();                                     // a note still being typed goes with the box (sets b.note at once)
   const b = S.current && S.boxes.get(S.current);
-  if (b) flushSort(b.id, true);
-  if (b && b.photos.length && !b.sheetRow) queueRead(b.id, { waiting: true });
+  if (b) flushSort(b.id, waiting);
+  if (b && b.photos.length && !b.sheetRow) queueRead(b.id, { waiting });
   // An empty box (its photos were not saved: phone full) stays in progress, so NEXT BOX never leaves empty cards behind.
   if (!(b && !b.photos.length && !b.note && !b.sheetRow && b.day === TODAY())) { S.current = null; ls.set('curBox', ''); }
   render(); camBoxLabel();
@@ -1212,7 +1218,7 @@ $('#camBtn').addEventListener('click', () => {
 });
 $('#shutter').addEventListener('click', shoot);
 $('#video').addEventListener('click', shoot);
-$('#newBoxBtn').addEventListener('click', () => afterPhotos(finishCurrent));
+$('#newBoxBtn').addEventListener('click', () => afterPhotos(() => finishCurrent(false)));   // the camera stays open: read ahead
 $('#torchBtn').addEventListener('click', async () => {
   if (!CAM.track) return;
   CAM.torch = !CAM.torch;
@@ -1348,7 +1354,7 @@ function noteLeft() {
   });
 }
 // After a reload (low memory) these can come before the app has loaded its boxes: they wait for it, as photos do.
-window.__nativeNextBox = () => { paceTick(); photoJob(async () => { await READY; await noteLeft(); finishCurrent(); }); };
+window.__nativeNextBox = () => { paceTick(); photoJob(async () => { await READY; await noteLeft(); finishCurrent(false); }); };
 window.__nativeDone = () => { paceTick(); photoJob(async () => { await READY; await noteLeft(); finishCurrent(); render(); }); };
 window.__isNativeApp = !!window.AndroidIntake;
 
@@ -1409,7 +1415,7 @@ function preRead(b, waiting = false) {
   const ph = b.photos.map(id => S.photos.get(id)).filter(p => p && p.blob), labels = ph.filter(p => p.kind === 'label'), items = ph.filter(p => p.kind !== 'label'), pre = preOf(b.id);
   if (waiting) itemReadsUp(b.id);
   if (labels.length && pre.labelKey !== labelKeyOf(labels, 'medium', b.note)) startLabelRead(pre, labels, 'medium', b.note, waiting);
-  for (const p of items) if (!pre.items.has(p.id)) { const job = itemRead(p, waiting); job.catch(() => {}); pre.items.set(p.id, job); }
+  for (const p of items) itemAhead(pre, p, waiting);
 }
 function preSort(p) {
   if (p.kind || S.sortP.has(p.id) || !S.cfg.url || !S.cfg.token) return;
@@ -1552,18 +1558,38 @@ async function sortPhotos(list) {
 const READ_BUDGET_MS = 20000;
 const PARALLEL = 1;   // one box read at a time, in order (the operator's choice); inside a box the calls run side by side
 S.active = new Set(); S.readStart = new Map(); S.again = new Map();   // box id -> a read asked for while that box was being read
+S.readOpts = new Map(); S.readNote = new Map();     // the read running: what it was asked with, the note it took (once taken)
 setInterval(() => { if (S.active.size) readProg(); }, 1000);   // live seconds counter while a box reads
 // Two requests for one box make one read. It stays a note's read (Contents + flags only) only if BOTH asked for that.
 function mergeReadOpts(a, o) { const noteOnly = !!(a.noteOnly && o.noteOnly); return Object.assign(a, o, { noteOnly }); }
+/* A read of a box already in the sheet leaves its status 'sent', so the read it is owed is marked on the box (readPending:
+   what was asked, never the speed) until that read ends: one cut off by the app closing, or that couldn't reach the
+   backend, is asked again by readWaiting (start-up, the backend answering again). */
+const netFail = b => /No connection to the backend|took too long/.test(b.readError || '');
 function queueRead(id, opts) {
   opts = opts || {};
-  const q = S.readQ.find(j => j.id === id);
+  const q = S.readQ.find(j => j.id === id), run = S.readOpts.get(id);
+  // Read again tapped again while that same read runs, nothing else asked since: the read after it would be the same one
+  const same = !!run && !S.again.has(id) && opts.effort === 'high' && !!opts.careful && run.effort === 'high' && !!run.careful && !run.noteOnly;
   if (q) mergeReadOpts(q.opts, opts);                                            // already waiting: keep the stronger request (Read again = high)
-  else if (S.active.has(id)) S.again.set(id, mergeReadOpts(Object.assign({ noteOnly: !!opts.noteOnly }, S.again.get(id)), opts));   // being read now: read it again right after (pump; its noteOnly decides)
+  else if (S.active.has(id)) { if (!same) S.again.set(id, mergeReadOpts(Object.assign({ noteOnly: !!opts.noteOnly }, S.again.get(id)), opts)); }   // being read now: read it again right after (pump; its noteOnly decides)
   else S.readQ.push({ id, opts });
-  patchBox(id, b => { if (b.status !== 'sent') b.status = 'queued'; b.readError = ''; });
+  patchBox(id, b => {
+    if (b.status !== 'sent') b.status = 'queued'; b.readError = '';
+    if (b.sheetRow) b.readPending = mergeReadOpts(Object.assign({ noteOnly: true }, b.readPending), Object.assign({ noteOnly: !!opts.noteOnly }, opts.effort && { effort: opts.effort }, opts.careful && { careful: true }));
+  });
   pump();
 }
+/* The card of a box whose read waits or runs was opened: someone waits on it now (a box finished with NEXT BOX is read
+   ahead at normal speed), so what hasn't gone out yet goes at waiting speed. */
+function waitOnRead(id) {
+  const o = (S.readQ.find(j => j.id === id) || {}).opts || S.readOpts.get(id);
+  if (!o || o.waiting) return;
+  o.waiting = true; itemReadsUp(id);
+}
+// A read that will see this note is already on its way: waiting (it takes the note as it is when it starts), running with
+// it (or not yet started taking it), or asked again after the one running. Asking again would pay for it twice.
+const noteReadOn = (id, note) => S.readQ.some(j => j.id === id) || S.again.has(id) || (S.active.has(id) && (!S.readNote.has(id) || S.readNote.get(id) === note));
 function readProg() {
   const n = S.active.size, w = S.readQ.length;
   if (!n && !w) { if (!sorting) setTimeout(() => { if (!S.active.size && !S.readQ.length) showProg(''); }, 1500); return; }
@@ -1574,12 +1600,16 @@ function readProg() {
 function pump() {
   while (S.active.size < PARALLEL && S.readQ.length) {
     const job = S.readQ.shift();
-    S.active.add(job.id);
+    S.active.add(job.id); S.readOpts.set(job.id, job.opts); S.readNote.delete(job.id);
     readBox(job.id, job.opts).catch(() => false).then(again => {
-      S.active.delete(job.id);
+      S.active.delete(job.id); S.readOpts.delete(job.id); S.readNote.delete(job.id);
       const more = S.again.get(job.id); S.again.delete(job.id);
       // The note changed, a photo was added or "Read again" was tapped during the read: read it again before it can be sent.
       if ((again || more) && !S.readQ.some(j => j.id === job.id)) S.readQ.unshift({ id: job.id, opts: Object.assign({}, job.opts, more || {}) });
+      // A box in the sheet: the read it was owed is done (still owed: another one follows, its photos are loading, the
+      // device isn't linked, or it couldn't reach the backend)
+      const pb = S.boxes.get(job.id);
+      if (pb && pb.readPending && !S.readQ.some(j => j.id === job.id) && !picsWait.has(job.id) && S.cfg.url && S.cfg.token && !netFail(pb)) { delete pb.readPending; patchBox(job.id, x => { delete x.readPending; }); }
       // Send was tapped before this read: read Ready, it goes now (autoSend); read Check or Error, it waits, and that is said.
       if (S.sendAfter.has(job.id) && !S.readQ.some(j => j.id === job.id)) {
         const nb = S.boxes.get(job.id), v = nb && viewStatus(nb);
@@ -1620,6 +1650,7 @@ async function readBox(id, opts) {
   S.readStart.set(id, Date.now());
   const wasSent = !!b0.sheetRow;
   const noteUsed = b0.note || '';                    // a note changed while this read runs: the box is read again (see pump)
+  S.readNote.set(id, noteUsed);
   await patchBox(id, b => { if (!wasSent) b.status = 'reading'; b.readError = ''; });
   if (!S.watch) loadWatch().catch(() => {});
   // 1) Label vs contents. Wait for the box sort, then sort any leftovers in one quick call.
@@ -1772,20 +1803,30 @@ async function readOnce(b0, labels, items, effort, careful, waiting) {
 /* ================= read-ahead: read while the operator is still shooting ==========   The label (with its tracking check) starts reading the moment a photo is sorted as a label;
    every contents photo is read on its own as soon as it's sorted. When the box is finished,
    only the results are combined, so the wait after NEXT BOX is a few seconds, not a full read. */
-S.pre = new Map();                                     // boxId -> { labelKey, labelP, items: Map(photoId -> promise) }
-function preOf(boxId) { let x = S.pre.get(boxId); if (!x) { x = { labelKey: '', labelP: null, checkKey: '', checkP: null, items: new Map() }; S.pre.set(boxId, x); } return x; }
+// boxId -> { labelKey, labelP: the medium label read; high: {key, p}: the high re-read of an unsure label; check: {effort:
+// {key, p}}: the tracking checks; items: Map(photoId -> promise) }
+S.pre = new Map();
+function preOf(boxId) { let x = S.pre.get(boxId); if (!x) { x = { labelKey: '', labelP: null, high: { key: '', p: null }, check: {}, items: new Map() }; S.pre.set(boxId, x); } return x; }
 const labelKeyOf = (labels, effort, note) => labels.map(x => x.id).join(',') + '|' + effort + '|' + (note || '');
 function labelRead(pre, labels, effort, note, waiting, day) {
   const lb = labels.slice(0, 6), lp = lb.find(p => p.lbox) || lb[0];
   const mainP = claude({ system: SYS, prompt: LABEL_PROMPT(lb.length, capsDate(day || (S.boxes.get(labels[0] && labels[0].box) || {}).day || TODAY()), note), effort, waiting, images: lb.map(p => ({ blob: p.blob, max: SIZE.label })) });
-  // The tracking check never sees the note, so a new note reuses it (a failed check is tried again next time).
-  const ck = lb.map(p => p.id + ':' + (p.lbox || '')).join(',') + '|' + effort;
-  if (pre.checkKey !== ck || !pre.checkP) {
-    pre.checkKey = ck;
-    const cp = pre.checkP = (async () => claude({ prompt: VERIFY_PROMPT, images: [{ blob: await labelCrop(lp), max: SIZE.label }], effort, waiting }))()
-      .catch(() => { if (pre.checkP === cp) pre.checkKey = ''; return null; });
+  // The tracking check never sees the note, so a new note reuses it (a failed check is tried again next time). One per
+  // effort: the high re-read of an unsure label never replaces the medium one.
+  const ck = lb.map(p => p.id + ':' + (p.lbox || '')).join(','), c = pre.check[effort] || (pre.check[effort] = { key: '', p: null });
+  if (c.key !== ck || !c.p) {
+    c.key = ck;
+    const cp = c.p = (async () => claude({ prompt: VERIFY_PROMPT, images: [{ blob: await labelCrop(lp), max: SIZE.label }], effort, waiting }))()
+      .catch(() => { if (c.p === cp) c.key = ''; return null; });
   }
-  return Promise.all([mainP, pre.checkP]).then(([res, v]) => ({ res, v }));
+  return Promise.all([mainP, c.p]).then(([res, v]) => ({ res, v }));
+}
+// An item read that failed (no signal, timed out, Claude busy) leaves the cache: the next read of the box starts it
+// again instead of finding the failure and paying for a full read of every photo.
+function itemAhead(pre, p, waiting) {
+  if (pre.items.has(p.id)) return;
+  const job = itemRead(p, waiting); pre.items.set(p.id, job);
+  job.catch(() => { if (pre.items.get(p.id) === job) pre.items.delete(p.id); });
 }
 let itemReadActive = 0, ITEM_READ_MS = 45000; const itemReadWait = [];   // a read stuck on bad signal gives its slot up
 async function itemRead(p, waiting) {
@@ -1801,11 +1842,17 @@ function itemReadsUp(boxId) {
   for (const e of mine) { e.waiting = true; itemReadWait.splice(itemReadWait.indexOf(e), 1); }
   itemReadWait.unshift(...mine);
 }
+/* The medium read is labelKey/labelP (what preRead, readAhead and a note's re-read look for). The high re-read of an
+   unsure label has its own slot, so a later read of the box (+ Camera, a photo moved) reuses both instead of paying for
+   them again. A read that failed is started again next time. */
 function startLabelRead(pre, labels, effort, note, waiting) {
-  pre.labelKey = labelKeyOf(labels, effort, note);
+  const key = labelKeyOf(labels, effort, note), hi = effort === 'high';
+  if (hi && pre.high.key === key && pre.high.p) return pre.high.p;
   const box = S.boxes.get(labels[0] && labels[0].box);
-  pre.labelP = labelRead(pre, labels, effort, note, waiting, box && box.day); pre.labelP.catch(() => {});
-  return pre.labelP;
+  const p = labelRead(pre, labels, effort, note, waiting, box && box.day);
+  if (hi) pre.high = { key, p }; else { pre.labelKey = key; pre.labelP = p; }
+  p.catch(() => { if (pre.high.p === p) pre.high = { key: '', p: null }; if (pre.labelP === p) pre.labelKey = ''; });
+  return p;
 }
 function verifyOf(res, v) {
   if (!v || !res || !res.tracking) return null;
@@ -1817,7 +1864,7 @@ async function readAhead(b0, labels, items, waiting) {
   const pre = preOf(b0.id);
   if (waiting) itemReadsUp(b0.id);
   if (labels.length && pre.labelKey !== labelKeyOf(labels, 'medium', b0.note)) startLabelRead(pre, labels, 'medium', b0.note, waiting);
-  for (const p of items) if (!pre.items.has(p.id)) { const pr = itemRead(p, waiting); pr.catch(() => {}); pre.items.set(p.id, pr); }
+  for (const p of items) itemAhead(pre, p, waiting);
   const [lab, per] = await Promise.all([labels.length ? pre.labelP : Promise.resolve(null), Promise.all(items.map(p => pre.items.get(p.id)))]);
   const res = Object.assign({}, (lab && lab.res) || {});
   if (labels.length && (!lab || !lab.res || typeof lab.res !== 'object')) throw new Error('label read failed');
@@ -1986,7 +2033,7 @@ async function planSend(only, auto) {
   if (!auto) for (const b of list) if (b.heldTrk) patchBox(b.id, x => { delete x.heldTrk; });   // a tap on Send: the operator decides about a repeat now
   const stale = list.filter(b => b.photos.length && (b.note || '') !== ((b.read || {}).note || ''));
   if (stale.length) {
-    for (const b of stale) { if (!auto) S.sendAfter.set(b.id, watchHits(b).join(' · ')); queueRead(b.id, { noteOnly: false }); }   // a tap is kept: it goes once read Ready (autoSend)
+    for (const b of stale) { if (!auto) S.sendAfter.set(b.id, watchHits(b).join(' · ')); if (!noteReadOn(b.id, b.note || '')) queueRead(b.id, { noteOnly: false }); }   // a tap is kept: it goes once read Ready (autoSend); a read of this note on its way is not asked twice
     list = list.filter(b => !stale.includes(b));
     if (!list.length) return;
   }
@@ -2526,6 +2573,7 @@ async function syncDay() {
   try {
     // from (backend v11): the first row the backend looked at. A row above it was not looked at: neither seen nor missing.
     const asked = Date.now(), { rows = [], tab, from = 0 } = await api('dayRows', { day });
+    readWaiting();                                        // the backend answers (no 'online' event when Wi-Fi had no internet): failed reads go again
     if (S.busy || S.sending.size) return;                 // a send is on its way: the next round sees its row with its box
     daySynced.set(day, Date.now());
     const fps = goneFps(), gone = new Set(fps), goneK = new Set(fps.map(g => g.split('|').slice(0, 2).join('|')));
@@ -3175,7 +3223,7 @@ document.addEventListener('click', e => {
   const card = a.closest('[data-id]'); if (!card) return;
   const id = card.dataset.id, b = S.boxes.get(id); if (!b) return;
   switch (a.dataset.act) {
-    case 'toggle': S.expanded.has(id) ? S.expanded.delete(id) : (S.expanded.add(id), loadPics(b)); render(); break;
+    case 'toggle': S.expanded.has(id) ? S.expanded.delete(id) : (S.expanded.add(id), loadPics(b), waitOnRead(id)); render(); break;
     case 'inv': patchBox(id, x => { x.row.invoice = !x.row.invoice; x.edited.invoice = true; }); break;
     case 'ok': patchBox(id, x => { x.ok = true; if (x.sheetRow) handFixed(x); }); break;   // in the sheet: the contents stand as they are against these photos and note
     case 'reread': {                                  // careful mode applies to this read only
@@ -3187,7 +3235,7 @@ document.addEventListener('click', e => {
     case 'send1':
       // The box in progress: finish it; a note typed since its read is read first (it then goes by itself when clean).
       // The tap is kept: it goes once that read is Ready, whatever the auto-send setting (autoSend).
-      if (hasPendingEdit(id)) { const f = card.querySelector('[data-field]:focus'); if (f) f.blur(); if (b.photos.length && (b.note || '') !== ((b.read || {}).note || '')) { S.sendAfter.set(id, watchHits(b).join(' · ')); queueRead(id); } render(); break; }
+      if (hasPendingEdit(id)) { const f = card.querySelector('[data-field]:focus'); if (f) f.blur(); if (b.photos.length && (b.note || '') !== ((b.read || {}).note || '')) { S.sendAfter.set(id, watchHits(b).join(' · ')); if (!noteReadOn(id, b.note || '')) queueRead(id); } render(); break; }
       if (id === S.current) {                          // the box in progress: as Finish, after the photos still saving
         afterPhotos(() => { const nb = S.boxes.get(id); if (!nb) return;
           if (releaseCurrent(id) && (nb.note || '') !== ((nb.read || {}).note || '')) { S.sendAfter.set(id, watchHits(nb).join(' · ')); queueRead(id, { waiting: true }); render(); return; }
@@ -3249,13 +3297,16 @@ function normalField(field, value) {
 }
 /* A card note is read again once the edit ends, not at every pause in typing (each read is paid): when the field is
    left, or after NOTE_IDLE_MS without typing. A note already being read is not asked for again. */
-const noteAsk = new Map(), noteIdle = new Map(); let NOTE_IDLE_MS = 8000;
+const noteIdle = new Map(); let NOTE_IDLE_MS = 8000;
 function noteRead(id) {
   clearTimeout(noteIdle.get(id)); noteIdle.delete(id);
   const b = S.boxes.get(id), v = b && (b.note || '');
   if (!b || !b.photos.length || id === S.current || S.sending.has(id) || v === ((b.read || {}).note || '')) return;
-  if (noteAsk.get(id) === v && (S.active.has(id) || S.readQ.some(j => j.id === id))) return;
-  noteAsk.set(id, v); queueRead(id, { noteOnly: !!b.sheetRow });
+  // A box in the sheet whose photos were cleared from this phone: a read of the ones left would put only their lines over
+  // the row's contents (as readAdded; the note's change handler says so). Read again still reads it.
+  if (b.sheetRow && b.photosPurged) return;
+  if (noteReadOn(id, v)) return;
+  queueRead(id, { noteOnly: !!b.sheetRow });
 }
 function saveFieldRaw(id, field, value) {
   const b = S.boxes.get(id); if (!b || !b.row) return;
@@ -3437,11 +3488,17 @@ async function saveCfg(url, token, first) {
   } catch (e) { st.textContent = first + e.message; }
 }
 const readRetries = new Map();
-function readWaiting() {   // Retry failed offline reads a few times when the phone reconnects.
-  const wait = b => !b.sheetRow && b.photos.length && b.id !== S.current && (b.status === 'new' || (b.status === 'error' && (/Set up the backend|isn’t connected/.test(b.readError || '') || (/No connection to the backend/.test(b.readError || '') && (readRetries.get(b.id) || 0) < 3))));
+/* Retry failed offline reads a few times when the phone reconnects, comes back on screen, starts, or the backend answers
+   again (syncDay). A read already waiting or running is never asked twice. A box in the sheet: the read it is owed
+   (readPending) — cut off by the app closing, or no signal — not one of a box whose photos were cleared (Read again is). */
+function readWaiting() {
+  const net = b => /No connection to the backend|took too long/.test(b.readError || '') && (readRetries.get(b.id) || 0) < 3;
+  const wait = b => b.photos.length && b.id !== S.current && !S.active.has(b.id) && !S.readQ.some(j => j.id === b.id) && (b.sheetRow
+    ? !!b.readPending && (!b.readError || net(b)) && !(b.photosPurged && !b.readPending.careful)
+    : b.status === 'new' || (b.status === 'error' && (/Set up the backend|isn’t connected/.test(b.readError || '') || net(b))));
   for (const b of allBoxes().filter(wait).sort((a, c) => (a.createdAt || 0) - (c.createdAt || 0))) {
-    if (b.status === 'error' && /No connection to the backend/.test(b.readError || '')) readRetries.set(b.id, (readRetries.get(b.id) || 0) + 1);
-    queueRead(b.id);
+    if (net(b)) readRetries.set(b.id, (readRetries.get(b.id) || 0) + 1);
+    queueRead(b.id, b.sheetRow ? Object.assign({}, b.readPending) : undefined);
   }
 }
 window.addEventListener('online', () => { readWaiting(); syncDay(); });
@@ -3672,6 +3729,7 @@ async function markOldPurges() {
     api('ping').then(async j => {
       S.bv = +j.v || 1; S.bvLive = true; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv));
       tabSeen(j);                                       // refresh old cached phones after a backend deployment
+      readWaiting();                                    // reads that failed offline (or were cut off on a box in the sheet) go again
       // Boxes saved by an older app or backend: noted once, each inside its write lock on the box as it is then (a photo
       // added meanwhile is never written over).
       const due = b => b.sheetRow && b.photos.length && b.photosLinked && (!b.linkedBv || (S.bv >= 11 && b.linkedBv < 11));
