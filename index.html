@@ -537,26 +537,53 @@ function parseJson(text) {
 
 /* ================= storage (IndexedDB: photos + boxes live on this phone) ================= */
 let IDB;
+/* iPhone can drop the storage connection while the app sits in the background ("Connection to Indexed Database server
+   lost", "The database connection is closing"): every save then failed until the app was reloaded, and the operator was
+   told to take the photo again. A dropped connection is opened again, and a write that hit it (nothing of it was stored)
+   runs once more on the new one. Still failing: the app has to be reopened, and the message says so. */
 function idb() {
   if (IDB) return IDB;
-  IDB = new Promise((res, rej) => {
+  const p = IDB = new Promise((res, rej) => {
     const r = indexedDB.open('intake', 1);
     r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('photos', { keyPath: 'id' }); d.createObjectStore('boxes', { keyPath: 'id' }); };
-    r.onsuccess = () => res(r.result);
+    r.onsuccess = () => {
+      const d = r.result, drop = () => { if (IDB === p) IDB = null; };
+      d.onclose = drop;                                    // closed by the browser, not by the app
+      d.onversionchange = () => { drop(); try { d.close(); } catch (e) {} };
+      res(d);
+    };
     r.onerror = () => rej(r.error);
   });
+  p.catch(() => { if (IDB === p) IDB = null; });        // a failed open is tried again by the next save
   return IDB;
 }
-async function tx(store, mode, fn) {
-  const d = await idb();
-  return new Promise((res, rej) => {
-    const t = d.transaction(store, mode), s = t.objectStore(store);
-    let out;
-    Promise.resolve(fn(s)).then(v => { out = v; }, e => { try { t.abort(); } catch (x) {} rej(e); });   // a refused write (phone full) fails the save
+// Only a failure of the connection itself is tried again (marked here), never a write the app's own code refused.
+const DB_RETRY = new WeakSet();
+const dbConn = e => { if (e && typeof e === 'object' && (e.name === 'InvalidStateError' || e.name === 'UnknownError' || e.name === 'AbortError' || /connection|database server/i.test(e.message || ''))) DB_RETRY.add(e); return e; };
+const DB_LOST_MSG = 'The phone’s storage for the app stopped answering — that photo was NOT saved. Close the app completely, open it again, then retake the photo.';
+const dbGone = e => Object.assign(new Error(DB_LOST_MSG), { dbLost: true, cause: e });
+async function withDb(run) {
+  for (let again = false; ; again = true) {
+    const p = idb(); let d;
+    try { d = await p; } catch (e) { if (again) throw dbGone(e); throw e; }
+    try { return await run(d); } catch (e) {
+      if (!DB_RETRY.has(e)) throw e;
+      if (again) throw dbGone(e);
+      if (IDB === p) IDB = null;                           // the next try opens a new connection
+      try { d.close(); } catch (x) {}
+    }
+  }
+}
+function tx(store, mode, fn) {
+  return withDb(d => new Promise((res, rej) => {
+    let t; try { t = d.transaction(store, mode); } catch (e) { rej(dbConn(e)); return; }
+    const s = t.objectStore(store);
+    let out, own = null;
+    Promise.resolve(fn(s)).then(v => { out = v; }, e => { own = e; try { t.abort(); } catch (x) {} rej(e); });   // a refused write (phone full) fails the save
     t.oncomplete = () => res(out);
-    t.onerror = () => rej(t.error);
-    t.onabort = () => rej(t.error);
-  });
+    t.onerror = ev => rej(own || dbConn(ev.target.error || t.error));
+    t.onabort = () => rej(own || dbConn(t.error));
+  }));
 }
 const reqP = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 const putPhoto = p => tx('photos', 'readwrite', s => new Promise((resolve, reject) => {
@@ -583,11 +610,11 @@ async function withBoxWrite(id, job) {
   finally { done(); if (BOXWRITE.get(id) === gate) BOXWRITE.delete(id); }
 }
 function putPhotoAndBox(p, b) {
-  return idb().then(d => new Promise((res, rej) => {
-    const t = d.transaction(['photos', 'boxes'], 'readwrite');
+  return withDb(d => new Promise((res, rej) => {
+    let t; try { t = d.transaction(['photos', 'boxes'], 'readwrite'); } catch (e) { rej(dbConn(e)); return; }
     // A write that throws (storage full, box can't be written) undoes the other: a photo is never stored without its box.
     let err = null; const fail = e => { if (!err) err = e; try { t.abort(); } catch (e2) {} };
-    t.oncomplete = () => res(); t.onerror = () => rej(err || t.error); t.onabort = () => rej(err || t.error);
+    t.oncomplete = () => res(); t.onerror = ev => rej(err || dbConn(ev.target.error || t.error)); t.onabort = () => rej(err || dbConn(t.error));
     const ps = t.objectStore('photos'), r = ps.get(p.id);
     r.onsuccess = () => { if (!p.blob && !r.result) return; try { ps.put(r.result && !p.blob ? Object.assign({}, r.result, p, { blob: r.result.blob }) : p); } catch (e) { fail(e); } };
     try { t.objectStore('boxes').put(b); } catch (e) { fail(e); }
@@ -923,13 +950,16 @@ async function bitmapCached(blob) {
 }
 let resizeActive = 0; const resizeWait = [];
 async function resizeSlot(fn) { if (resizeActive >= 3) await new Promise(resolve => resizeWait.push(resolve)); resizeActive++; try { return await fn(); } finally { resizeActive--; const next = resizeWait.shift(); if (next) next(); } }
-async function scaleTo(blob, max, q) {
+/* once: a photo coming in (camera, gallery, Drive), scaled to 2400 px to be stored, is decoded only this once (later work
+   uses the stored copy): its full-size bitmap (about 48 MB for 12 MP) is closed at once, never kept 15 s in the cache —
+   ten of them alive at once can make iPhone Safari reload the page in the middle of a gallery import. */
+async function scaleTo(blob, max, q, once = max >= 2400) {
   return resizeSlot(async () => {
-  const bmp = await bitmapCached(blob);
+  const bmp = once ? await bitmap(blob) : await bitmapCached(blob);
   const s = Math.min(1, max / Math.max(bmp.width, bmp.height));
   const w = Math.round(bmp.width * s), h = Math.round(bmp.height * s);
   const c = document.createElement('canvas'); c.width = w; c.height = h;
-  c.getContext('2d').drawImage(bmp, 0, 0, w, h);
+  try { c.getContext('2d').drawImage(bmp, 0, 0, w, h); } finally { if (once && bmp.close) bmp.close(); }
   return new Promise((res, rej) => c.toBlob(b => b ? res({ blob: b, w, h }) : rej(new Error('Could not save the photo.')), 'image/jpeg', q || 0.88));
   });
 }
@@ -1099,22 +1129,53 @@ function frameGrab(bm) {                                // the frame copied at t
 const isFull = e => !!e && (e.name === 'QuotaExceededError' || /quota/i.test(e.message || ''));   // the phone's storage for the app is full
 const FULL_MSG = 'Phone storage is full — that photo was NOT saved. Settings → Delete photos of boxes already in the sheet.';
 function camLost(e) {
-  const full = isFull(e), m = $('#camMsg'), txt = full ? FULL_MSG : 'That photo was NOT saved — take it again';
-  CAM.lost++; if (full) CAM.lostFull = true;
+  const full = isFull(e), m = $('#camMsg'), txt = full ? FULL_MSG : e && e.dbLost ? DB_LOST_MSG : 'That photo was NOT saved — take it again';
+  CAM.lost++; if (full) CAM.lostFull = true; if (e && e.dbLost) CAM.lostDb = true;
   m.textContent = txt; m.hidden = false;
   clearTimeout(CAM.msgT); CAM.msgT = setTimeout(() => { if (m.textContent === txt) m.hidden = true; }, 5000);
   try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (e2) {}
 }
 function camLostNotice() {
   const n = CAM.lost; if (!n) return;
-  CAM.lost = 0;
+  CAM.lost = 0; const db = CAM.lostDb; CAM.lostDb = false;
   notice(CAM.lostFull ? `Phone storage is full — ${n} camera photo${n === 1 ? ' was' : 's were'} NOT saved. Settings → Delete photos of boxes already in the sheet.`
+    : db ? `${n} camera photo${n === 1 ? ' was' : 's were'} NOT saved — the phone’s storage for the app stopped answering. Close the app completely, open it again, then retake ${n === 1 ? 'it' : 'them'}.`
     : `${n} camera photo${n === 1 ? ' was' : 's were'} NOT saved — take ${n === 1 ? 'it' : 'them'} again.`, true);
+}
+/* iPhone stops or freezes the camera when the app leaves the screen (screen lock, a call, another app) without telling
+   the page: the preview stayed on its last frame (or went black) and each tap saved that old frame as a new photo of the
+   box now being shot. Back on screen, and at every tap, the camera is checked: a paused preview plays again, a stopped or
+   silent camera is started again, and no shot is taken until it shows a live picture. */
+const camDead = () => { const v = $('#video'), t = CAM.track; return !t || t.readyState !== 'live' || t.muted || v.paused || v.ended; };
+function camRevive() {
+  if (CAM.revive) return CAM.revive;
+  if ($('#cam').hidden || !CAM.stream || !CAM.track || CAM.closing) return Promise.resolve();
+  const openId = CAM.openId, v = $('#video'), msg = $('#camMsg'), txt = 'Camera paused — starting it again…';
+  clearTimeout(CAM.msgT); msg.textContent = txt; msg.hidden = false;
+  CAM.revive = (async () => {
+    try {
+      if (v.paused && CAM.track.readyState === 'live') { try { await v.play(); } catch (e) {} }   // only the preview stopped
+      for (let i = 0; i < 10 && CAM.track && CAM.track.readyState === 'live' && CAM.track.muted; i++) await new Promise(r => setTimeout(r, 100));   // a moment to come back by itself
+      if (!camDead() || openId !== CAM.openId) return;
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+      if (openId !== CAM.openId || CAM.closing) { stream.getTracks().forEach(t => t.stop()); return; }
+      if (CAM.stream) CAM.stream.getTracks().forEach(t => t.stop());
+      CAM.stream = stream; CAM.track = stream.getVideoTracks()[0]; v.srcObject = stream;
+      CAM.ic = ('ImageCapture' in window) ? new ImageCapture(CAM.track) : null; CAM.torch = false; $('#torchBtn').classList.remove('on');
+      await v.play();
+    } catch (e) {}
+    finally {
+      CAM.revive = null;
+      if (openId === CAM.openId && msg.textContent === txt) { if (camDead()) msg.textContent = 'The camera stopped. Tap Close, then open QUICK CAM again.'; else msg.hidden = true; }
+    }
+  })();
+  return CAM.revive;
 }
 function shoot() {
   const v = $('#video');
   if (!CAM.stream || !v.videoWidth) return;              // no picture yet (camera still starting): not a photo — no flash, no count
   if (CAM.closing) return;                               // DONE/Close tapped: the camera only finishes saving, no new shots
+  if (CAM.track && (CAM.revive || camDead())) { camRevive(); return; }   // stopped or frozen camera: no shot of an old frame
   const t = Date.now(), target = CAM.target, tapAt = performance.now(), split = CAM.split; CAM.split = false;
   const f = $('#flash'); f.classList.add('go'); requestAnimationFrame(() => requestAnimationFrame(() => f.classList.remove('go')));
   try { navigator.vibrate && navigator.vibrate(20); } catch (e) {}
@@ -1122,6 +1183,7 @@ function shoot() {
   let setSnap; const snap = new Promise(r => { setSnap = r; });
   CAM.n++; $('#camCount').textContent = String(CAM.n);
   const slot = document.createElement('span'); slot.className = 'thumb'; $('#camStrip').append(slot); slot.scrollIntoView({ inline: 'end' });
+  const out = shotOut(target || S.current);              // until it is stored (see shotsLost)
   const raw = grab(snap, tapAt);                        // the still now (or the frame from the tap); stored in the background
   // The copy of the preview (used only if the still is late) is made once the still has been asked for, and still in
   // this tap. It always settles (no copy: the preview as it is then).
@@ -1136,6 +1198,7 @@ function shoot() {
       preSort(p);                                             // queued: Claude tags label / inside in one batch (1.2 s after the last shot; sooner in a long burst)
       camBoxLabel();
     } catch (e) { slot.remove(); CAM.n--; $('#camCount').textContent = String(CAM.n); camLost(e); }
+    finally { shotIn(out); }
   });
 }
 /* ONE BOX AT A TIME: every photo goes into the current box, label and contents in any order.
@@ -1278,6 +1341,7 @@ $('#camDone').addEventListener('click', () => {
 });
 document.addEventListener('keydown', e => { if (!$('#cam').hidden && (e.key === ' ' || e.key === 'Enter' || e.key === 'AudioVolumeUp' || e.key === 'AudioVolumeDown')) { e.preventDefault(); shoot(); } });
 document.addEventListener('visibilitychange', async () => {
+  if (!document.hidden && !$('#cam').hidden && CAM.track) setTimeout(() => { if (!document.hidden && camDead()) camRevive(); }, 600);   // see camRevive
   if (!document.hidden && !$('#cam').hidden && CAM.stream) try { CAM.wake = await navigator.wakeLock?.request('screen'); } catch (e) {}
 });
 
@@ -1298,8 +1362,36 @@ function afterPhotos(fn) {
 }
 /* ================= phone camera (the phone's own camera app: same quality as normal photos) ==========   Opens Samsung's (or any phone's) camera app for one shot; the photo comes straight back into the
    CURRENT box, is saved on the phone first, then sorted and read ahead like an in-app shot. */
+/* A photo on its way in is only in the page's memory: while the phone's camera app is open (iPhone may drop the page
+   then, low on memory) and until the photo is stored (QUICK CAM shots queue for a moment). A page reloaded then lost it
+   with no trace — the box looked complete. Each one is noted first (this phone only) and cleared once stored or
+   reported; at the next start, one still noted was lost: the notice says so and its box waits on Check for a retake. */
+const SHOTS = 'shotsOut', PHONE = { out: null, t: 0 };
+const shotsOut = () => { try { const a = JSON.parse(ls.get(SHOTS) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
+function shotOut(box, open) { const k = uid(); ls.set(SHOTS, JSON.stringify(shotsOut().concat({ k, box: box || null, at: Date.now(), open: !!open }).slice(-60))); return k; }
+function shotIn(k) { if (!k) return; const a = shotsOut(), left = a.filter(x => x.k !== k); if (left.length !== a.length) ls.set(SHOTS, left.length ? JSON.stringify(left) : ''); }
+function shotsLost() {                              // marks the boxes at once (before any send); returns the notice
+  // A camera app left open counts only for a restart soon after (its photo came back into a reloaded page); one closed
+  // without a photo and no tap since (no cancel event on some phones) is not a lost photo hours later.
+  const lost = shotsOut().filter(x => Date.now() - (x.at || 0) < (x.open ? 15 * 60000 : 12 * 3600000));
+  ls.set(SHOTS, '');
+  if (!lost.length) return '';
+  const n = lost.length, per = new Map();
+  for (const x of lost) { const b = x.box && S.boxes.get(x.box); if (b) per.set(b.id, (per.get(b.id) || 0) + 1); }
+  for (const [id, k] of per) { const b = S.boxes.get(id); if (!b.sheetRow) { b.lostShots = (b.lostShots || 0) + k; b.ok = false; patchBox(id, () => {}).catch(() => {}); } }
+  const seqs = [...per.keys()].map(id => '#' + S.boxes.get(id).seq);
+  return `The app restarted while ${n === 1 ? 'a photo was' : n + ' photos were'} being taken or saved${seqs.length ? ` (box ${seqs.join(', ')})` : ''}: ${n === 1 ? 'it was' : 'they were'} NOT saved — take ${n === 1 ? 'it' : 'them'} again.`;
+}
+const phoneBack = () => { if (PHONE.out) { shotIn(PHONE.out); PHONE.out = null; } };
+// The camera app opens: noted until a photo comes back (then each file is noted until stored) or it is closed without one.
+$('#nativeCam').addEventListener('click', () => { if (!S.ready) return; phoneBack(); PHONE.out = shotOut(S.current, true); PHONE.t = Date.now(); });
+$('#nativeCam').addEventListener('cancel', phoneBack);
+// Back on the app with no photo (no cancel event on some phones): the camera was closed without one.
+const phoneSeen = () => { const k = PHONE.out; if (k && !document.hidden && Date.now() - PHONE.t > 1000) setTimeout(() => { if (PHONE.out === k) phoneBack(); }, 5000); };
+document.addEventListener('visibilitychange', phoneSeen); window.addEventListener('focus', phoneSeen); document.addEventListener('pointerdown', phoneSeen, { capture: true, passive: true });
 $('#nativeCam').addEventListener('change', e => {
   const files = [...(e.target.files || [])]; e.target.value = '';
+  const outs = files.map(() => shotOut(S.current)); phoneBack();     // noted until stored
   if (!files.length) return;                                         // camera closed without a photo
   showProg('Saving photo…');
   S.saving += files.length; render();                               // counted the moment it arrives
@@ -1307,21 +1399,21 @@ $('#nativeCam').addEventListener('change', e => {
     let left = files.length;
     try {
       const boxId = await currentBox();
-      for (const f of files) {
+      for (const [i, f] of files.entries()) {
         try {
           const t = (await shotTime(f)) || Date.now();
           const { blob, w, h } = await scaleTo(f, 2400, 0.92);
           const p = { id: uid(), t, blob, w, h, split: false, box: boxId, kind: null, src: 'phone' };
           await attachToBox(boxId, [p]);
           preSort(p);                                                // wait for Finish so the box sorts in one request
-        } finally { S.saving--; left--; }
+        } finally { S.saving--; left--; shotIn(outs[i]); }
       }
       const b = S.boxes.get(boxId);
       showProg(`Box #${b ? b.seq : ''}: ${b ? b.photos.length : ''} photo${b && b.photos.length === 1 ? '' : 's'} — tap + NEXT PHOTO, or “Finish this box” when it’s complete.`);
     } catch (err) {
       showProg('');
-      notice(isFull(err) ? FULL_MSG : /hei[cf]/i.test(files.map(f => f.type + f.name).join(' ')) ? 'That photo is HEIC. In the Samsung camera settings turn off “High efficiency pictures”, then try again.' : 'That photo couldn’t be saved. Take it again.', true);
-    } finally { S.saving -= left; }
+      notice(isFull(err) ? FULL_MSG : err && err.dbLost ? DB_LOST_MSG : /hei[cf]/i.test(files.map(f => f.type + f.name).join(' ')) ? 'That photo is HEIC. In the Samsung camera settings turn off “High efficiency pictures”, then try again.' : 'That photo couldn’t be saved. Take it again.', true);
+    } finally { S.saving -= left; outs.forEach(shotIn); }
     render();
   });
 });
@@ -1398,10 +1490,10 @@ $('#pickAll').addEventListener('change', e => {
           const { blob, w, h } = await scaleTo(m.f, 2400, 0.9);
           const p = { id: uid(), t: m.t || base + k, blob, w, h, split: false, box: boxId, kind: null, src: 'gallery' };
           await attachToBox(boxId, [p]); preSort(p); n++;
-        } catch (err) { notice(isFull(err) ? FULL_MSG : /hei[cf]/i.test(m.f.type + m.f.name) ? 'A HEIC photo was skipped. Set the camera to JPEG.' : 'One photo couldn’t be opened and was skipped.', true); }
+        } catch (err) { notice(isFull(err) ? FULL_MSG : err && err.dbLost ? DB_LOST_MSG : /hei[cf]/i.test(m.f.type + m.f.name) ? 'A HEIC photo was skipped. Set the camera to JPEG.' : 'One photo couldn’t be opened and was skipped.', true); }
         finally { S.saving--; left--; render(); }
       }
-    } catch (err) { notice(isFull(err) ? FULL_MSG : 'Those photos couldn’t be saved. Try again.', true); }
+    } catch (err) { notice(isFull(err) ? FULL_MSG : err && err.dbLost ? DB_LOST_MSG : 'Those photos couldn’t be saved. Try again.', true); }
     finally { S.saving -= left; }
     showProg(boxId ? `${n} photo${n === 1 ? '' : 's'} added to box #${S.boxes.get(boxId)?.seq ?? ''}. Tap “Finish this box” when it’s complete.` : '');
     render();
@@ -2099,7 +2191,7 @@ async function planSend(only, auto) {
       else if (!b.sendTry.cells) unsure.push(b);
     }
     if (lost.length) {
-      await adoptRows(lost, lost[0].info.tab);
+      await adoptRows(lost, lost[0].info.tab, true);
       list = list.filter(b => !lost.some(d => d.b.id === b.id));
       if (!list.length) { S.busy = false; barMsg(''); render(); autoSend(); return; }
     }
@@ -2144,7 +2236,7 @@ async function planSend(only, auto) {
       if (r) own.push({ b: d.b, row: r.row, cells: r.cells, info: { tab: m.tab || responseTab, day: d.b.day }, d });
     }
     if (own.length) {
-      await adoptRows(own, own[0].info.tab);
+      await adoptRows(own, own[0].info.tab, true);
       dupes = dupes.filter(d => !own.some(o => o.d === d));
       list = list.filter(b => !own.some(d => d.b.id === b.id));
       if (!list.length) { S.busy = false; barMsg(''); render(); autoSend(); return; }
@@ -2205,9 +2297,11 @@ function sentFrom(x, rowCells) {
   const sent = c ? (tried.some(s => sameCells(c, asSent(s, x.day))) ? c : tried.find(s => alnum(s[1]) === alnum(c[1])) || c) : tried[0] || cells(x).slice(0, 7);
   return [...sent, capsDate(x.day)];
 }
-/* Mark boxes as sent at the row they already have in the sheet — nothing is written again. */
+/* Mark boxes as sent at the row they already have in the sheet — nothing is written again. own: the row is the box's
+   own send whose answer was lost (found by the app, not a repeat the operator marked): it went into the sheet now, so
+   its label prints as for any send (auto-print). */
 const refused = m => Object.assign(new Error(m), { backend: true });   // the backend's answer rules it out: a fault of this box (sendFailed)
-async function adoptRows(ds, tab = S.plan && S.plan.tab) {
+async function adoptRows(ds, tab = S.plan && S.plan.tab, own = false) {
   for (const d of ds) {
     if (!d.info || !d.info.tab || !d.info.day || !tab) throw refused('Couldn’t verify which log and day contain this repeat. It was not marked as sent.');
     if (d.info.tab !== tab) throw refused('This repeat is in another person’s tab and cannot be marked as sent here.');
@@ -2218,6 +2312,17 @@ async function adoptRows(ds, tab = S.plan && S.plan.tab) {
     S.held.delete(d.b.id); S.sending.delete(d.b.id); S.sendAfter.delete(d.b.id); queueLinks(d.b.id);
   }
   notice(`✓ ${ds.map(d => `Box #${d.b.seq} was already in the sheet at row ${d.row}`).join('; ')} — marked as sent, nothing written twice.`);
+  if (own) autoLabel(ds.map(d => d.b.id));
+}
+/* Auto-print: a box's label prints once, when it goes into the sheet — by its send, or by finding its own row after
+   the send's answer was lost. The box remembers it, so a later send of it (or a second find) never prints another. */
+function autoLabel(ids) {
+  if (!S.autoPrint) return;
+  for (const id of ids) {
+    const b = S.boxes.get(id); if (!b || b.autoLabel) continue;
+    b.autoLabel = Date.now(); patchBox(id, x => { x.autoLabel = x.autoLabel || b.autoLabel; }).catch(() => {});
+    printLabel(b, true, S.autoPrintN);
+  }
 }
 async function sendFailed(list, e, automatic) {
   // No answer from the backend (no signal, a dropped connection): no fault of the box. It isn't held, shows no error and
@@ -2333,7 +2438,7 @@ async function finishSend(list, placed, nextRow, rows, tab) {
   else notice(`✓ Box ${seqs} is in the sheet (${where}). Photos are saving in the background.`);
   setTimeout(() => { if ($('#notice').textContent.startsWith('✓')) notice(null); }, 6000);
   for (const p of placed) queueLinks(p.id);
-  if (S.autoPrint) for (const p of placed) { const b = S.boxes.get(p.id); if (b) printLabel(b, true, S.autoPrintN); }   // setting: label(s) print as each box goes in
+  autoLabel(placed.map(p => p.id));                     // setting: label(s) print as each box goes in
   render();
   autoSend();
 }
@@ -2530,6 +2635,12 @@ function printJobs(b, n, numbered, from = 1, to = n) {
   for (let left = n; left > 0; left -= 5) jobs.push({ piece, copies: Math.min(5, left) });
   return jobs;
 }
+/* A set where some labels didn't go (no signal, a busy backend): the labels already queued are noted per box, so tapping
+   the same print again sends only the ones that didn't go — never the whole set a second time. */
+const PRINT_LEFT = new Map();
+const pieceList = js => { const ns = js.map(x => parseInt(x.piece, 10)).sort((a, c) => a - c), out = [];
+  for (const x of ns) { const last = out[out.length - 1]; if (last && x === last[1] + 1) last[1] = x; else out.push([x, x]); }
+  return out.map(([a, c]) => a === c ? String(a) : `${a}–${c}`).join(', '); };
 async function printLabel(b, auto, n, numbered, from, to) {
   const name = caps(b.row.customer);
   n = Math.min(PRINT_MAX, Math.max(1, parseInt(n, 10) || 1));
@@ -2537,29 +2648,47 @@ async function printLabel(b, auto, n, numbered, from, to) {
   to = Math.min(n, Math.max(from, parseInt(to, 10) || n));
   if (!name || S.printing.has(b.id)) return;
   S.printing.add(b.id); render();
+  const key = [name, n, !!(numbered && n > 1), from, to].join('|'), left = PRINT_LEFT.get(b.id);
+  const all = printJobs(b, n, numbered, from, to), again = !!left && left.key === key && Date.now() - left.at < 6 * 3600000;
+  const jobs = again ? left.jobs : all, went = [];
+  PRINT_LEFT.delete(b.id);
   try {
-    let j = null, k = 0, next = 0;
-    const jobs = printJobs(b, n, numbered, from, to);
+    let j = null, k = 0, next = 0, stop = null, dropped = false;
+    if (again) notice(`Sending the ${jobs.reduce((s, x) => s + x.copies, 0)} label${jobs.length === 1 && jobs[0].copies === 1 ? '' : 's'} that didn’t go before…`);
     /* 4 at a time (one by one took ~1.5 s per label); the laptop helper puts them back in order and prints
-       the whole set as one job. */
+       the whole set as one job. The first failure stops the others from taking more, and the print counts as done only
+       when every request on its way has answered (until then the Print buttons stay off). */
     const worker = async () => {
-      while (next < jobs.length) {
+      while (next < jobs.length && !stop) {
         const job = jobs[next++];
-        const r = await api('printAdd', { name, piece: job.piece, copies: job.copies });
-        if (r.error || !r.ok) throw new Error(r.error || 'The backend didn’t take the label.');
-        j = r;
-        if (jobs.length > 3) notice(`Sending labels to the printer… ${++k} of ${jobs.length}`);
+        try {
+          const r = await api('printAdd', { name, piece: job.piece, copies: job.copies });
+          if (r.error || !r.ok) throw new Error(r.error || 'The backend didn’t take the label.');
+          j = r; went.push(job);
+          if (r.waiting > (r.max || 100)) dropped = true;        // backend v10: past 100 the oldest waiting labels are cut
+          if (jobs.length > 3 && !stop) notice(`Sending labels to the printer… ${++k} of ${jobs.length}`);
+        } catch (e) { stop = stop || e; }
       }
     };
     await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, worker));
+    if (stop) {
+      const miss = jobs.filter(x => !went.includes(x));
+      if (went.length || again) PRINT_LEFT.set(b.id, { key, jobs: miss, at: Date.now() });
+      throw Object.assign(stop, { went, miss });
+    }
     const part = numbered && n > 1 && (from > 1 || to < n);
-    const what = part ? (from === to ? `Label ${from} / ${n} for ${name}` : `Labels ${from} – ${to} of ${n} for ${name}`)
+    const what = again ? `The rest of the labels for ${name}` : part ? (from === to ? `Label ${from} / ${n} for ${name}` : `Labels ${from} – ${to} of ${n} for ${name}`)
       : n === 1 ? `Label for ${name}` : `${n} labels for ${name}`;
     n = jobs.reduce((s, x) => s + x.copies, 0);
-    if (!j.printerOnline) notice(`${what} ${n === 1 ? 'is' : 'are'} waiting — the label printer on the laptop isn’t running. ${n === 1 ? 'It prints' : 'They print'} as soon as it starts.`, true);
+    if (dropped) notice(`${what}: the backend’s label queue is full (over 100 waiting), so the OLDEST waiting labels were dropped. Start the label printer on the laptop, then print again any label that doesn’t come out.`, true);
+    else if (!j.printerOnline) notice(`${what} ${n === 1 ? 'is' : 'are'} waiting — the label printer on the laptop isn’t running. ${n === 1 ? 'It prints' : 'They print'} as soon as it starts.`, true);
     else if (!auto) notice(`${what} sent to the printer.`);              // automatic prints stay quiet when all is well
   } catch (e) {
-    notice(/Unknown request/.test(e.message) ? 'The backend needs the printing update (v5) first.' : `Label didn’t go to the printer: ${e.message}`, true);
+    const why = /Unknown request/.test(e.message) ? 'The backend needs the printing update (v5) first.' : e.message;
+    if (e.went && e.went.length) {
+      const num = numbered && n > 1, cnt = js => js.reduce((s, x) => s + x.copies, 0);
+      notice(`Only some labels for ${name} went to the printer (${num ? pieceList(e.went) + ' of ' + n : cnt(e.went) + ' of ' + cnt(jobs)}). ${num ? 'Not sent: ' + pieceList(e.miss) : cnt(e.miss) + ' not sent'} — ${why} Tap the same Print again to send only ${cnt(e.miss) === 1 ? 'that one' : 'those'}.`, true);
+    } else notice(/Unknown request/.test(e.message) ? why : `Label didn’t go to the printer: ${why}`, true);
   } finally { S.printing.delete(b.id); render(); }
 }
 /* ================= same boxes on every device ==========   The sheet has every box from every device. Each device turns the day's rows it doesn't have into real
@@ -2594,7 +2723,7 @@ function otherDay() {
 }
 let syncFor = null;                              // the day the next round reads, when not the one on screen (otherDay)
 async function syncDay() {
-  if (syncBusy || S.busy || document.hidden || !S.cfg.url || !S.cfg.token) return;
+  if (!S.ready || syncBusy || S.busy || document.hidden || !S.cfg.url || !S.cfg.token) return;   // (not before this copy's boxes are loaded)
   syncBusy = true;
   const day = syncFor || S.day;
   let done = false;
@@ -2715,7 +2844,7 @@ async function syncDay() {
       // Its send went through but the reply got lost: only a row holding exactly what it sent (see isOwnLostRow), in the
       // log it was sent to. A try noted by an older app (no cells) is never taken here: its retry decides (planSend).
       const own = allBoxes().find(b => !b.sheetRow && b.day === day && b.sendTry && b.sendTry.cells && (!b.sendTry.tab || !tab || b.sendTry.tab === tab) && !S.sending.has(b.id) && isOwnLostRow(b, r.row, r));
-      if (own) { if (tab) await adoptRows([{ b: own, row: r.row, cells: r.cells, info: { tab, day } }], tab); continue; }
+      if (own) { if (tab) await adoptRows([{ b: own, row: r.row, cells: r.cells, info: { tab, day } }], tab, true); continue; }
       // A row that may still be such a lost send the rule can't confirm (changed in the sheet since) is no second card
       // while its box waits — that box's retry and the repeat bar ("mark as sent") decide. A row with photo links is
       // another phone's: photos only go once a phone knows its row.
@@ -3775,9 +3904,67 @@ async function markOldPurges() {
   }
   if (marked.length) await tx('boxes', 'readwrite', s => { for (const b of marked) s.put(b); });   // not saved: marked again at the next start
 }
+/* ================= one copy of the app at a time =================
+   Two tabs on one phone (or the installed app and a browser tab) share its storage, but each copy loaded the boxes once
+   and wrote whole boxes back from its own memory: the second copy could send a box again, read it a second time (paid)
+   or delete photos Drive doesn't have. The copy opened second now waits behind a screen and does nothing (no sheet
+   check, read, send or write): it starts by itself once the other copy is closed, or with "Use it here", which asks the
+   other copy to stop — it stores the photos on their way and lets a send finish, then shows that it stopped. A copy
+   that waited starts afresh (a reload), so what the other copy changed meanwhile is read again. Phones without Web
+   Locks (iOS before 15.4) work as before. */
+const ONE = { ch: null, got: false, asked: false, shown: false, taking: false, leaving: false, el: null };
+function oneScreen(text, onUse) {
+  let el = ONE.el;
+  if (!el) {
+    el = ONE.el = document.createElement('div'); el.id = 'oneCopy'; el.setAttribute('role', 'alertdialog');
+    el.style.cssText = 'position:fixed;inset:0;z-index:9999;background:var(--bg);color:var(--ink);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;padding:28px;text-align:center;font:600 19px/1.4 var(--f-body)';
+    document.body.append(el);
+  }
+  el.textContent = '';
+  const p = document.createElement('p'); p.style.margin = '0'; p.style.maxWidth = '30em'; p.textContent = text; el.append(p);
+  if (onUse) { const b = document.createElement('button'); b.type = 'button'; b.className = 'btn primary'; b.id = 'oneUseHere'; b.textContent = 'Use it here'; b.style.minHeight = '56px'; b.onclick = onUse; el.append(b); }
+}
+async function oneLeave() {                            // the other copy asked to take over: finish what is on its way, then stop
+  ONE.leaving = true; CAM.closing = true;              // no new camera shots
+  oneScreen('The app was opened in another tab or window. Saving what is on its way here first…');
+  const until = Date.now() + 30000;
+  try { await Promise.race([Promise.all([nativeQ, CAM.queue]), new Promise(r => setTimeout(r, 25000))]); } catch (e) {}
+  while ((S.busy || S.sending.size || S.saving > 0 || S.ending > 0) && Date.now() < until) await new Promise(r => setTimeout(r, 200));
+  try { sessionStorage.setItem('oneStopped', '1'); } catch (e) {}
+  location.reload();                                   // nothing of this copy keeps running; it shows that it stopped
+}
+function oneCopy() {
+  if (!navigator.locks || typeof navigator.locks.request !== 'function') return Promise.resolve();
+  try { ONE.ch = new BroadcastChannel('intake-one-copy'); } catch (e) {}
+  return new Promise(go => {
+    const take = () => {
+      try { sessionStorage.removeItem('oneStopped'); } catch (e) {}
+      ONE.shown = ONE.taking = true; oneScreen('Waiting for the app in the other tab or window to save its work and stop… (If nothing happens, close the other one.)');
+      if (ONE.ch) ONE.ch.postMessage('takeover');
+      ask();
+    };
+    const blocked = () => { if (ONE.taking) return; ONE.shown = true; oneScreen('The app is already open in another tab or window on this phone. Use that one — two copies at once could send a box twice. This one starts by itself when the other is closed.', ONE.ch ? take : null); };
+    function ask() {
+      if (ONE.asked) return; ONE.asked = true;
+      try {
+        navigator.locks.request('intake-app', () => {
+          ONE.got = true;
+          if (ONE.shown) location.reload(); else go();   // waited behind the other copy: start afresh
+          return new Promise(() => {});                    // held for as long as this page is open
+        }).catch(() => { if (!ONE.got) go(); });
+      } catch (e) { go(); return; }
+      setTimeout(() => { if (!ONE.got) blocked(); }, 1500);   // a copy being reloaded lets go within a moment
+    }
+    if (ONE.ch) ONE.ch.onmessage = e => { if (e.data === 'takeover' && ONE.got && !ONE.leaving) oneLeave(); };
+    let stopped = false; try { stopped = sessionStorage.getItem('oneStopped') === '1'; } catch (e) {}
+    if (stopped && ONE.ch) { ONE.shown = true; oneScreen('The app was opened in another tab or window, so this one stopped. Close it, or tap Use it here.', take); }
+    else ask();
+  });
+}
 /* ================= boot ================= */
 (async () => {
   render();                                            // draw immediately; saved boxes fill in a moment later
+  await oneCopy();                                     // another copy of the app open on this phone: wait (see oneCopy)
   let bootPhotos = [];
   try {
     const [photos, boxes] = await Promise.all([allPhotosMeta(), allBoxesDb()]);
@@ -3821,6 +4008,7 @@ async function markOldPurges() {
     await attachToBox(id, put); const b = S.boxes.get(id); if (b && !b.sheetRow) queueRead(id);   // unsent: read with them
   }
   })().catch(() => {});
+  let lostMsg = ''; try { lostMsg = shotsLost(); } catch (e) {}   // photos a reload cut off on their way in (see shotOut)
   paceBoot();                                          // work meter strip under the header
   tabShow();
   if (S.cfg.url && S.cfg.token) {
@@ -3859,6 +4047,7 @@ async function markOldPurges() {
   // A box left in progress on an earlier day: finished now, never shown as in progress (after the start-up send, so its
   // notice is the one left on screen).
   try { retireOld(); } catch (e) {}
+  if (lostMsg) notice(lostMsg, true);                  // (after the start-up send's notices, so it stays on screen)
   window.addEventListener('online', () => {
     for (const b of allBoxes()) if (b.sheetRow && b.photos.length && !b.photosLinked && !b.linkError) queueLinks(b.id);
     retryLinks(true);                                   // a save the backend refused keeps its wait

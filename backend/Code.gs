@@ -212,8 +212,12 @@ function pairApprove_(req, who) {
 /* ---------------- Label printing ----------------
    "Print label" in the app puts a job here; the print helper on the laptop (tools/print_agent.py) picks it
    up and prints the 700 Islands label on the D520. Jobs wait in the script cache for up to 6 hours. A job
-   taken but not confirmed printed is handed out again after 2 minutes. */
-const PRINT_TTL = 21600;
+   taken but not confirmed printed is handed out again after 2 minutes.
+   v11: the queue keeps at most PRINT_MAX_Q jobs, and a job the helper has not taken yet is never cut to make room (the
+   old q.slice(-100) dropped the OLDEST waiting labels while answering ok). Past the limit only jobs already handed out
+   go, oldest first; when every job is still waiting, a new one is refused with an error, so the phone says it didn't
+   go. `max` in the answer tells the phone where the limit is. */
+const PRINT_TTL = 21600, PRINT_MAX_Q = 200;          // 200 jobs stay well under the cache's 100 KB per value
 const printQ_ = c => JSON.parse(c.get('printQ') || '[]');
 /** The initials in a label's footer, by the log of the device that asked for it (3 DEC 2026: Marc's labels say MRK).
  *  A log not listed here prints MBS, like every label before. */
@@ -231,12 +235,15 @@ function printAdd_(req, who) {
   const copies = Math.min(5, Math.max(1, parseInt(req.copies, 10) || 1));
   const tag = labelTag_(tabOf_(who));                        // whose label: MBS (main log) or MRK (Marc's)
   return withLock_(() => {
-    const c = cache_(), q = printQ_(c);
-    const job = { id: rand_().slice(0, 16), name, piece, copies, tag, at: Date.now() };
+    const c = cache_(), q = printQ_(c), now = Date.now();
+    const waiting = q.filter(j => !j.taken || now - j.taken > 120000).length;
+    if (waiting >= PRINT_MAX_Q) throw new Error(`The label queue is full: ${waiting} labels are waiting for the label printer on the laptop. Start it, then print this label again.`);
+    const job = { id: rand_().slice(0, 16), name, piece, copies, tag, at: now };
     q.push(job);
-    c.put('printQ', JSON.stringify(q.slice(-100)), PRINT_TTL);
+    while (q.length > PRINT_MAX_Q) { const i = q.findIndex(j => j.taken); if (i < 0) break; q.splice(i, 1); }   // handed out already: the helper has it
+    c.put('printQ', JSON.stringify(q), PRINT_TTL);
     const seen = +(c.get('printSeen') || 0);
-    return { ok: true, id: job.id, waiting: q.length, printerOnline: Date.now() - seen < 60000 };
+    return { ok: true, id: job.id, waiting: waiting + 1, max: PRINT_MAX_Q, printerOnline: now - seen < 60000 };
   });
 }
 function printTake_() {

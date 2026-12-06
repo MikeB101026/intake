@@ -3,9 +3,10 @@ const sw=fs.readFileSync(path.resolve(__dirname,'..','sw.js'),'utf8');
 const html=fs.readFileSync(path.resolve(__dirname,'..','index.html'),'utf8');
 const gs=fs.readFileSync(path.resolve(__dirname,'..','backend','Code.gs'),'utf8');
 const checks=[
-  ['cached navigation refreshes in background', /req\.mode === 'navigate'[\s\S]*?if \(hit\) return hit;/.test(sw)],
+  // recheck-4 #39: network first for the page, the saved copy after 3 s (behaviour: v40_platform_sw_update.js)
+  ['navigation waits at most 3 s for the network, then the saved copy', /const PAGE_WAIT = 3000/.test(sw) && /req\.mode === 'navigate'[\s\S]*?setTimeout\(\(\) => saved\(\)\.then\(use\), PAGE_WAIT\)/.test(sw)],
   ['only successful responses are cached', /if \(res\.ok\) await caches\.open/.test(sw)],
-  ['missing non-page files do not use index fallback', /req\.mode === 'navigate'[\s\S]*?return refresh\.catch\(\(\) => caches\.match\('\.\/index\.html'\)\)/.test(sw)],
+  ['missing non-page files do not use index fallback', /\} else \{\s*e\.respondWith\(refresh\.catch\(\(\) => caches\.match\(req\)\)\);/.test(sw)],
   ['font stylesheet is non-blocking', /media="print" onload="this\.media='all'"/.test(html)],
   ['backend preserves legacy calls and gates v40 fast mode on waiting', /req\.waiting === undefined \|\| req\.waiting/.test(gs)],
   ['fast mode is disabled only for an account restriction', gs.includes("if (/fast.?mode.{0,45}(not available|unavailable|unsupported)") && gs.includes("CacheService.getScriptCache().put('fastOff', '1', 3600)")],
