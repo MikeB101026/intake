@@ -29,6 +29,8 @@ const NAME = 'v40_loop_placed_back_check';
         if (hit) throw new Error('The connection to this phone’s storage was lost.'); }
       return o(store, mode, fn); }; return 1; })()`);
     await T.t.ev('planSend([S.boxes.get("placedbx1")]).then(() => 1)'); await G.idle(T.t, 60000);   // Send again: "again"
+    const notice = await G.noticeText(T.t);
+    if (!/reopen|open it again/i.test(notice) || /Infinity|is in the sheet/.test(notice)) fail('the storage failure must ask to reopen without saying the box is in the sheet: ' + notice);
     const note = await T.t.page.evaluate(() => localStorage.getItem('placedRows') || '');
     if (!/placedbx1/.test(note)) throw new Error('setup: the row was not noted outside the database: ' + note);
     await G.reload(T.t);                                                   // the next start: placedBack

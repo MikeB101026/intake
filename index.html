@@ -976,12 +976,14 @@ const strongTrk = t => !!repKey(t) && !isFreightTrk(t);
    other box by every one of A–G as last accepted. A row that fails waits for the operator (rowState 'check'). */
 const gateOk = (row, acc) => !!acc && acc.length >= 7 && (strongTrk(acc[1]) ? repKey(row[1]) === repKey(acc[1]) : sameKeys(row, acc));
 const typedKeyOf = (day, c) => day + '|' + keyOf(c);
-/* What a box found by its code for the first time is gated against (its send's answer got lost, "Send as a new row" was
-   answered again, a claim's answer was lost): what it was accepted with, or sent (each try's), or (more) its own cells —
-   never nothing. A row emptied by hand and typed again with another delivery keeps the box's code (column BK). */
+/* A row found after a lost send must still hold what this box was accepted with or tried to write. A card edit
+   by itself can't confirm a row that the office reused. Older boxes without a saved try use the cells still on hand. */
 const s7 = c => c.slice(0, 7).map(v => String(v ?? ''));
-const sentBases = (x, ...more) => [x.accepted, x.sentCells, x.sendTry && x.sendTry.sent, x.resendFrom && x.resendFrom.accepted, x.wrote, ...more, cells(x)]
-  .filter(c => Array.isArray(c) && c.length >= 7).map(s7);
+const sentBases = (x, fallback) => {
+  const known = [x.accepted || x.sentCells, x.sendTry && x.sendTry.sent, x.resendFrom && x.resendFrom.accepted, x.wrote]
+    .filter(c => Array.isArray(c) && c.length >= 7);
+  return known.length ? known.map(s7) : [s7(fallback || cells(x))];
+};
 const foundOk = (row, bases) => bases.some(c => gateOk(row, c));
 const waits = b => ((b.photos || []).length > 0 && !b.photosLinked) || isDirty(b) || !!b.fullSave || !!(b.dropLinks || []).length;
 const ownTab = b => !!b.tab && b.tab === S.tabLive;
@@ -2591,7 +2593,7 @@ async function finishSend(list, r, rows) {
   const where = rs.length === 1 ? `row ${rs[0]}` : `rows ${Math.min(...rs)}–${Math.max(...rs)}`;
   const other = [...(r.gone || []), ...checked, ...Object.keys(r.twoRows || {}), ...Object.keys(r.elsewhere || {})].map(id => boxNo(S.boxes.get(id) || {}));
   barMsg(rs.length ? `✓ Sent ${seqs} → ${where}` : '');
-  if (lostSave) notice(`Box ${seqs} is in the sheet (${where}), but this phone couldn’t save that (${lostSave.message}). Close the app and open it again.`, true);
+  if (lostSave) notice(`${rs.length ? `Sent ${seqs} → ${where}. ` : ''}This phone couldn’t save the send result (${lostSave.message}). Close the app and open it again to check the cards.`, true);
   else if (other.length) notice(`Box ${other.join(', ')} ${other.length === 1 ? 'was' : 'were'} not written again: see ${other.length === 1 ? 'its card' : 'their cards'}.${rs.length ? ` ✓ ${seqs} → ${where}.` : ''}`, true);
   else if (rs.length) notice(`✓ Box ${seqs} is in the sheet (${where}). Photos are saving in the background.`);
   setTimeout(() => { if ($('#notice').textContent.startsWith('✓')) notice(null); }, 6000);
@@ -2782,8 +2784,13 @@ const goneState = (id, why, rid) => { const b = S.boxes.get(id); if (!b || (b.ro
 function backToAccepted(x) {
   const acc = (x.accepted || []).slice(0, 7);
   if (acc.length < 7) return;
-  const row = rowFromCells(acc);
-  if (!isDirty(x)) { x.row = row; x.proof = proofFrom(row); }
+  const row = rowFromCells(acc), now = cells(x), shown = x.sentCells || acc;
+  // Only fields edited since the card showed the row belong to the operator's change.
+  FIELDS.forEach((f, i) => {
+    if (caps(now[i]) !== caps(shown[i])) return;
+    if (f === 'contents' && x.row.contents !== row.contents) x.proof = proofFrom(row);
+    x.row[f] = row[f];
+  });
   x.sentCells = cells({ row, day: x.day });
 }
 async function refusedWrite(b, e) {
@@ -4385,7 +4392,7 @@ async function notThisBox(id) {
   if (b.imported && b.rid) ls.set('goneBids', JSON.stringify([...lsList('goneBids').filter(g => g !== b.rid), b.rid].slice(-500)));   // (that row doesn't come back as a card)
   await patchBox(id, x => {
     const acc = (x.accepted || []).slice(0, 7);
-    if (acc.length >= 7) { const row = rowFromCells(acc); if (!isDirty(x)) { x.row = row; x.proof = proofFrom(row); } x.sentCells = cells({ row, day: x.day }); }
+    backToAccepted(x);
     delete x.rid; x.rowState = 'gone'; x.stateInfo = { why: 'released', at: Date.now(), row: x.sheetRow, cells: acc };
   });
   render(); syncDay();
