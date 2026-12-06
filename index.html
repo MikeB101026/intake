@@ -3390,13 +3390,10 @@ function noteRead(id) {
 }
 /* A note left by a tap (its change comes as the finger goes down): read after that tap's click, so the read's redraw
    doesn't move or remove what is under the finger (the tap on Send would be lost). A tap that started a read of the box
-   itself (Send, Read again) has the new note in it: no second read. */
+   itself (Send, Read again) has the new note in it: no second read (noteRead asks noteReadOn, which knows the note a
+   waiting or running read takes). */
 function noteAfterTap(id) {
-  const busy = () => S.active.has(id) || S.readQ.some(j => j.id === id), was = busy();
-  pressLate.push(() => {
-    if (was || !busy()) { noteRead(id); return; }
-    clearTimeout(noteIdle.get(id)); noteIdle.delete(id); noteAsk.set(id, (S.boxes.get(id) || {}).note || '');   // being read with it now
-  });
+  pressLate.push(() => noteRead(id));
 }
 function saveFieldRaw(id, field, value) {
   const b = S.boxes.get(id); if (!b || !b.row) return;
