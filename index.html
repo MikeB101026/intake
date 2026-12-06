@@ -862,8 +862,11 @@ async function post(url, body, ms) {
 }
 /* Picture sizes per job (smaller = faster): labels 1568 px (Claude's full detail), contents 800 px, sorting 512 px. */
 const SIZE = { label: 1568, inside: 800, sort: 512 };   // contents only need the product to be recognisable
-let bvP = null;
+let bvP = null, bvSaveP = null;
 function backendV(fresh) {                                             // asked once per app start, shared by every caller
+  // 'save': asked again right now (a photo save that only ADDS links: the backend may have been rolled back since)
+  if (fresh === 'save') return bvSaveP || (bvSaveP = api('ping').then(j => { S.bv = +j.v || 1; S.bvLive = true; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv)); return S.bv; },
+    () => { throw new Error('Couldn’t check the backend version. Check your signal and try again.'); }).finally(() => { bvSaveP = null; }));
   if (S.bv && (!fresh || S.bvLive)) return Promise.resolve(S.bv);        // fresh: one the backend answered this start, not a remembered one
   if (!fresh && +ls.get('bv3:' + S.cfg.url) >= 3) return Promise.resolve(S.bv = +ls.get('bv3:' + S.cfg.url));   // known v3+ backend: skip the round trip
   return bvP || (bvP = api('ping').catch(() => new Promise(r => setTimeout(r, 500)).then(() => api('ping'))).then(j => { S.bv = j.v || 1; S.bvLive = true; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv)); return S.bv; }).catch(() => { bvP = null; throw new Error('Couldn’t check the backend version. Check your signal and try again.'); }));
@@ -2233,10 +2236,18 @@ async function runLinks() {
    confirm them one by one). */
 function markLegacy(x) {
   if (x.imported || !x.sheetRow || !x.photosLinked || x.linkedBv || x.legacyPhotoLinks || (x.savedIds || []).length) return;
-  const ph = (x.photos || []).map(id => S.photos.get(id)).filter(Boolean);
-  if (ph.some(p => p.driveId || p.src === 'drive')) return;
+  const all = (x.photos || []).map(id => S.photos.get(id)).filter(Boolean);
+  if (all.some(p => p.driveId || p.src === 'drive')) return;
+  // the old app saved only at the send: a shot added to the sent card later (its "+ Camera") never went (v11 sends it)
+  const ph = all.filter(p => !(x.sentAt && (p.t || 0) > x.sentAt));
   x.legacyIds = [...ph.filter(p => p.kind === 'label'), ...ph.filter(p => p.kind !== 'label')].slice(0, 15).map(p => p.id);
   x.legacyPhotoLinks = true; x.legacySavedCount = x.legacyIds.length;
+}
+/* A photo's Drive id is noted on its box too: noting it on the photo rewrites the whole picture, which fails when the
+   phone is full (the box record still fits). The start puts it back on the photo (boot). */
+function noteDriveIds(x) {
+  const m = {}; for (const id of x.photos || []) { const p = S.photos.get(id); if (p && p.driveId) m[id] = p.driveId; }
+  if (Object.keys(m).length) x.driveIds = m; else delete x.driveIds;
 }
 function legacySet(b) {
   if (!b.legacyPhotoLinks) return new Set();
@@ -2249,24 +2260,26 @@ async function linkPhotos(b) {
   // Its tracking can't find its row and the row at its number holds another box now (see syncDay): nothing goes there.
   if (b.rowLost) throw new Error(`row ${b.sheetRow} holds another box now (rows moved in the sheet?); it is looked for again at each sheet check`);
   let version = await backendV();
-  // v11 only ADDS links: a version remembered from an earlier start is asked again first (after a rollback to v10, a
-  // save of the new photos alone would blank the row's other links)
-  if (version >= 11 && !S.bvLive) version = await backendV(true);
+  // v11 only ADDS links: the version is asked again right before every such save (after a rollback to v10 — also one
+  // made while this app stays open — a save of the new photos alone would blank the row's other links)
+  if (version >= 11) version = await backendV('save');
   // Backend v11 adds links beside those already in AV–BJ; an older one writes exactly the photos sent (a part would
   // blank the rest), so it gets every photo of the box.
   const append = version >= 11;
   // Another phone's row needs v11: before it, a save from here would send that phone's photos again (new Drive files)
   // and blank any link it added since this phone's last sync. Photos shot here wait on this phone.
   if (b.imported && !append) { const e = new Error('another phone’s row: photos added here wait for backend v11 and stay on this phone'); e.noRetry = true; throw e; }
-  if (!append && !b.imported && b.photosPurged) {            // cleared by the purge: AV–BJ still holds those, the new ones stay here
+  // "Send as a new row": the Drive ids and old-app marks its photos have are the OLD row's links; the new row gets every one
+  const full = !!b.fullSave;
+  if (!append && !b.imported && b.photosPurged && !full) {   // cleared by the purge: AV–BJ still holds those, the new ones stay here
     await patchBox(b.id, x => { x.photosLinked = true; x.linkedBv = version; delete x.linkError; linkFresh(x); });
     return;
   }
-  const row = +b.sheetRow, ids = b.photos.slice(), leg = legacySet(b);
+  const row = +b.sheetRow, ids = b.photos.slice(), leg = full ? new Set() : legacySet(b);
   const known = ids.map(id => S.photos.get(id)).filter(Boolean);
-  const inDrive = p => !!(p.driveId || p.src === 'drive' || leg.has(p.id));   // another phone's photo loaded from Drive is never sent again (v11 adds links)
+  const inDrive = p => !full && !!(p.driveId || p.src === 'drive' || leg.has(p.id));   // another phone's photo loaded from Drive is never sent again (v11 adds links)
   const linked = append ? known.filter(inDrive) : [], want = append ? known.filter(p => !inDrive(p)) : known;
-  const drop = append ? (b.dropLinks || []).slice() : [];   // links of photos removed from the box here: they leave the row (v11)
+  const drop = append && !full ? (b.dropLinks || []).slice() : [];   // links of photos removed from the box here: they leave the row (v11)
   const ph = await ensurePhotos(want);
   if (!append && ph.length < want.length) throw new Error('some of its photos couldn’t be opened on this phone');
   const unopened = want.length - ph.length;
@@ -2281,6 +2294,7 @@ async function linkPhotos(b) {
     let again = false;
     await patchBox(b.id, x => {
       if (+x.sheetRow !== row) { again = true; return; }
+      noteDriveIds(x); if (full && !unopened) delete x.fullSave;
       again = !unopened && photosLeft(x); x.photosLinked = !again && !unopened; x.linkedBv = version;   // noted: the next start doesn't save it again
       if (!unopened) { delete x.linkError; linkFresh(x); }
     });
@@ -2311,12 +2325,14 @@ async function linkPhotos(b) {
       // Removed from the phone, or moved to another box, while it uploaded: never written back to the phone, and (v11)
       // the link it just got leaves the row again with the next save.
       if (S.photos.get(p.id) !== p || !now || !now.photos.includes(p.id)) { if (fid && append) gone.push(fid); continue; }
-      if (fid) { p.driveId = fid; await putPhoto(p); newPics.push({ id: fid, label: photos[i].label }); }
+      if (fid) { p.driveId = fid; await putPhoto(p).catch(() => {}); newPics.push({ id: fid, label: photos[i].label }); }   // (phone full: kept on the box, noteDriveIds)
       else if (p.driveId) { delete p.driveId; await putPhoto(p); }
     }
     let pending = true;
     await patchBox(b.id, x => {
       if (+x.sheetRow !== row) return;
+      noteDriveIds(x);
+      if (full && !unopened) { delete x.fullSave; delete x.legacyPhotoLinks; delete x.legacySavedCount; delete x.legacyIds; }   // the new row holds every photo now
       const dl = [...new Set([...(x.dropLinks || []).filter(id => !dropped.has(id)), ...gone])];
       if (append && dl.length) x.dropLinks = dl; else delete x.dropLinks;     // v10 wrote exactly these: nothing to drop
       // (a backend that doesn't answer which links it dropped keeps them listed, without saving again for them)
@@ -2907,7 +2923,7 @@ function renderPlan() {
   el.hidden = false;
   el.querySelectorAll('[data-adopt]').forEach(btn => btn.onclick = async () => {
     const d = dupes[+btn.dataset.adopt]; if (!d) return;
-    try { if (!adoptOk(d)) return; await adoptRows([d]); } catch (e) { notice(e.message || 'Could not mark this repeat as sent.', true); return; }
+    try { if (!(await adoptOk(d))) return; await adoptRows([d]); } catch (e) { notice(e.message || 'Could not mark this repeat as sent.', true); return; }
     S.plan.dupes = dupes.filter(x => x !== d); S.plan.list = list.filter(b => b.id !== d.b.id);
     if (!S.plan.dupes.length) { const rest = stillWaiting(S.plan.list); S.plan = null; renderPlan(); if (rest.length) executeSend(rest); else { render(); autoSend(); } }
     else renderPlan();
@@ -2924,11 +2940,25 @@ function renderPlan() {
 /* "Mark as sent" from the repeat bar: never onto a row another box here already has (another phone's card the sync
    brought in, or one of this phone's own), nor one with photo links (photos go only once a phone knows its row: some
    phone's box owns it). The button names who the row is for, so a row of another customer is seen before the tap. */
-function adoptOk(d) {
+async function adoptOk(d) {
+  const no = who => { notice(`Row ${d.row} is ${who}. Box #${d.b.seq} was not marked as sent — tap Skip, then check its tracking.`, true); return false; };
   const other = allBoxes().find(o => o.id !== d.b.id && o.day === d.b.day && +o.sheetRow === +d.row);
-  if (!other && !(d.pics || []).length) return true;
-  notice(`Row ${d.row} is ${other ? `box #${other.seq}’s` : 'another box’s (it has photo links)'}. Box #${d.b.seq} was not marked as sent — tap Skip, then check its tracking.`, true);
-  return false;
+  if (other) return no(`box #${other.seq}’s`);
+  // What the row holds is read at the tap: a first try's repeat check never read it, and another phone's photo links can
+  // land after the bar opened. Can't read it: nothing is marked.
+  if (d.checking) return false;
+  d.checking = true;
+  let m = null;
+  try { m = await api('dayRows', { day: d.b.day }, 20000); } catch (e) { m = null; } finally { d.checking = false; }
+  if (!S.plan || !S.plan.dupes.includes(d)) return false;              // the bar was closed (Skip, Cancel) meanwhile
+  const at = m && (m.rows || []).find(r => +r.row === +d.row);
+  if (!m || (m.tab && d.info && d.info.tab && m.tab !== d.info.tab)) { notice(`Row ${d.row} couldn’t be checked in the sheet. Box #${d.b.seq} was not marked as sent — check your signal and tap it again.`, true); return false; }
+  if (!at) return no(`not one of this day’s rows in the sheet now`);
+  d.cells = at.cells; d.pics = at.pics || [];
+  const again = allBoxes().find(o => o.id !== d.b.id && o.day === d.b.day && +o.sheetRow === +d.row);   // (a sync meanwhile)
+  if (again) return no(`box #${again.seq}’s`);
+  if (d.pics.length) return no('another box’s (it has photo links)');
+  return true;
 }
 /* "Send as a new row" set aside (Skip) or cancelled: the box keeps the row it had, so no sync takes that row for another card. */
 async function undoResend(ids) {
@@ -3014,8 +3044,9 @@ document.addEventListener('click', e => {
       if (!trkId(b.row.tracking) || !trkId((b.sentCells || [])[1] ?? '')) {
         if (!confirm(`Box #${b.seq}: its tracking (${b.row.tracking || 'none'}) has no number, so the sheet can’t check for a repeat. Look at row ${b.sheetRow} in the sheet first: if it is this box (its date changed), don’t send it again.\n\nOK sends it as a new row.`)) break;
       }
-      patchBox(id, x => { x.resendFrom = { sheetRow: x.sheetRow, sentCells: x.sentCells, wrongRow: !!x.wrongRow, status: x.status, photosLinked: !!x.photosLinked };   // Skip / Cancel put it back
-        x.sheetRow = null; x.sentCells = null; x.wrongRow = false; x.status = 'read'; x.ok = true; x.photosLinked = false; delete x.sendTry; })
+      patchBox(id, x => { x.resendFrom = { sheetRow: x.sheetRow, sentCells: x.sentCells, wrongRow: !!x.wrongRow, status: x.status, photosLinked: !!x.photosLinked, fullSave: x.fullSave, dropLinks: x.dropLinks };   // Skip / Cancel put it back
+        x.sheetRow = null; x.sentCells = null; x.wrongRow = false; x.status = 'read'; x.ok = true; x.photosLinked = false; delete x.sendTry;
+        x.fullSave = true; delete x.dropLinks; })   // its photos' Drive ids are the old row's links: the new row gets every photo (linkPhotos)
         .then(() => planSend([S.boxes.get(id)]));
       break;
     case 'print': openPrintPrompt(b); break;
@@ -3437,6 +3468,9 @@ async function markOldPurges() {
     bootPhotos = photos;
     for (const p of photos) S.photos.set(p.id, p);
     for (const b of boxes) { if (b.status === 'reading' || b.status === 'queued') { b.status = 'new'; S.resume = (S.resume || []).concat(b); } S.boxes.set(b.id, b); }
+    // a Drive id the photo's own record couldn't take (phone full) is on its box (noteDriveIds) — not one whose link
+    // leaves the row (the photo was moved away and back)
+    for (const b of boxes) if (b.driveIds) for (const id of b.photos || []) { const p = S.photos.get(id), fid = b.driveIds[id]; if (p && fid && !p.driveId && !(b.dropLinks || []).includes(fid)) p.driveId = fid; }
     trkIdx = null;
   } catch (e) { notice('This phone’s storage couldn’t be opened. Photos won’t be kept.', true); }
   try { await markOldPurges(); } catch (e) { /* tried again at the next start */ }

@@ -2,7 +2,8 @@
 //  1) a value typed or pasted by hand into AV–BJ (not a link formula) is never blanked or written, and stays taken;
 //  2) drop: only the links of the Drive files listed leave the row (another phone's link and the hand value stay), with
 //     or without new photos, and the reply says which were asked for (an app knows the backend did it);
-//  3) a v39 request (no photoId, no drop) still saves and links its photos beside the row's links.
+//  3) a v39 request (no photoId, no drop) is the box's whole set, as v39 sends it each time: its links REPLACE the row's
+//     links, as backend v10 did (a value typed by hand still stays) — see v40_backend_v39_repeat.
 const G = require('./lib_g6.js');
 let ok = true, why = '';
 const fail = m => { ok = false; why += m + '; '; };
@@ -30,15 +31,17 @@ try {
   // drop together with a new photo: the new link can take the freed cell; an id not in the row changes nothing
   const r3 = send([photo('p2', 'INSIDE 2')], ['NOTINTHISROW000000000xx']);
   if (!String(cell(3)).includes('/d/' + r3.saved[0].id) || !String(cell(0)).includes(other.id)) fail('after drop + photo: ' + JSON.stringify([cell(0), cell(3)]));
-  // 3) a v39 phone: photos without photoId, no drop
+  // 3) a v39 phone: photos without photoId, no drop — the row's links become exactly these; hand values stay
   const r4 = be.ctx.savePhotos_({ row: 101, expectTracking: 'TBA123456789012', photos: [{ label: 'INSIDE 3', name: 'old app.jpg', b64: 'aGVsbG8=' }] }, {});
-  if (!r4.links || r4.links.length !== 1 || !String(cell(4)).includes('/d/' + r4.saved[0].id)) fail('v39 request: ' + JSON.stringify([r4, cell(4)]));
+  if (!r4.links || r4.links.length !== 1 || !String(cell(0)).includes('/d/' + r4.saved[0].id)) fail('v39 request: ' + JSON.stringify([r4, cell(0)]));
+  if (cell(1) !== 'SEE EMAIL 12/3' || cell(2) !== 42 || [3, 4].some(i => cell(i) != null)) fail('v39 request: AV–AZ ' + JSON.stringify([0, 1, 2, 3, 4].map(cell)));
   // a request with nothing (no photos, no drop) writes nothing
   sh.writes.length = 0;
   const r5 = send([], []);
   if (sh.writes.length || (r5.links || []).length) fail('empty request wrote ' + JSON.stringify(sh.writes));
   // a wrong row is refused before any cell is touched, also for a drop
-  let refused = false; try { be.ctx.savePhotos_({ row: 101, expectTracking: 'TBA999999999999', photos: [], drop: [other.id] }, {}); } catch (e) { refused = /no longer holds/.test(e.message); }
-  if (!refused || !String(cell(0)).includes(other.id)) fail('drop on a row that no longer holds the box was not refused');
+  const keep = cell(0), keepId = /\/d\/([\w-]+)/.exec(String(keep))[1];
+  let refused = false; try { be.ctx.savePhotos_({ row: 101, expectTracking: 'TBA999999999999', photos: [], drop: [keepId] }, {}); } catch (e) { refused = /no longer holds/.test(e.message); }
+  if (!refused || cell(0) !== keep) fail('drop on a row that no longer holds the box was not refused');
 } catch (e) { fail('exception ' + (e.stack || e.message)); }
 G.report('v40_backend_photo_cells', ok, why);

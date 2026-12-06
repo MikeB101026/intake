@@ -40,9 +40,10 @@ const NAME = 'g2_purge';
     const st = await t.ev(`JSON.stringify(Object.fromEntries(allBoxes().map(b => [b.id, b.photos.filter(id => S.photos.has(id)).length])))`).then(JSON.parse);
     const want = { A: 3, B: 2, C: 3, D: 3, E: 16, F: 0, G: 0, H: 2, I: 2, J: 0, K: 0 };
     for (const k of Object.keys(want)) if (st[k] !== want[k]) fail(`box ${k}: ${st[k]} photos left, expected ${want[k]}`);
-    // kept and counted: photos not in Drive yet (A 3, B 2, E's 16th) and, said apart, the old app's photos it can't confirm
-    // (C 3, D 3, E 15); H, I (in Drive, kept for their own reasons) are not "unsaved"
-    if (info.trim() !== 'Deleted 20 photos. Kept 6 that aren’t saved to Drive. Kept 21 older photos saved by the previous app version: Drive can’t confirm them one by one.') fail('message: ' + info);
+    // kept and counted: photos not in Drive yet (A 3, B 2, E's 16th, and D's photo taken after it was sent: the old app
+    // saved only at the send) and, said apart, the old app's photos it can't confirm (C 3, D 2, E 15); H, I (in Drive,
+    // kept for their own reasons) are not "unsaved"
+    if (info.trim() !== 'Deleted 20 photos. Kept 7 that aren’t saved to Drive. Kept 20 older photos saved by the previous app version: Drive can’t confirm them one by one.') fail('message: ' + info);
     const bLeft = (await G.box(t, 'B')).photos;
     if (JSON.stringify(bLeft) !== '["B15","B16"]') fail('B kept ' + JSON.stringify(bLeft));
     await t.page.click('#setBack');   // v40: Close moved into Advanced; Back closes Settings

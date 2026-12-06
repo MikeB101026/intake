@@ -770,6 +770,9 @@ function savePhotos_(req, who) {
   const row = Number(req.row), photos = req.photos || [];
   const drop = (Array.isArray(req.drop) ? req.drop : []).map(String).filter(id => /^[\w-]{10,}$/.test(id));
   if (!(row >= 2) || (!photos.length && !drop.length)) return { links: [] };
+  // App v39 (no photo ids, nothing to drop) sends its box's whole set each time, and the same set again after an answer
+  // it lost: its links REPLACE the row's links, as backend v10 did (a value typed by hand still stays).
+  const whole = photos.length > 0 && !drop.length && photos.every(p => !p.photoId);
   const sh = sheetOf_(tabOf_(who));
   if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking) || !holdsCells_(sh, row, req)) throw new Error('Sheet row ' + row + ' no longer holds this box.');
   const folder = DriveApp.getFolderById(prop('PHOTO_FOLDER_ID'));
@@ -788,7 +791,7 @@ function savePhotos_(req, who) {
     // A cell with a plain value (typed or pasted by hand) stays taken and is never written: only formulas are links,
     // and only the cells that change are written.
     const cells = formulas.slice(), taken = i => !!cells[i] || (!formulas[i] && values[i] !== '' && values[i] != null), changed = new Set();
-    for (let i = 0; i < 15; i++) if (formulas[i] && drop.some(id => formulas[i].includes('/d/' + id))) { cells[i] = ''; changed.add(i); }
+    for (let i = 0; i < 15; i++) if (formulas[i] && (whole || drop.some(id => formulas[i].includes('/d/' + id)))) { cells[i] = ''; changed.add(i); }
     // Keep links from earlier sends; a phone may only have the newly added photos.
     let slot = 0;
     for (const l of links) {
