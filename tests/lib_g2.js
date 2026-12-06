@@ -55,11 +55,15 @@ function makeBackend2(ctl = {}) {
 // Backend v11 on top of makeBackend2 (Code.gs savePhotos_ since v11): ping says 11; a save ADDS the photos sent after the
 // row's links (at most 15, a link already there is not added twice), removes the links listed in body.drop (only
 // those), and answers each photo's Drive id (saved) and the drops it did.
+// It also checks expectCells as Code.gs holdsCells_ does: the row's A–G must still be what the phone last synced.
+const cellKey = (v, i) => i === 2 ? String(parseInt(v, 10) || 1) : i === 5 ? (/INVOICE INCLUDED/i.test(String(v == null ? '' : v)) ? 'Y' : 'N') : alnum(v);
+const holdsCells = (cells, exp) => exp == null || (Array.isArray(exp) && exp.length === 7 && exp.every((v, i) => cellKey((cells || [])[i], i) === cellKey(v, i)));
 function makeBackend11(ctl = {}) {
   const v10 = makeBackend2(ctl), avbj = ctl.avbj = ctl.avbj || new Map();
   return async (op, body, calls) => {
     if (op !== 'photos') { const r = await v10(op, body, calls); return op === 'ping' && r && typeof r === 'object' && !r.error ? Object.assign({}, r, { v: 11 }) : r; }
     const row = ctl.sheet.rows.find(x => x.row === +body.row);
+    if (row && !holdsCells(row.cells, body.expectCells)) { ctl.rejects.push({ row: +body.row, expect: body.expectTracking, cells: true }); return { error: 'Sheet row ' + body.row + ' no longer holds this box.' }; }
     if (row && !avbj.has(row.row)) avbj.set(row.row, (row.pics || []).slice());
     const r = await v10(op, body, calls);
     if (!r || r === 'ABORT' || r.error || !row) return r;

@@ -1,8 +1,9 @@
 // F17: the backend looks back only 500 rows, so a busy day opened two days later comes back cut off at the top. With a
-// backend that says where it started looking ("from", v10), a box whose row is above that is unknown, never "Not in
+// backend that says where it started looking ("from", v11), a box whose row is above that is unknown, never "Not in
 // sheet" (v37 flagged it — "never went into the sheet, Send as a new row" — which led to a second row); an old flag on
-// such a box is left as it is; a box inside the scanned rows that points at another day's row is still flagged. With
-// the v9 backend (no "from") the 3-day rule stays.
+// such a box is left as it is; a box inside the scanned rows that points at another day's row is still flagged. The
+// live v10 sends no "from", so its answer can't show a row is missing (recheck 4; v40 before still flagged a box sent in
+// the last 3 days): no box is newly flagged, an old flag stays.
 const G = require('./lib_g4.js'), L = G.L;
 const NAME = 'g4_window_from';
 (async () => {
@@ -27,10 +28,11 @@ const NAME = 'g4_window_from';
     if (await st('u')) fail('box u (row 8012, above where the backend looked) flagged "Not in sheet"');
     if (!(await st('x'))) fail('box x\'s old flag was cleared');
     if (!(await st('w'))) fail('box w (row 8016 holds an older day\'s box) not flagged');
-    // the v9 backend: no "from", the 3-day rule as before
+    // the live v10: no "from" — u (sent 56 h ago, above the day's first row it sent) is not known to be missing
     ctl.sendFrom = false;
     await t.ev('syncDay()'); await G.idle(t);
-    if (!(await st('u'))) fail('v9 backend: box u sent 56 h ago above the day\'s first row not flagged as before');
+    if (await st('u')) fail('live v10 (no "from"): box u flagged "Not in sheet" (its row may be above where the backend looked)');
+    if (!(await st('x')) || !(await st('w'))) fail('live v10 (no "from"): an old flag was cleared');
     if (G.pageErrors(t).length) fail('page errors ' + JSON.stringify(G.pageErrors(t)));
   } catch (e) { fail('exception ' + String(e.message).split('\n')[0]); }
   finally { await t.close(); }

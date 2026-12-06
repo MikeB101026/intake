@@ -23,13 +23,16 @@ const NAME = 'g2_purge';
     add({ id: 'E', sheetRow: 105 }, 16);                                                       // linked before this version, 16 photos
     add({ id: 'F', sheetRow: 106, imported: true, extra: ids => ({ savedIds: ids.slice(), pics: [], picsDone: [] }) }, 3);   // another phone's, saved again here
     add({ id: 'G', sheetRow: 107, imported: true, extra: () => ({ pics: [{ id: 'pg0', label: 'LABEL 1' }, { id: 'pg1', label: 'INSIDE 1' }], picsDone: ['pg0', 'pg1'] }) }, 2, { ph: { 0: { src: 'drive' }, 1: { src: 'drive' } } });
-    add({ id: 'H', sheetRow: 108, wrongRow: true, extra: ids => ({ savedIds: ids.slice() }) }, 2);   // an earlier day's row
+    add({ id: 'H', sheetRow: 100, wrongRow: true, extra: ids => ({ savedIds: ids.slice() }) }, 2);   // an earlier day's row
     add({ id: 'I', sheetRow: 109, createdAt: Date.now(), extra: ids => ({ savedIds: ids.slice() }) }, 2);   // not 7 days old
     boxes.push(G.sentBox({ id: 'J', day, sheetRow: 110, createdAt: old, sentAt: sent, photos: [], photosLinked: true }));   // cleared by the old purge
     const kPics = await G.otherRow(t, ctl, { row: 111, day, cells: ['ANNA LEE', 'TBA444444444444', '1', '2', 'AMAZON', 'NO INVOICE', 'ALPHA SHOE (1 TOTAL)'], shapes: ['L4', 'A'] });
     boxes.push(G.sentBox({ id: 'K', day, sheetRow: 111, createdAt: old, sentAt: sent, photos: [], photosLinked: true, imported: true, pics: kPics, picsDone: kPics.map(p => p.id),
       row: { customer: 'ANNA LEE', tracking: 'TBA444444444444', weight: '2' } }));   // another phone's, cleared by the old purge
-    for (const b of boxes) if (b.id !== 'K') ctl.sheet.rows.push(G.sheetRowFor(b, b.sheetRow));
+    // (their day is synced too, A's photos waiting: another phone's row holds that phone's links; H's number holds an
+    // earlier day's row)
+    for (const b of boxes) if (b.id !== 'K') ctl.sheet.rows.push(Object.assign(G.sheetRowFor(b, b.sheetRow), b.imported ? { pics: (b.pics || []).slice() } : {}));
+    ctl.sheet.rows.find(r => r.row === 100).day = G.daysAgo(9);
     await G.inject(t, photos, boxes);
     ctl.offline = ['photos'];                          // A stays unsaved
     await G.reload(t);

@@ -33,6 +33,9 @@ function dupKey(s) {
 }
 const TAB = 'T';
 const caps = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toUpperCase();
+// Code.gs cellKey_/holdsCells_ (v11 photo saves): A–G compared the way the app reads them; no expectCells: not checked.
+const cellKey = (v, i) => i === 2 ? String(parseInt(v, 10) || 1) : i === 5 ? (/INVOICE INCLUDED/i.test(String(v == null ? '' : v)) ? 'Y' : 'N') : alnum(v);
+const holdsCells = (cells, exp) => exp == null || (Array.isArray(exp) && exp.length === 7 && exp.every((v, i) => cellKey((cells || [])[i], i) === cellKey(v, i)));
 const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const disp = day => { const [y, m, d] = day.split('-'); return `${+d} ${MON[+m - 1][0]}${MON[+m - 1].slice(1).toLowerCase()} ${y}`; };   // the sheet shows "26 Nov 2026"
 const pad = n => String(n).padStart(2, '0');
@@ -42,7 +45,7 @@ const daysAgo = n => dayKey(new Date(Date.now() - n * 86400000));
 // A–G as the sheet shows them after Code.gs wrote them (caps, pieces and weight as numbers).
 const shown = c => { const w = c[3] === '' || c[3] == null || isNaN(Number(c[3])) ? String(c[3] || '') : String(Number(c[3])); return [caps(c[0]), String(c[1] || ''), String(Number(c[2]) || 1), w, caps(c[4]), String(c[5] || ''), String(c[6] || '')]; };
 // ctl: v (backend version: 10 or 11, see above), window (dayRows looks back this many rows; 500 like Code.gs), sendFrom (reply carries
-// "from", as v10 will), lose {op: n} (done, then the answer is lost), fail [ops] (never arrive), gate {op: promise}
+// "from", as v11 does; the live v10 never does), lose {op: n} (done, then the answer is lost), fail [ops] (never arrive), gate {op: promise}
 // (awaited before the op), delay {op: ms}, hook(op, body) (awaited first; 'ABORT' loses it). Records ctl.ops (every op
 // that arrived), ctl.writes (append/update bodies that wrote), ctl.uploads ({row, n}).
 function makeBackend4(ctl = {}) {
@@ -98,6 +101,8 @@ function makeBackend4(ctl = {}) {
     photos: body => {
       const r = ctl.sheet.get(+body.row);
       if (!r || alnum(r.cells[1]) !== alnum(body.expectTracking)) return { error: 'Sheet row ' + body.row + ' no longer holds this box.' };
+      // v11 (Code.gs holdsCells_): the row's A–G must still be the expectCells the phone sent, if it sent them
+      if (v11() && !holdsCells(r.cells, body.expectCells)) { ctl.refusedCells = (ctl.refusedCells || 0) + 1; return { error: 'Sheet row ' + body.row + ' no longer holds this box.' }; }
       const url = id => `https://drive.google.com/file/d/${id}/view`;
       const make = p => { const id = 'G4F' + String(++fileN).padStart(5, '0') + 'xxxxxxxxxxxxxxxxxxxx'; ctl.drive.set(id, { b64: p.b64, label: p.label }); return id; };
       if (!v11()) {                                  // v10: the first 15 only, AV–BJ rewritten with exactly those
@@ -184,4 +189,4 @@ async function begin(ctl, opts = {}) {
   await idle(t);                                     // its start-up sync is done before a test puts rows in the sheet
   return t;
 }
-module.exports = { TAB, dupKey, L, G2, start, begin, makeBackend4, deleteRow, insertRow, sheetRow, cellsOf, readyBox, seed, reload, setLs, box, boxes, noticeText, pageErrors, rowsWith, idle, today, daysAgo, disp, alnum, caps, shown };
+module.exports = { TAB, dupKey, holdsCells, L, G2, start, begin, makeBackend4, deleteRow, insertRow, sheetRow, cellsOf, readyBox, seed, reload, setLs, box, boxes, noticeText, pageErrors, rowsWith, idle, today, daysAgo, disp, alnum, caps, shown };
