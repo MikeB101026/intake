@@ -42,7 +42,7 @@ const NAME = 'g2_lightbox';
     const aId = (await G.box(t, x)).photos[1];
     await G.expand(t, x);
     await t.page.click(`[data-id="${x}"] [data-photo="${aId}"]`);
-    await t.page.click('#lbDel');
+    await t.page.click('#lbDel'); await t.page.click('#lbDel');   // v40: "Tap again to remove" confirms
     await t.page.waitForTimeout(500); await G.idle(t);
     const ux2 = lastUp(xRow), bx = await G.box(t, x), by = await G.box(t, y);
     if (!ux2 || JSON.stringify(ux2.who.slice().sort()) !== '["C","L1"]') fail('box X after Remove ' + JSON.stringify(ux2 && ux2.who));

@@ -46,7 +46,7 @@ const NAME = 'g2_upload_race';
     await t.page.click(`[data-id="${id2}"] [data-act="resend"]`);
     await L.waitFor(t, '!document.querySelector("#plan").hidden', 10000);       // the tracking is in the sheet already
     await t.page.click('#planSkip');
-    await G.idle(t);
+    await L.waitFor(t, `document.querySelector("#plan").hidden && S.held.has(${q2})`, 10000);   // (not idle: the old row's save is held on purpose)
     release(); release = null;                                                   // the old row's save ends only now
     await t.ev('syncBusy = false, 1');
     await t.page.waitForTimeout(500);
