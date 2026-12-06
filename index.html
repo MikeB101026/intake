@@ -890,6 +890,8 @@ const NOT_LINKED = /^Wrong access code\.|no longer in the Script property LOGS/;
 const TAB_OPS = /^(ping|tabs|devices|dupes|append|update|photos|dayRows)$/;
 function relinked() {
   for (const b of allBoxes().filter(x => !x.sheetRow && x.photos.length && x.id !== S.current && x.status === 'error' && NOT_LINKED.test(x.readError || '')).sort((a, c) => (a.createdAt || 0) - (c.createdAt || 0))) queueRead(b.id);
+  // a box in the sheet: the read it is owed (readPending, see pump and readWaiting), refused meanwhile
+  for (const b of allBoxes()) if (b.sheetRow && b.readPending && b.photos.length && NOT_LINKED.test(b.readError || '') && !(b.photosPurged && !b.readPending.careful)) queueRead(b.id, Object.assign({}, b.readPending));
   for (const b of allBoxes()) if (b.sheetRow && !b.photosLinked && b.photos.length && NOT_LINKED.test(b.linkError || '')) queueLinks(b.id);
   render(); autoSend();
 }
@@ -912,7 +914,7 @@ let bvP = null, bvSaveP = null;
 function backendV(fresh) {                                             // asked once per app start, shared by every caller
   // 'save': asked again right now (a photo save that only ADDS links: the backend may have been rolled back since)
   if (fresh === 'save') return bvSaveP || (bvSaveP = api('ping').then(j => { S.bv = +j.v || 1; S.bvLive = true; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv)); return S.bv; },
-    () => { throw new Error('Couldn’t check the backend version. Check your signal and try again.'); }).finally(() => { bvSaveP = null; }));
+    e => { if (e && e.backend) throw e; throw new Error('Couldn’t check the backend version. Check your signal and try again.'); }).finally(() => { bvSaveP = null; }));   // (a refusal, e.g. this device unlinked, is said as it is: relinked)
   if (S.bv && (!fresh || S.bvLive)) return Promise.resolve(S.bv);        // fresh: one the backend answered this start, not a remembered one
   if (!fresh && +ls.get('bv3:' + S.cfg.url) >= 3) return Promise.resolve(S.bv = +ls.get('bv3:' + S.cfg.url));   // known v3+ backend: skip the round trip
   return bvP || (bvP = api('ping').catch(() => new Promise(r => setTimeout(r, 500)).then(() => api('ping'))).then(j => { S.bv = j.v || 1; S.bvLive = true; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv)); return S.bv; }).catch(() => { bvP = null; throw new Error('Couldn’t check the backend version. Check your signal and try again.'); }));
@@ -1718,9 +1720,10 @@ function pump() {
       // The note changed, a photo was added or "Read again" was tapped during the read: read it again before it can be sent.
       if ((again || more) && !S.readQ.some(j => j.id === job.id)) S.readQ.unshift({ id: job.id, opts: Object.assign({}, job.opts, more || {}) });
       // A box in the sheet: the read it was owed is done (still owed: another one follows, its photos are loading, the
-      // device isn't linked, or it couldn't reach the backend)
+      // device isn't linked — also one unlinked since, whose access code the backend refuses: relinked — or it couldn't
+      // reach the backend)
       const pb = S.boxes.get(job.id);
-      if (pb && pb.readPending && !S.readQ.some(j => j.id === job.id) && !picsWait.has(job.id) && S.cfg.url && S.cfg.token && !netFail(pb)) { delete pb.readPending; patchBox(job.id, x => { delete x.readPending; }); }
+      if (pb && pb.readPending && !S.readQ.some(j => j.id === job.id) && !picsWait.has(job.id) && S.cfg.url && S.cfg.token && !netFail(pb) && !NOT_LINKED.test(pb.readError || '')) { delete pb.readPending; patchBox(job.id, x => { delete x.readPending; }); }
       // Send was tapped before this read: read Ready, it goes now (autoSend); read Check or Error, it waits, and that is said.
       if (S.sendAfter.has(job.id) && !S.readQ.some(j => j.id === job.id)) {
         const nb = S.boxes.get(job.id), v = nb && viewStatus(nb);

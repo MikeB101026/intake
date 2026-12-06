@@ -17,7 +17,10 @@ const NAME = 'v40_rows_placed_save';
     await G.seed(t, [k]);
     await t.ev('ensurePhotos(S.boxes.get("k").photos.map(id => S.photos.get(id))).then(() => 1)');   // shot this session: in memory
     let closed = false;
-    ctl.hook = async op => { if (op === 'append' && !closed) { closed = true; await t.ev('IDB.then(d => d.close()).then(() => 1)'); } };
+    // The connection is lost and can't be opened again until the app is reopened (a lost connection that CAN be opened
+    // again is opened again and the save goes through: platform #26, v40_platform_idb_reconnect).
+    const lose = `IDB.then(d => { d.close(); indexedDB.open = () => { const r = {}; setTimeout(() => { r.error = new DOMException('Connection to Indexed Database server lost. Refresh the page to try again', 'UnknownError'); if (r.onerror) r.onerror(); }, 0); return r; }; }).then(() => 1)`;
+    ctl.hook = async op => { if (op === 'append' && !closed) { closed = true; await t.ev(lose); } };
     await t.ev('planSend([S.boxes.get("k")]).then(() => 1)'); await G.idle(t);
     const mem = await G.box(t, 'k');
     if (mem.sheetRow !== 640) throw new Error('setup: the send didn\'t place it at 640: ' + JSON.stringify(mem) + ' ' + JSON.stringify(ctl.writes));
