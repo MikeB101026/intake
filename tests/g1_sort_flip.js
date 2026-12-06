@@ -6,7 +6,13 @@ const L = require('./lib_g1.js');
 const NAME = 'g1_sort_flip';
 (async () => {
   let release; const hold = new Promise(r => { release = r; });
-  const ctl = { sortFail: true, classifyAs: { L2: 'inside' }, hook: async kind => { if (kind === 'classify') await hold; } };
+  // v40 sorts a box's photos in one batched "classify" call (not one call per photo): that first call fails (weak
+  // signal), and the read's own sort (the second classify) is the one held.
+  const ctl = { sortFail: true, n: 0, classifyAs: { L2: 'inside' }, hook: async kind => {
+    if (kind !== 'classify') return;
+    if (!ctl.n++) { await L.sleep(50); return { error: 'Claude is busy (test).' }; }
+    await hold;
+  } };
   const t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), backend: L.makeBackend(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
