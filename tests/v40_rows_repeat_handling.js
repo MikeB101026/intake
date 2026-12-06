@@ -11,10 +11,12 @@ async function start(ctl, boxes) {
     ctl.ops.push(op);
     if (op === 'ping') return { ok: true, v: 10, nextRow: ctl.next };
     if (op === 'watch') return { names: [] };
-    if (op === 'dayRows') return { rows: [] };
+    // the repeat's row 700 (another box's, no photo links) is in the day's rows once the repeat check named it: "mark as
+    // sent" reads the row at the tap
+    if (op === 'dayRows') return { rows: ctl.r700 && ctl.r700.day === body.day ? [ctl.r700.row] : [] };
     if (op === 'append') {
       const repeats = (body.rows || []).filter(r => r.cells[1] === REPEAT);
-      if (repeats.length) { const own = (body.rows || []).some(r => r.id === 'repeat-mark'); return { dupes: { [REPEAT]: 700 }, dupeInfo: { [REPEAT]: { tab: own ? 'MAIN LOG (MBS)' : 'MARC', row: 700, day: (body.rows || [])[0]?.day } }, tab: own ? 'MAIN LOG (MBS)' : 'MAIN LOG (MBS)', placed: [] }; }
+      if (repeats.length) { const own = (body.rows || []).some(r => r.id === 'repeat-mark'); if (own) ctl.r700 = { day: repeats[0].day, row: { row: 700, cells: ['OTHER CUSTOMER', REPEAT, '1', '9', 'AMAZON', 'NO INVOICE', 'OTHER THING (1 TOTAL)', ''], pics: [] } }; return { dupes: { [REPEAT]: 700 }, dupeInfo: { [REPEAT]: { tab: own ? 'MAIN LOG (MBS)' : 'MARC', row: 700, day: (body.rows || [])[0]?.day } }, tab: own ? 'MAIN LOG (MBS)' : 'MAIN LOG (MBS)', placed: [] }; }
       const placed = (body.rows || []).map(r => {
         const row = ctl.next++; ctl.sheet.set(row, { day: r.day, cells: r.cells.slice(), pics: [] }); return { id: r.id, row };
       });

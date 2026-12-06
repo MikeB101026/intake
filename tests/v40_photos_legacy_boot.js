@@ -16,10 +16,10 @@ const SH = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
   const fail = m => { ok = false; why += m + '; '; };
   try {
     const s = await P.boot(); t = s.t; const { be, ctl, day } = s;
-    const photos = [], extra = {};
+    const photos = [], extra = {}, T0 = Date.now() - 3600000;   // (v39 saved the photos a box had when it was sent: they were taken before)
     // 1) V: v39 box, photos v00..v16; v16 is its label
     const vids = Array.from({ length: 17 }, (_, i) => 'v' + String(i).padStart(2, '0'));
-    vids.forEach((id, i) => photos.push({ id, shape: i === 16 ? 'L3' : SH[i % 9], kind: i === 16 ? 'label' : 'item', box: 'V' }));
+    vids.forEach((id, i) => photos.push({ id, shape: i === 16 ? 'L3' : SH[i % 9], kind: i === 16 ? 'label' : 'item', box: 'V', t: T0 + i }));
     const V = G.sentBox({ id: 'V', day, seq: 1, sheetRow: 100, photos: vids, photosLinked: true });
     const old15 = Array.from({ length: 15 }, (_, i) => P.link('OLDV39FILE' + String(i).padStart(2, '0') + 'xxxxxxxxxx', i ? 'INSIDE ' + i : 'LABEL 1'));
     P.G6.boxRow(be.sh, 100, day, V.sentCells.slice(0, 7), old15);
@@ -56,8 +56,8 @@ const SH = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
     const Z = G.sentBox({ id: 'b-second', day, seq: 5, sheetRow: 104, photos: ['z1', 'z2'], photosLinked: true, row: { customer: 'WENDY DARLING', tracking: 'TBA555555555555' } });
     P.G6.boxRow(be.sh, 103, day, Y.sentCells.slice(0, 7), [P.link('OLDY1xxxxxxxxxxxxxxxxxx', 'LABEL 1')]);
     P.G6.boxRow(be.sh, 104, day, Z.sentCells.slice(0, 7), [P.link('OLDZ1xxxxxxxxxxxxxxxxxx', 'LABEL 1')]);
-    await P.injectP(t, [{ id: 'y1', shape: 'L1', kind: 'label', box: 'a-first' }, { id: 'y2', shape: 'B', kind: 'item', box: 'a-first' },
-      { id: 'z1', shape: 'L2', kind: 'label', box: 'b-second' }, { id: 'z2', shape: 'C', kind: 'item', box: 'b-second' }], [Y, Z]);
+    await P.injectP(t, [{ id: 'y1', shape: 'L1', kind: 'label', box: 'a-first', t: T0 }, { id: 'y2', shape: 'B', kind: 'item', box: 'a-first', t: T0 },
+      { id: 'z1', shape: 'L2', kind: 'label', box: 'b-second', t: T0 }, { id: 'z2', shape: 'C', kind: 'item', box: 'b-second', t: T0 }], [Y, Z]);
     const ping = P.hold(ctl, 'ping');
     await G.reload(t);
     await L.waitFor(t, 'S.ready && S.boxes.has("b-second")', 15000); await t.page.waitForTimeout(300);
