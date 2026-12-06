@@ -39,7 +39,8 @@ const PORT = +process.env.PORT || 10003;
     const xb = await G.box(t, 'x');
     if (ctl.sheet.get(105).cells[3] !== '8' || xb.view !== 'sent') fail(`Update: row 105 weight ${ctl.sheet.get(105).cells[3]}, card ${xb.view}, notice: ${await G.noticeText(t)}`);
     // its photos are saved again (a photo changed on the card): the backend's tracking check takes them
-    await t.ev('patchBox("x", x => { x.photosLinked = false; }).then(() => { queueLinks("x"); return 1; })'); await G.idle(t);
+    // (v40 counts the seeded v39-style links as already on Drive; drop that mark so the changed photos go up again)
+    await t.ev('patchBox("x", x => { x.photosLinked = false; delete x.legacyPhotoLinks; delete x.legacySavedCount; }).then(() => { queueLinks("x"); return 1; })'); await G.idle(t);
     if (!ctl.uploads.some(u => u.row === 105 && u.n === 2) || !(await G.box(t, 'x')).linked) fail('photos not saved to row 105: ' + JSON.stringify(ctl.uploads) + ' ' + (await G.box(t, 'x')).linkError);
     // F10 control: another phone's box goes in at 109 (not seen here yet); BOB's own row 108 is deleted by hand, so it
     // slides onto BOB's row number
