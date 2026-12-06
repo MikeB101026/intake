@@ -31,7 +31,8 @@ const PORT = +process.env.PORT || 10240;
       { id: 'y1', shape: 'L4', kind: 'label', box: 'yday' }, { id: 'y2', shape: 'B', kind: 'item', box: 'yday' }], [a, b, old, y]);
     await t.page.evaluate(() => localStorage.setItem('autoSend', '0'));
     await G.reload(t);
-    await L.waitFor(t, 'S.boxes.size === 4', 10000);
+    // (the old box's day is synced too, its photos waiting: row 50, another package, may come in as that day's card)
+    await L.waitFor(t, "['ta', 'tb', 'old', 'yday'].every(id => S.boxes.has(id))", 10000);
     await t.page.waitForTimeout(1500); await G.idle(t, 60000);
     if (!/no longer holds this box/.test(await t.ev('S.boxes.get("old").linkError || ""'))) throw new Error('setup: the old box\'s save wasn\'t refused');
     if ((await t.ev('viewStatus(S.boxes.get("yday"))')) !== 'check' || (await t.ev('S.day')) !== TD) throw new Error('setup: yesterday\'s box / day on screen');
