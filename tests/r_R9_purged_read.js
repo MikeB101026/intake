@@ -9,8 +9,16 @@ const L = require('./lib_g1.js');
 const NAME = 'r_R9_purged_read';
 const PORT = +process.env.PORT || 10400;
 (async () => {
-  const ctl = {};
-  const t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), port: PORT, backend: L.makeBackend(ctl) });
+  const ctl = {}, base = L.makeBackend(ctl);
+  // v40 clears only photos whose Drive file is confirmed: the photo save answers with each saved file (backend v11 shape).
+  let nFile = 0;
+  const backend = async (op, body, calls) => {
+    const r = await base(op, body, calls);
+    if (op !== 'photos' || !r || r === 'ABORT' || r.error) return r;
+    const saved = (body.photos || []).map(p => { const id = `R9drive${String(++nFile).padStart(4, '0')}xxxxxxxxxxxxxxxx`; return { label: p.label, id, url: `https://drive.google.com/file/d/${id}/view` }; });
+    return Object.assign({}, r, { links: saved.slice(0, 15), saved });
+  };
+  const t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), port: PORT, backend });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
   const MSG = /its photos were cleared from this phone, so it isn’t read again — type what the photo adds into Contents\./;

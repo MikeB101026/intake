@@ -848,7 +848,7 @@ async function post(url, body) {
   } catch (e) { throw new Error('No connection to the backend. Check your signal and try again.'); }
   let j;
   try { j = await r.json(); } catch (e) { throw new Error('The backend address doesn’t look right (Settings).'); }
-  if (j.error) throw new Error(j.error);
+  if (j.error) { const e = new Error(j.error); e.backend = true; throw e; }   // the backend answered: no signal won't fix it
   return j;
 }
 /* Picture sizes per job (smaller = faster): labels 1568 px (Claude's full detail), contents 800 px, sorting 512 px. */
@@ -1219,7 +1219,7 @@ $('#camDone').addEventListener('click', () => {
   const target = CAM.target;
   afterPhotos(() => {
     closeCamera(); render(); camLinks(target);
-    if (target) { flushSort(target, true); releaseCurrent(target); queueRead(target, { waiting: true }); }   // + Camera on a box: DONE finishes its sort and read
+    if (target) { flushSort(target, true); releaseCurrent(target); readAdded(target, { waiting: true }); }   // + Camera on a box: DONE finishes its sort and read
     else finishCurrent();
     camLostNotice();
   });
@@ -1442,8 +1442,18 @@ async function attachToBox(boxId, photos) {
     S.boxes.set(boxId, next); trkIdx = null; paceDirty(); render();
     // + Camera on a sent box: its shots go to Drive together at DONE, not one save per shot
     if (next.sheetRow && fresh.length && !(CAM.target === boxId && !$('#cam').hidden)) queueLinks(boxId);
-    if (next.sheetRow && next.photosPurged && photos.length) notice(`Box #${next.seq}: its photos were cleared from this phone, so it isn’t read again — type what the photo adds into Contents.`, true);
+    // A photo for a box in the sheet (not while the camera is open on its card: DONE reads it) is read with it.
+    if (next.sheetRow && photos.length && !next.imported && !(CAM.stream && CAM.target === boxId)) readAdded(boxId);
+    else if (next.sheetRow && next.photosPurged && photos.length) readAdded(boxId);
   });
+}
+/* A photo came into a finished box: it is read with it — but not a box in the sheet whose photos were cleared from this
+   phone (a read of what is left would put only the new photo's lines over the row's contents): said, so what it adds is
+   typed in by hand. Read again still reads it. */
+function readAdded(id, opts) {
+  const b = S.boxes.get(id);
+  if (b && b.sheetRow && b.photosPurged) notice(`Box #${b.seq}: its photos were cleared from this phone, so it isn’t read again — type what the photo adds into Contents.`, true);
+  else queueRead(id, opts);
 }
 let sorting = false;
 async function sortPending() {
@@ -1814,9 +1824,10 @@ function dupesOf(b) {
   return (trkIdx.get(t) || []).filter(o => o.id !== b.id);
 }
 function watchHits(b) {
-  if (!Array.isArray(S.watch) || !b.row.customer) return [];
+  const wl = Array.isArray(S.watch) ? S.watch : keptWatch();   // not loaded (no signal, Google busy): the last list this phone had
+  if (!wl || !b.row.customer) return [];
   const toks = new Set(caps(b.row.customer).split(/[^A-Z0-9]+/).filter(Boolean));
-  return S.watch.filter(w => w.alts.some(alt => alt.length >= 2 ? alt.every(t => toks.has(t)) : (alt.length === 1 && toks.size === 1 && toks.has(alt[0])))).map(w => w.note);
+  return wl.filter(w => w.alts.some(alt => alt.length >= 2 ? alt.every(t => toks.has(t)) : (alt.length === 1 && toks.size === 1 && toks.has(alt[0])))).map(w => w.note);
 }
 function reasons(b) {
   const r = [], row = b.row;
@@ -1880,10 +1891,26 @@ const watchAgain = () => {
 };
 setInterval(watchAgain, 30000);
 window.addEventListener('online', watchAgain);
+/* The last list that loaded is kept on the phone, per backend: while a fresh one can't load, the cards still show their
+   WATCH LIST warnings from it (nothing goes in by itself meanwhile all the same — see autoSend). */
+const watchKey = () => 'watchNames:' + S.cfg.url;
+let keptW = null, keptFor = null;
+function keptWatch() {                               // null: this phone never loaded one from this backend
+  if (keptFor !== watchKey()) { keptFor = watchKey(); keptW = null; try { const n = JSON.parse(ls.get(keptFor) || 'null'); if (Array.isArray(n)) keptW = parseWatch(n); } catch (e) {} }
+  return keptW;
+}
 async function loadWatchNow() {
   try {
   const j = await api('watch');
-  S.watch = (j.names || []).map(s => {
+  S.watch = parseWatch(j.names);
+  ls.set(watchKey(), JSON.stringify(j.names || [])); keptFor = null;   // kept for when it can't load (keptWatch)
+  S.watchFailed = false;
+  if ($('#notice').textContent.startsWith('Watch list not loaded.')) notice(null);
+  render(); autoSend(); return true;
+  } catch (e) { S.watch = null; S.watchFailed = true; notice('Watch list not loaded. Auto-send is paused until it loads.', true); render(); return false; }
+}
+function parseWatch(names) {
+  return (names || []).map(s => {
     const i = s.lastIndexOf('(');
     const name = caps(i > 0 ? s.slice(0, i) : s), note = i > 0 ? caps(s.slice(i + 1).replace(/\)\s*$/, '')).replace(/!+/g, '').trim() : '';
     const plain = name.replace(/\([^)]*\)/g, ' ');
@@ -1893,10 +1920,6 @@ async function loadWatchNow() {
     const alts = [...parts.map(p => p.split(/\s+/).length === 1 && parts.length > 1 ? p + ' ' + surname : p), ...inner].map(a => caps(a).split(/[^A-Z0-9]+/).filter(Boolean)).filter(a => a.length);
     return { name, note: note ? 'WATCH LIST: ' + note : 'ON WATCH LIST', alts };
   });
-  S.watchFailed = false;
-  if ($('#notice').textContent.startsWith('Watch list not loaded.')) notice(null);
-  render(); autoSend(); return true;
-  } catch (e) { S.watch = null; S.watchFailed = true; notice('Watch list not loaded. Auto-send is paused until it loads.', true); render(); return false; }
 }
 setInterval(() => { if (S.cfg.url) loadWatch(); }, 180000);
 
@@ -2104,8 +2127,19 @@ async function finishSend(list, placed, nextRow, rows) {
 }
 /* Photos → Drive folder, private links in AV–BJ of the box's row (labels first, then inside; max 15).
    Runs by itself after every send, one box at a time, and retries on its own — nothing to tap. */
-const LINK = { q: [], running: false };
+const LINK = { q: [], running: false, cur: null };
 function queueLinks(id) { if (!LINK.q.includes(id)) LINK.q.push(id); runLinks(); }
+function linkFresh(x) { delete x.linkErrAt; delete x.linkFails; delete x.linkRefused; }
+/* Photos that didn't save go again by themselves, for every day: with the 30-s sync, waiting twice as long after each
+   try that failed (2, 4, 8 … minutes, at most an hour), and at start-up and when the phone is back online (force: now) —
+   that only after a lost connection: a save the backend refused (its row moved, Drive full) keeps its wait. */
+function retryLinks(force) {
+  if (!S.cfg.url || !S.cfg.token) return;
+  for (const b of allBoxes()) if (b.sheetRow && !b.photosLinked && !b.wrongRow && b.photos.length && !LINK.q.includes(b.id) && LINK.cur !== b.id && !(CAM.stream && CAM.target === b.id)) {
+    const wait = Math.min(3600000, 120000 * 2 ** Math.min(5, Math.max(0, (b.linkFails || 1) - 1)));
+    if (!b.linkErrAt || (force && !b.linkRefused) || Date.now() - b.linkErrAt >= wait) queueLinks(b.id);
+  }
+}
 async function runLinks() {
   if (LINK.running) return;
   LINK.running = true;
@@ -2113,18 +2147,24 @@ async function runLinks() {
     while (LINK.q.length) {
       const id = LINK.q.shift(), b = S.boxes.get(id);
       if (!b || !b.sheetRow || b.photosLinked) continue;
-      const failed = !!b.linkError;                         // it failed before: one quiet try (start-up, the sync, back online)
+      // Up to 4 tries; a box that already failed gets one try each time it comes round (retryLinks), so a row that keeps
+      // failing never holds up the boxes behind it. The red notice is said once, not every time.
+      const first = !b.linkError;
       let err = null;
-      for (const wait of failed ? [0] : [0, 2000, 6000, 15000]) {           // up to 4 tries, then the app keeps trying by itself
+      LINK.cur = id;
+      for (const wait of first ? [0, 2000, 6000, 15000] : [0]) {
         if (wait) await new Promise(r => setTimeout(r, wait));
         try { await linkPhotos(S.boxes.get(id)); err = null; break; } catch (e) { err = e; }
       }
-      if (err) { await patchBox(id, x => { x.linkError = err.message; x.linkErrAt = Date.now(); x.linkFails = (x.linkFails || 0) + 1; }); if (!failed) notice(`Row ${b.sheetRow} is in the sheet, but its photos didn’t save (${err.message}). The app tries again by itself (or tap “Save photos” at the bottom).`, true); }
+      LINK.cur = null;
+      if (!err && (S.boxes.get(id) || {}).imported && S.boxes.get(id).photosLinked) await patchBox(id, x => { x.picsAt = Date.now(); });
+      if (err) {
+        await patchBox(id, x => { x.linkError = err.message; x.linkErrAt = Date.now(); x.linkFails = (x.linkFails || 0) + 1; x.linkRefused = !!err.backend; });
+        if (first) notice(`Row ${b.sheetRow} is in the sheet, but its photos didn’t save (${err.message}). The app tries again by itself (or tap “Save photos” at the bottom).`, true);
+      }
     }
-  } finally { LINK.running = false; render(); }
+  } finally { LINK.running = false; LINK.cur = null; render(); }
 }
-/* A box that failed waits 2 minutes between tries (checked with the 30-s sync), on every day. */
-function retryLinks() { for (const b of allBoxes()) if (b.sheetRow && !b.photosLinked && b.linkError && b.photos.length && Date.now() - (b.linkErrAt || 0) >= 120000) queueLinks(b.id); }
 /* Drive photos of another phone's row that aren't on this phone (cleared, or never loaded). */
 const picsNotHere = b => (b.pics || []).filter(pic => !(b.photos || []).some(id => (S.photos.get(id) || {}).driveId === pic.id));
 async function picsHere(id) {
@@ -2146,7 +2186,7 @@ async function linkPhotos(b) {
     if (picsNotHere(b).length) throw new Error('some of its photos haven’t loaded from Drive yet');
   }
   if (!append && !b.imported && b.photosPurged) {            // cleared by the purge: AV–BJ still holds those, the new ones stay here
-    await patchBox(b.id, x => { x.photosLinked = true; x.linkedBv = version; delete x.linkError; delete x.linkErrAt; delete x.linkFails; });
+    await patchBox(b.id, x => { x.photosLinked = true; x.linkedBv = version; delete x.linkError; linkFresh(x); });
     return;
   }
   const row = +b.sheetRow, ids = b.photos.slice();
@@ -2156,7 +2196,7 @@ async function linkPhotos(b) {
   const ph = await ensurePhotos(want);
   if (!append && ph.length < want.length) throw new Error('some of its photos couldn’t be opened on this phone');
   const ordered = [...ph.filter(p => p.kind === 'label'), ...ph.filter(p => p.kind !== 'label')];
-  if (!ordered.length) { await patchBox(b.id, x => { if (+x.sheetRow === row) { x.photosLinked = true; delete x.linkError; delete x.linkErrAt; delete x.linkFails; } }); return; }
+  if (!ordered.length) { await patchBox(b.id, x => { if (+x.sheetRow === row) { x.photosLinked = true; delete x.linkError; linkFresh(x); } }); return; }
   S.linking = b.id; render();
   try {
     let nl = linked.filter(p => p.kind === 'label').length, ni = linked.filter(p => p.kind !== 'label').length;
@@ -2192,7 +2232,7 @@ async function linkPhotos(b) {
         x.pics = append ? [...(x.pics || []), ...newPics] : newPics;
         x.picsDone = [...new Set([...(x.picsDone || []), ...newPics.map(p => p.id)])];
       }
-      delete x.linkError; delete x.linkErrAt; delete x.linkFails;
+      delete x.linkError; linkFresh(x);
     });
     if (pending) queueLinks(b.id);
     if (exact) for (const p of ph) { B64.delete(p.blob); CROPS.delete(p.blob); }      // free memory only after exact Drive ids arrive
@@ -2259,10 +2299,9 @@ async function syncDay() {
   if (syncBusy || S.busy || document.hidden || !S.cfg.url || !S.cfg.token) return;
   syncBusy = true;
   const day = S.day;
-  retryLinks();
   try {
     // from (backend v10): the first row the backend looked at. A row above it was not looked at: neither seen nor missing.
-    const { rows = [], tab, from = 0 } = await api('dayRows', { day });
+    const asked = Date.now(), { rows = [], tab, from = 0 } = await api('dayRows', { day });
     if (S.busy || S.sending.size) return;                 // a send is on its way: the next round sees its row with its box
     const gone = new Set(goneRows());
     const key = c => trkId(String((c || [])[1] ?? ''));
@@ -2272,13 +2311,14 @@ async function syncDay() {
     const holds = b => { const h = at.get(+b.sheetRow); return h ? key(h.cells) === key(b.sentCells) : null; };   // null: no row of the day there
     // A row deleted or inserted by hand moves every row below it: a box follows its tracking to where its row is now —
     // only to a row holding exactly what it sent, and never to one another box here holds with that tracking. One number
-    // on two rows (pallets of one BOL): it didn't move, that row is the other box's.
+    // on two rows (pallets of one BOL): it didn't move, that row is the other box's. Photos the backend refused at the
+    // old row go again there at once (retryLinks below).
     for (const b of allBoxes().filter(x => x.day === day && x.sheetRow && x.sentCells && !unseen(x))) {
       const k = key(b.sentCells), to = k && once.get(k);
       if (!to || +to.row === +b.sheetRow || holds(b) === true) continue;
       if (!sameCells(asSent(to.cells, day), b.sentCells)) continue;
       if (allBoxes().some(o => o.id !== b.id && +o.sheetRow === +to.row && holds(o) === true)) continue;
-      await patchBox(b.id, x => { x.sheetRow = +to.row; x.wrongRow = false; delete x.linkError; });   // (its links moved with it)
+      await patchBox(b.id, x => { x.sheetRow = +to.row; x.wrongRow = false; delete x.linkError; linkFresh(x); });   // (its links moved with it)
     }
     // A box here whose row moved but can't be told apart yet (its tracking is on two of the day's rows): neither row
     // comes back as a new card.
@@ -2303,7 +2343,9 @@ async function syncDay() {
           if (x.sentCells) FIELDS.forEach((f, i) => { if (f !== 'contents' && norm(sc[i]) !== norm(x.sentCells[i])) (x.edited = x.edited || {})[f] = true; });
           x.row = row; x.sentCells = sc; x.proof = proofFrom(row);
         });
-        if (mine.imported && JSON.stringify(mine.pics || []) !== JSON.stringify(r.pics || [])) await patchBox(mine.id, x => { x.pics = r.pics || []; });
+        // Another phone's box takes its row's links (see takePics) — not while this phone saves them (its own new links
+        // come with the reply), nor from a reply asked for before its last save, nor while the card is busy: next round.
+        if (mine.imported && S.linking !== mine.id && LINK.cur !== mine.id && !picsBusy(mine.id) && !(mine.picsAt > asked) && JSON.stringify(mine.pics || []) !== JSON.stringify(r.pics || [])) await takePics(mine.id, r.pics || [], asked);
         continue;
       }
       if (gone.has(String(r.row)) || (k && gone.has(day + '|' + k))) continue;   // deleted on this phone (by row number before v40)
@@ -2334,9 +2376,7 @@ async function syncDay() {
       }
     }
     for (const id of S.expanded) { const b = S.boxes.get(id); if (b) loadPics(b); }
-    // Photos that didn't save go again with the sync, after the links just taken: 2, 4, 8 … minutes apart (at most an hour).
-    for (const b of allBoxes()) if (b.sheetRow && !b.photosLinked && b.linkError && b.photos.length && !LINK.q.includes(b.id) && S.linking !== b.id
-      && Date.now() - (b.linkErrAt || 0) >= Math.min(3600000, 120000 * 2 ** Math.min(5, Math.max(0, (b.linkFails || 1) - 1)))) queueLinks(b.id);
+    retryLinks();                                         // the backend answers: photos that didn't save go again
   } catch (e) { /* no connection or an older backend: the device's own boxes still work */ }
   finally { syncBusy = false; }
 }
@@ -2344,6 +2384,21 @@ async function syncDay() {
 /* Returns the download still running for that box (a read of the box waits for it). */
 const picsLoading = new Map(), picsWait = new Map();   // picsWait: box id -> the read asked for while its photos load
 const picsMissing = b => !!b.imported && !picsOff && (b.pics || []).some(p => !(b.picsDone || []).includes(p.id));
+/* Another phone's box takes the links its row holds now (at: when they were asked for). Every save makes new Drive
+   files, so the copies this phone loaded of links that are gone leave the card (its own shots stay) and the row's
+   photos load again, each once — never while the card is being read, its photos load or one is open in the viewer. */
+const picsBusy = id => S.active.has(id) || picsLoading.has(id) || !!(S.lb && S.lb.box === id);
+async function takePics(id, pics, at) {
+  const b = S.boxes.get(id); if (!b) return;
+  const want = new Set(pics.map(p => p.id));
+  const old = b.photos.filter(pid => { const p = S.photos.get(pid); return !!p && p.src === 'drive' && !want.has(p.driveId); });
+  await patchBox(id, x => {
+    x.pics = pics; x.photos = x.photos.filter(pid => !old.includes(pid)); if (at) x.picsAt = at;
+    x.picsDone = [...new Set(x.photos.map(pid => (S.photos.get(pid) || {}).driveId).filter(d => want.has(d)))];
+  });
+  for (const pid of old) if (!allBoxes().some(o => o.photos.includes(pid))) await dropPhoto(pid).catch(() => {});
+  render();
+}
 function loadPics(b) {
   if (!b.imported || picsOff) return Promise.resolve();
   if (picsLoading.has(b.id)) return picsLoading.get(b.id);
@@ -2354,11 +2409,16 @@ function loadPics(b) {
     await null;                                      // listed as running before it starts
     try {
       for (const pic of want) {
+        // The row's links changed meanwhile (takePics): one that is gone isn't loaded, or leaves again once it is.
+        const linked = () => { const x = S.boxes.get(b.id); return !!x && (x.pics || []).some(q => q.id === pic.id) && !(x.picsDone || []).includes(pic.id); };
+        if (!linked()) continue;
         const j = await api('photoGet', { id: pic.id });
         const bytes = Uint8Array.from(atob(j.b64), c => c.charCodeAt(0));
         const { blob, w, h } = await scaleTo(new Blob([bytes], { type: 'image/jpeg' }), 2400, 0.92);
+        if (!linked()) continue;
         const p = { id: uid(), t: Date.now(), blob, w, h, split: false, box: b.id, kind: /LABEL/i.test(pic.label) ? 'label' : 'item', src: 'drive', driveId: pic.id };
         await attachToBox(b.id, [p]);
+        if (!linked()) { await patchBox(b.id, x => { x.photos = x.photos.filter(pid => pid !== p.id); }); await dropPhoto(p.id).catch(() => {}); continue; }
         await patchBox(b.id, x => { x.picsDone = [...(x.picsDone || []), pic.id]; });
       }
     } catch (e) { if (/Unknown request/.test(e.message)) picsOff = true; }
@@ -2694,6 +2754,9 @@ function renderBar() {
   btn.dataset.mode = mode; btn.dataset.day = away ? away.day : '';
   // Ready boxes that would go by themselves, but the watch list couldn't load yet: the bar says why they wait (autoSend).
   $('#watchMsg').hidden = !(mode === 'send' && S.autoSend && !Array.isArray(S.watch) && S.watchFailed && S.cfg.url && S.cfg.token);
+  // and whether their names were checked (against the last list this phone had) or can't be
+  if (!$('#watchMsg').hidden) $('#watchMsg').textContent = keptWatch() ? 'Watch list not loaded — names checked against the last one this phone had. Boxes wait for you to tap Send'
+    : 'Watch list not loaded — names can’t be checked: check them before you tap Send';
 }
 const bottomBar = $('.bar');
 const sizeBottomBar = () => document.documentElement.style.setProperty('--bar-gap', `${Math.ceil(bottomBar.getBoundingClientRect().height)}px`);
@@ -2868,13 +2931,14 @@ document.addEventListener('change', e => {
     patchBox(id, x => { x.note = v.trim(); });
     const ta = $('#curNote');                        // the box in progress: its note box shows the card's note at once
     if (id === S.current && ta.dataset.box === id) { ta.value = v.trim(); ta.dataset.dirty = ''; }
-    if (b && b.sheetRow && (b.photosPurged || !b.photos.length) && (b.note || '') !== was) {
+    const changed = v.trim() !== was;                // (b is the box from before the patch above: compare the typed note)
+    if (b && b.sheetRow && (b.photosPurged || !b.photos.length) && changed) {
       const why = b.photosPurged ? `Box #${b.seq}: its photos were cleared from this phone` : b.imported ? `Box #${b.seq} is another phone’s box` : `Box #${b.seq} has no photos on this phone`;
       notice(`${why}, so it isn’t read again — type what the note adds into Contents.`, true);
     }
     // A box not in the sheet yet is read again with the new note (a box being read right now is read again
     // as soon as it finishes; the box in progress gets it when you tap Finish; a box being sent keeps its row).
-    if (b && (b.note || '') !== was && b.photos.length && b.id !== S.current && !S.sending.has(id)) queueRead(id, { noteOnly: !!b.sheetRow });
+    if (b && changed && b.photos.length && b.id !== S.current && !S.sending.has(id)) queueRead(id, { noteOnly: !!b.sheetRow });
     return;
   }
   v = normalField(field, v);
@@ -2931,7 +2995,7 @@ $('#lbMoveBtn').addEventListener('click', async () => {
   await patchBox(to, b => { b.photos.push(pid); b.ok = false; });
   relinkAfterEdit(box); relinkAfterEdit(to);
   if (S.boxes.get(box).photos.length) queueRead(box);
-  queueRead(to);
+  readAdded(to);
 });
 $('#lbKind').addEventListener('click', async () => {
   if (!S.lb || !S.lb.box) return;
@@ -3207,7 +3271,8 @@ async function markOldPurges() {
         } else if (S.bv >= 11 && (b.linkedBv || 10) < 11) { b.photosLinked = false; await putBox(b); }
         else if (!b.linkedBv) { b.linkedBv = S.bv; await putBox(b); }
       }
-      allBoxes().filter(b => b.sheetRow && !b.photosLinked && b.photos.length).forEach(b => queueLinks(b.id));   // one that failed before: one quiet try
+      allBoxes().filter(b => b.sheetRow && !b.photosLinked && b.photos.length && !b.linkError).forEach(b => queueLinks(b.id));
+      retryLinks(true);                                 // and those that failed before, unless the backend refused them lately
     }).catch(() => {});                                // which tab this device logs into (it can be changed from another phone)
     loadWatch().catch(() => {});
     // Reads cut off when the app was closed pick up again by themselves, in box order.
@@ -3220,7 +3285,8 @@ async function markOldPurges() {
   // notice is the one left on screen).
   try { retireOld(); } catch (e) {}
   window.addEventListener('online', () => {
-    for (const b of allBoxes()) if (b.sheetRow && b.photos.length && !b.photosLinked) queueLinks(b.id);
+    for (const b of allBoxes()) if (b.sheetRow && b.photos.length && !b.photosLinked && !b.linkError) queueLinks(b.id);
+    retryLinks(true);                                   // a save the backend refused keeps its wait
     for (const b of (S.resume || []).filter(x => !x.sheetRow && x.photos.length)) queueRead(b.id);
     autoSend();
   });

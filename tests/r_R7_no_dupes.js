@@ -73,7 +73,7 @@ const PORT = +process.env.PORT || 10220;
     const pid = await A.ev(`S.boxes.get(${JSON.stringify(c2.a)}).photos.find(id => { const p = S.photos.get(id); return p && Math.abs(p.h / p.w - ${L.SHAPES.E}) < 0.004; })`);
     if (!pid) throw new Error('setup: photo E not found on A');
     await A.ev(`openLb(${JSON.stringify(pid)})`);
-    await A.page.click('#lbDel');
+    await A.page.click('#lbDel'); await A.page.click('#lbDel');               // v40: "Tap again to remove"
     await A.page.waitForTimeout(500); await G.idle(A, 60000);
     if (linked(101) !== 'C,D,L2') throw new Error('setup: row 101 after A removed E ' + linked(101));
     await syncB();
