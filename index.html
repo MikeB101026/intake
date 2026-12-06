@@ -543,7 +543,7 @@ async function tx(store, mode, fn) {
   return new Promise((res, rej) => {
     const t = d.transaction(store, mode), s = t.objectStore(store);
     let out;
-    Promise.resolve(fn(s)).then(v => { out = v; });
+    Promise.resolve(fn(s)).then(v => { out = v; }, e => { try { t.abort(); } catch (x) {} rej(e); });   // a refused write (phone full) fails the save
     t.oncomplete = () => res(out);
     t.onerror = () => rej(t.error);
     t.onabort = () => rej(t.error);
@@ -552,7 +552,7 @@ async function tx(store, mode, fn) {
 const reqP = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 const putPhoto = p => tx('photos', 'readwrite', s => new Promise((resolve, reject) => {
   const r = s.get(p.id);
-  r.onsuccess = () => { const old = r.result; if (!p.blob && !old) return resolve(); s.put(old && !p.blob ? Object.assign({}, old, p, { blob: old.blob }) : p); resolve(); };
+  r.onsuccess = () => { const old = r.result; if (!p.blob && !old) return resolve(); try { s.put(old && !p.blob ? Object.assign({}, old, p, { blob: old.blob }) : p); resolve(); } catch (e) { reject(e); } };
   r.onerror = () => reject(r.error);
 }));
 const delPhoto = id => tx('photos', 'readwrite', s => { s.delete(id); });
@@ -576,10 +576,11 @@ async function withBoxWrite(id, job) {
 function putPhotoAndBox(p, b) {
   return idb().then(d => new Promise((res, rej) => {
     const t = d.transaction(['photos', 'boxes'], 'readwrite');
-    const ps = t.objectStore('photos'), r = ps.get(p.id);
-    r.onsuccess = () => { if (!p.blob && !r.result) return; ps.put(r.result && !p.blob ? Object.assign({}, r.result, p, { blob: r.result.blob }) : p); };
-    t.objectStore('boxes').put(b);
-    t.oncomplete = () => res(); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+    const ps = t.objectStore('photos'), r = ps.get(p.id); let err = null;
+    const fail = e => { err = e; try { t.abort(); } catch (x) {} };   // phone full: the photo and its box list are both left as they were
+    r.onsuccess = () => { if (!p.blob && !r.result) return; try { ps.put(r.result && !p.blob ? Object.assign({}, r.result, p, { blob: r.result.blob }) : p); } catch (e) { fail(e); } };
+    try { t.objectStore('boxes').put(b); } catch (e) { fail(e); }
+    t.oncomplete = () => res(); t.onerror = () => rej(err || t.error); t.onabort = () => rej(err || t.error);
   }));
 }
 
@@ -965,7 +966,7 @@ async function openCamera(targetBoxId) {
   await READY;
   const openId = ++CAM.openId;
   CAM.target = targetBoxId || null; CAM.split = false; CAM.n = 0;
-  CAM.boxNo = 1;
+  CAM.boxNo = 1; CAM.lost = 0; CAM.lostFull = false; CAM.slowRun = 0; clearTimeout(CAM.msgT);
   $('#cam').hidden = false; $('#camStrip').innerHTML = ''; $('#camCount').textContent = '0';
   $('#camBox').textContent = targetBoxId ? `BOX #${S.boxes.get(targetBoxId)?.seq || ''}` : 'BOX 1';
   $('#newBoxBtn').hidden = !!targetBoxId;
@@ -1014,42 +1015,77 @@ function closeCamera() {
 /* Each shot is a real camera photo (full resolution, the phone's own focus, sharpening and noise
    cleanup), not a frame of the live preview, which is small and grainy. Shots are taken one after
    another so fast tapping can't make the camera refuse; if a still takes too long or fails, the
-   preview frame is used for that one shot instead. */
+   preview frame copied AT THE TAP is used for that one shot instead (never a frame from seconds later,
+   when the lens is already on the next package). */
 CAM.stillQ = Promise.resolve();
-function grab() {
+function grab(snap, tapAt) {
   const job = CAM.stillQ.then(async () => {
-    if (S.sharp && CAM.ic && CAM.track && CAM.track.readyState === 'live') {
+    // A still that would only start 3 s after its tap (stuck behind a slow one) would show wherever the lens is now.
+    if (S.sharp && CAM.ic && CAM.track && CAM.track.readyState === 'live' && performance.now() - tapAt < 3000) {
+      const ic = CAM.ic, track = CAM.track; let still = null;
       try {
         const ps = Object.assign({}, CAM.photoSettings || {});
         if ((CAM.fillModes || []).includes('off') && !CAM.torch) ps.fillLightMode = 'off';
-        const still = CAM.ic.takePhoto(Object.keys(ps).length ? ps : undefined);
+        still = ic.takePhoto(Object.keys(ps).length ? ps : undefined);
         const blob = await Promise.race([still, new Promise((_, rej) => setTimeout(() => rej(new Error('slow')), 3000))]);
-        if (blob && blob.size) return blob;
-      } catch (e) {}
+        if (blob && blob.size) { CAM.slowRun = 0; snap.then(bm => bm && bm.close && bm.close()); return blob; }
+      } catch (e) {
+        // The camera is stuck: preview frames, at once. After one slow still the camera's own photos come back as soon as
+        // that still is in (one slow first photo never turns a whole session into preview frames); after two slow
+        // stills in a row, preview frames until the camera is opened again (each slow one freezes the preview).
+        if (e && e.message === 'slow' && CAM.ic === ic) {
+          CAM.ic = null;
+          if (++CAM.slowRun < 2) still.then(b => { if (b && b.size && !CAM.ic && CAM.track === track && track.readyState === 'live') CAM.ic = ic; }, () => {});
+        }
+      }
     }
-    return frameGrab();
+    return frameGrab(await snap);
   });
   CAM.stillQ = job.catch(() => {});
   return job;
 }
-function frameGrab() {
+function frameGrab(bm) {                                // the frame copied at the tap (without one: the preview as it is now)
   const v = $('#video');
-  if (!CAM.stream || !CAM.track || CAM.track.readyState !== 'live' || !v.videoWidth || v.readyState < 2) throw new Error('camera paused');
-  const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
-  c.getContext('2d').drawImage(v, 0, 0);
+  if (!bm && (!CAM.stream || !CAM.track || CAM.track.readyState !== 'live' || !v.videoWidth || v.readyState < 2)) throw new Error('camera paused');
+  const w = bm ? bm.width : v.videoWidth, h = bm ? bm.height : v.videoHeight;
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  c.getContext('2d').drawImage(bm || v, 0, 0);
+  if (bm && bm.close) bm.close();
   const data = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
   let light = 0; for (let i = 0; i < data.length; i += 16) light += (data[i] * 3 + data[i + 1] * 6 + data[i + 2]) / 10;
   if (light / (data.length / 16) < 5) throw new Error('camera preview is black');
   return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('frame')), 'image/jpeg', 0.92));
 }
+/* A shot that couldn't be saved is never dropped quietly: the camera says so at once (with an error buzz), and the
+   main screen says it again when the camera closes. */
+const isFull = e => !!e && (e.name === 'QuotaExceededError' || /quota/i.test(e.message || ''));   // the phone's storage for the app is full
+function camLost(e) {
+  const full = isFull(e), m = $('#camMsg'), txt = full ? 'Phone storage is full — that photo was NOT saved. Settings → Delete photos of boxes already in the sheet.' : 'That photo was NOT saved — take it again';
+  CAM.lost = (CAM.lost || 0) + 1; if (full) CAM.lostFull = true;
+  m.textContent = txt; m.hidden = false;
+  clearTimeout(CAM.msgT); CAM.msgT = setTimeout(() => { if (m.textContent === txt) m.hidden = true; }, 5000);
+  try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (e2) {}
+}
+function camLostNotice() {
+  const n = CAM.lost; if (!n) return;
+  CAM.lost = 0;
+  notice(CAM.lostFull ? `Phone storage is full — ${n} camera photo${n === 1 ? ' was' : 's were'} NOT saved. Settings → Delete photos of boxes already in the sheet.`
+    : `${n} camera photo${n === 1 ? ' was' : 's were'} NOT saved — take ${n === 1 ? 'it' : 'them'} again.`, true);
+}
 function shoot() {
+  const v = $('#video');
   if (!CAM.stream) return;
-  const t = Date.now(), split = CAM.split; CAM.split = false;
+  const t = Date.now(), tapAt = performance.now(), split = CAM.split; CAM.split = false;
   const f = $('#flash'); f.classList.add('go'); requestAnimationFrame(() => requestAnimationFrame(() => f.classList.remove('go')));
   try { navigator.vibrate && navigator.vibrate(20); } catch (e) {}
+  const k = Math.min(1, 2400 / Math.max(v.videoWidth || 1, v.videoHeight || 1));   // the preview as it is at this tap (at most photo size)
+  let setSnap; const snap = new Promise(r => { setSnap = r; });
   CAM.n++; $('#camCount').textContent = String(CAM.n);
   const slot = document.createElement('span'); slot.className = 'thumb'; $('#camStrip').append(slot); slot.scrollIntoView({ inline: 'end' });
-  const raw = grab();                                   // grab this frame now; store it in the background
+  const raw = grab(snap, tapAt);                        // the still now (or the frame from the tap); stored in the background
+  // The copy of the preview (used only if the still is late) is made once the still has been asked for, so it never
+  // holds the still up, and still in this tap, so it is this tap's frame. It always settles (no copy: the preview then).
+  queueMicrotask(() => { try { if (!v.videoWidth) throw new Error('no frame'); createImageBitmap(v, k < 1 ? { resizeWidth: Math.round(v.videoWidth * k), resizeHeight: Math.round(v.videoHeight * k), resizeQuality: 'low' } : undefined).then(setSnap, () => setSnap(null)); } catch (e) { setSnap(null); } });
   CAM.queue = CAM.queue.then(async () => {
     try {
       const { blob, w, h } = await scaleTo(await raw, 2400, 0.9);
@@ -1059,7 +1095,7 @@ function shoot() {
       slot.innerHTML = `<img src="${esc(photoUrl(p.id))}" alt="">` + (split ? '<span class="tag cut">NEW</span>' : '');
       preSort(p);                                             // Claude tags it label / inside right away
       camBoxLabel();
-    } catch (e) { slot.remove(); CAM.n--; $('#camCount').textContent = String(CAM.n); notice('Photo NOT saved: phone storage full? Take it again.', true); }
+    } catch (e) { slot.remove(); CAM.n--; $('#camCount').textContent = String(CAM.n); camLost(e); }
   });
 }
 /* ONE BOX AT A TIME: every photo goes into the current box, label and contents in any order.
@@ -1088,7 +1124,8 @@ function finishCurrent() {
   const b = S.current && S.boxes.get(S.current);
   if (b) flushSort(b.id, true);
   if (b && b.photos.length && !b.sheetRow) queueRead(b.id, { waiting: true });
-  S.current = null; ls.set('curBox', '');
+  // An empty box (its photos were not saved: phone full) stays in progress, so NEXT BOX never leaves empty cards behind.
+  if (!(b && !b.photos.length && !b.note && !b.sheetRow && b.day === TODAY())) { S.current = null; ls.set('curBox', ''); }
   render(); camBoxLabel();
 }
 /* "Tell Claude about this box" on the box in progress. The note is the box's b.note (the same as "Note for Claude"
@@ -1136,12 +1173,13 @@ $('#torchBtn').addEventListener('click', async () => {
   CAM.torch = !CAM.torch;
   try { await CAM.track.applyConstraints({ advanced: [{ torch: CAM.torch }] }); $('#torchBtn').classList.toggle('on', CAM.torch); } catch (e) { CAM.torch = false; }
 });
-$('#camClose').addEventListener('click', async () => { await CAM.queue; closeCamera(); render(); });
+$('#camClose').addEventListener('click', async () => { await CAM.queue; closeCamera(); render(); camLostNotice(); });
 $('#camDone').addEventListener('click', async () => {
   const target = CAM.target;
   await CAM.queue; closeCamera(); render();
   if (target) { flushSort(target, true); releaseCurrent(target); queueRead(target, { waiting: true }); }   // + Camera on a box: DONE finishes its sort and read
   else finishCurrent();
+  camLostNotice();
 });
 document.addEventListener('keydown', e => { if (!$('#cam').hidden && (e.key === ' ' || e.key === 'Enter' || e.key === 'AudioVolumeUp' || e.key === 'AudioVolumeDown')) { e.preventDefault(); shoot(); } });
 document.addEventListener('visibilitychange', async () => {
@@ -1167,7 +1205,7 @@ $('#nativeCam').addEventListener('change', async e => {
     showProg(`Box #${b ? b.seq : ''}: ${b ? b.photos.length : ''} photo${b && b.photos.length === 1 ? '' : 's'} — tap + NEXT PHOTO, or “Finish this box” when it’s complete.`);
   } catch (err) {
     showProg('');
-    notice(/hei[cf]/i.test(files.map(f => f.type + f.name).join(' ')) ? 'That photo is HEIC. In the Samsung camera settings turn off “High efficiency pictures”, then try again.' : 'That photo couldn’t be saved. Take it again.', true);
+    notice(isFull(err) ? 'Phone storage is full — that photo was NOT saved. Settings → Delete photos of boxes already in the sheet.' : /hei[cf]/i.test(files.map(f => f.type + f.name).join(' ')) ? 'That photo is HEIC. In the Samsung camera settings turn off “High efficiency pictures”, then try again.' : 'That photo couldn’t be saved. Take it again.', true);
   }
   render();
 });
@@ -1212,7 +1250,10 @@ $('#pickAll').addEventListener('change', async e => {
       added.push(p);
     } catch (err) { notice(/hei[cf]/i.test(m.f.type + m.f.name) ? 'A HEIC photo was skipped. Set the camera to JPEG.' : 'One photo couldn’t be opened and was skipped.', true); }
   }
-  if (added.length) { await attachToBox(await currentBox(), added); added.forEach(preSort); }   // all into THIS box
+  if (added.length) {
+    try { await attachToBox(await currentBox(), added); added.forEach(preSort); }   // all into THIS box
+    catch (err) { showProg(''); notice(isFull(err) ? `Phone storage is full — ${added.length} photo${added.length === 1 ? ' was' : 's were'} NOT saved. Settings → Delete photos of boxes already in the sheet.` : 'Those photos were NOT saved. Try again.', true); render(); return; }
+  }
   showProg(`${added.length} photo${added.length === 1 ? '' : 's'} added to box #${S.boxes.get(S.current)?.seq ?? ''}. Tap “Finish this box” when it’s complete.`);
   render();
 });
@@ -1276,7 +1317,8 @@ async function newBox() {
   const seq = 1 + Math.max(0, ...allBoxes().filter(b => b.day === day).map(b => b.seq || 0));
   const b = { id: uid(), day, seq, createdAt: Date.now(), photos: [], note: '', status: 'new', row: { customer: '', tracking: '', pieces: 1, weight: '', shipper: '', invoice: false, contents: '' },
     proof: [], flags: [], badges: [], read: null, readError: '', edited: {}, ok: false, sheetRow: null, sentCells: null, trk4s: [], noTotals: S.noTotals };
-  await saveBox(b);
+  try { await saveBox(b); }
+  catch (e) { S.boxes.delete(b.id); trkIdx = null; render(); throw e; }   // not saved (phone full): no empty card, no number used up
   return b;
 }
 async function attachToBox(boxId, photos) {
@@ -1293,6 +1335,10 @@ async function attachToBox(boxId, photos) {
       if (next.photosLinked && !next.legacyPhotoLinks && !(next.savedIds || []).length && !(b.photos || []).some(id => (S.photos.get(id) || {}).driveId)) {
         next.legacyPhotoLinks = true; next.legacySavedCount = Math.min(15, (b.photos || []).length);
       }
+      next.photosLinked = false; delete next.linkError;
+      await putBox(next);
+    } else if (next.sheetRow && next.imported && photos.some(p => p.src !== 'drive' && !p.driveId)) {
+      // A photo shot here for another phone's box: only it goes to Drive (the backend adds it to the row's links).
       next.photosLinked = false; delete next.linkError;
       await putBox(next);
     }
@@ -1845,15 +1891,19 @@ async function runLinks() {
         if (wait) await new Promise(r => setTimeout(r, wait));
         try { await linkPhotos(S.boxes.get(id)); err = null; break; } catch (e) { err = e; }
       }
-      if (err) { await patchBox(id, x => { x.linkError = err.message; }); notice(`Row ${b.sheetRow} is in the sheet, but its photos didn’t save (${err.message}). Tap “Save photos” at the bottom to try again.`, true); }
+      if (err) { await patchBox(id, x => { x.linkError = err.message; x.linkErrAt = Date.now(); x.linkFails = (x.linkFails || 0) + 1; }); notice(`Row ${b.sheetRow} is in the sheet, but its photos didn’t save (${err.message}). Tap “Save photos” at the bottom to try again.`, true); }
     }
   } finally { LINK.running = false; render(); }
 }
 async function linkPhotos(b) {
-  if (!b || !b.sheetRow || b.photosLinked || b.imported) return;
+  if (!b || !b.sheetRow || b.photosLinked) return;
   const version = await backendV();
+  // Another phone's box: only photos shot here are sent (its Drive copies carry their driveId), and only to a backend that adds them to
+  // the row's links (v11+); an older one would replace the other phone's links with just these.
+  if (b.imported && version < 11) return;
   const known = b.photos.map(id => S.photos.get(id)).filter(Boolean), legacy = b.legacyPhotoLinks ? Math.min(b.legacySavedCount || 15, known.length) : 0;
-  const linked = known.filter((p, i) => p.driveId || i < legacy), ph = await ensurePhotos(known.filter((p, i) => !p.driveId && i >= legacy));
+  const inDrive = p => p.driveId || p.src === 'drive';   // another phone's photo loaded from Drive is never sent again
+  const linked = known.filter((p, i) => inDrive(p) || i < legacy), ph = await ensurePhotos(known.filter((p, i) => !inDrive(p) && i >= legacy));
   const ordered = [...ph.filter(p => p.kind === 'label'), ...ph.filter(p => p.kind !== 'label')];
   if (!ordered.length) { await patchBox(b.id, x => { x.photosLinked = true; }); return; }
   S.linking = b.id; render();
@@ -1874,8 +1924,8 @@ async function linkPhotos(b) {
       p.driveId = file.id; await putPhoto(p);
     }
     const uploaded = new Set(ordered.map(p => p.id)), latest = S.boxes.get(b.id);
-    const pending = latest && latest.photos.some((id, i) => { const p = S.photos.get(id); return p && !p.driveId && i >= legacy && !uploaded.has(id); });
-    await patchBox(b.id, x => { x.photosLinked = !pending; x.linkedBv = exact ? Math.max(11, version) : version; if (exact) { x.savedIds = [...new Set([...(x.savedIds || []), ...byLabel.values()].map(v => typeof v === 'string' ? v : v.id))]; if (!x.legacyPhotoLinks) delete x.legacySavedCount; } else { x.legacyPhotoLinks = true; x.legacySavedCount = Math.min(15, ordered.length); } delete x.linkError; });
+    const pending = latest && latest.photos.some((id, i) => { const p = S.photos.get(id); return p && !inDrive(p) && i >= legacy && !uploaded.has(id); });
+    await patchBox(b.id, x => { x.photosLinked = !pending; x.linkedBv = exact ? Math.max(11, version) : version; if (exact) { x.savedIds = [...new Set([...(x.savedIds || []), ...byLabel.values()].map(v => typeof v === 'string' ? v : v.id))]; if (!x.legacyPhotoLinks) delete x.legacySavedCount; } else { x.legacyPhotoLinks = true; x.legacySavedCount = Math.min(15, ordered.length); } delete x.linkError; delete x.linkErrAt; delete x.linkFails; });
     if (pending) queueLinks(b.id);
     if (exact) for (const p of ph) { B64.delete(p.blob); CROPS.delete(p.blob); }      // free memory only after exact Drive ids arrive
   } finally { S.linking = null; }
@@ -1975,6 +2025,9 @@ async function syncDay() {
       }
     }
     for (const id of S.expanded) { const b = S.boxes.get(id); if (b) loadPics(b); }
+    // Photos that didn't save go again with the sync, after the links just taken: 2, 4, 8 … minutes apart (at most an hour).
+    for (const b of allBoxes()) if (b.sheetRow && !b.photosLinked && b.linkError && b.photos.length && !LINK.q.includes(b.id) && S.linking !== b.id
+      && Date.now() - (b.linkErrAt || 0) >= Math.min(3600000, 120000 * 2 ** Math.min(5, Math.max(0, (b.linkFails || 1) - 1)))) queueLinks(b.id);
   } catch (e) { /* no connection or an older backend: the device's own boxes still work */ }
   finally { syncBusy = false; }
 }
@@ -1982,7 +2035,8 @@ async function syncDay() {
 const picsLoading = new Set();
 async function loadPics(b) {
   if (!b.imported || picsOff || picsLoading.has(b.id)) return;
-  const want = (b.pics || []).filter(p => !(b.picsDone || []).includes(p.id));
+  const own = new Set(b.photos.map(id => (S.photos.get(id) || {}).driveId).filter(Boolean));   // incl. photos shot here and saved to Drive
+  const want = (b.pics || []).filter(p => !(b.picsDone || []).includes(p.id) && !own.has(p.id));
   if (!want.length) return;
   picsLoading.add(b.id);
   try {
@@ -2703,10 +2757,24 @@ $('#purgeBtn').addEventListener('click', async () => {
   S.purgeConfirm = false; let n = 0; const byBox = new Map();
   for (const { b, id } of candidates) { await dropPhoto(id); n++; if (!byBox.has(b.id)) byBox.set(b.id, b); }
   for (const b of byBox.values()) { b.photos = (b.photos || []).filter(id => S.photos.has(id)); b.photosPurged = true; await putBox(b); }
+  let kept = 0;                                        // what stays on the phone of boxes in the sheet (not another phone's Drive copies)
+  for (const b of allBoxes()) if (b.sheetRow) for (const id of b.photos || []) { const p = S.photos.get(id); if (p && p.src !== 'drive') kept++; }
   $('#purgeBtn').textContent = 'Delete photos of boxes already in the sheet (older than 7 days)';
-  $('#storeInfo').textContent = `Deleted ${n} photo${n === 1 ? '' : 's'} saved to Drive. Unsaved photos were kept.`; render();
+  $('#storeInfo').textContent = `Deleted ${n} photo${n === 1 ? '' : 's'}.` + (kept ? ` Kept ${kept} that aren’t saved to Drive.` : ''); render();
 });
 
+/* The purge before v38 left no mark on the boxes it cleared (all their photos gone, the row still linked): an own box
+   is marked as cleared; another phone's box loads its Drive photos again when they're needed. All the marks are saved
+   in ONE write before the list is drawn: hundreds of old boxes don't hold up the first start. */
+async function markOldPurges() {
+  const marked = [];
+  for (const b of S.boxes.values()) {
+    if (!b.sheetRow || !b.photosLinked || (b.savedIds || []).length || b.photosPurged || (b.photos || []).length || b.createdAt > Date.now() - 7 * 86400000) continue;
+    if (!b.imported) b.photosPurged = true; else if ((b.picsDone || []).length) b.picsDone = []; else continue;
+    marked.push(b);
+  }
+  if (marked.length) await tx('boxes', 'readwrite', s => { for (const b of marked) s.put(b); });   // not saved: marked again at the next start
+}
 /* ================= boot ================= */
 (async () => {
   render();                                            // draw immediately; saved boxes fill in a moment later
@@ -2718,6 +2786,7 @@ $('#purgeBtn').addEventListener('click', async () => {
     for (const b of boxes) { if (b.status === 'reading' || b.status === 'queued') { b.status = 'new'; S.resume = (S.resume || []).concat(b); } S.boxes.set(b.id, b); }
     trkIdx = null;
   } catch (e) { notice('This phone’s storage couldn’t be opened. Photos won’t be kept.', true); }
+  try { await markOldPurges(); } catch (e) { /* tried again at the next start */ }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().then(v => { S.storagePersisted = !!v; if (!$('#settings').hidden) storageInfo(); }).catch(() => {}); } catch (e) {}
   S.ready = true; resolveReady();
   $('#nativeCam').disabled = false;

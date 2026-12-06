@@ -42,9 +42,9 @@ const PORT = +process.env.PORT || 10470;
     if (first > 2) fail(`first start: ${first} box writes before the list was drawn (expected one for all the marks)`);
     await t.page.waitForTimeout(500);
     const saved = () => t.ev(`allBoxesDb().then(l => JSON.stringify({
-      own: l.filter(b => /^old/.test(b.id) && !b.imported && b.purged && b.purged.row === b.sheetRow && Array.isArray(b.purged.keep) && !b.purged.keep.length).length,
+      own: l.filter(b => /^old/.test(b.id) && !b.imported && b.photosPurged === true && b.photosLinked && !b.photos.length).length,   // v40's mark of a cleared box (v38 used purged: {row, keep})
       theirs: l.filter(b => b.imported && Array.isArray(b.picsDone) && !b.picsDone.length).length,
-      today: l.filter(b => b.id === 'today1' && !b.purged).length }))`).then(JSON.parse);
+      today: l.filter(b => b.id === 'today1' && !b.photosPurged).length }))`).then(JSON.parse);
     const s1 = await saved();
     if (s1.own !== 600 || s1.theirs !== 200 || s1.today !== 1) fail('marks saved: ' + JSON.stringify(s1));
     const second = await boot();

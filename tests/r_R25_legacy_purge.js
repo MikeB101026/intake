@@ -24,6 +24,15 @@ const PORT = +process.env.PORT || 10230;
       { id: B1, shape: 'B', kind: 'item', box: 'leg', src: 'phone', t: shot },          // its shot time (EXIF): before Finish, but it has no Drive id
       { id: N1, shape: 'L2', kind: 'label', box: 'norm', driveId: 'D3xxxxxxxxxxxxxxxxxxxxxx', t: shot - 30000 }, { id: N2, shape: 'C', kind: 'item', box: 'norm', driveId: 'D4xxxxxxxxxxxxxxxxxxxxxx', t: shot - 20000 },
       { id: N3, shape: 'D', kind: 'item', box: 'norm', driveId: 'D5xxxxxxxxxxxxxxxxxxxxxx', t: shot - 10000 }], [leg, norm]);
+    await t.page.evaluate(async ids => {                // lib_g2's inject() leaves out driveId: the exact Drive ids are added here
+      const d = await new Promise((res, rej) => { const r = indexedDB.open('intake', 1); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      await new Promise((res, rej) => {
+        const tx = d.transaction('photos', 'readwrite'), s = tx.objectStore('photos');
+        for (const [id, driveId] of ids) { const r = s.get(id); r.onsuccess = () => s.put(Object.assign(r.result, { driveId })); }
+        tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+      });
+      d.close();
+    }, [[L1, 'D1xxxxxxxxxxxxxxxxxxxxxx'], [A1, 'D2xxxxxxxxxxxxxxxxxxxxxx'], [N1, 'D3xxxxxxxxxxxxxxxxxxxxxx'], [N2, 'D4xxxxxxxxxxxxxxxxxxxxxx'], [N3, 'D5xxxxxxxxxxxxxxxxxxxxxx']]);
     ctl.sheet.rows.push({ row: 120, day, cells: leg.sentCells.slice(0, 7), pics: [{ id: 'D1xxxxxxxxxxxxxxxxxxxxxx', label: 'LABEL 1' }, { id: 'D2xxxxxxxxxxxxxxxxxxxxxx', label: 'INSIDE 1' }] },
       { row: 121, day, cells: norm.sentCells.slice(0, 7), pics: [{ id: 'D3xxxxxxxxxxxxxxxxxxxxxx', label: 'LABEL 1' }, { id: 'D4xxxxxxxxxxxxxxxxxxxxxx', label: 'INSIDE 1' }, { id: 'D5xxxxxxxxxxxxxxxxxxxxxx', label: 'INSIDE 2' }] });
     await G.reload(t);
