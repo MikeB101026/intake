@@ -171,3 +171,98 @@ change that:
 
 **Suite.** `JOBS=6 node tests/run-all.js`: **216 PASS, 0 FAIL** (313 s). `t00_smoke` (testkit) PASS. The app script
 parses. No `tests/site-*` folders are left.
+
+## Second pass
+
+Two reviewers (regress, tests) reported 7 findings on c6ed022. Each red test was run 3 times on c6ed022 and its code
+path read before anything changed. All 7 are real; none was rejected. Full suite: **224 PASS, 0 FAIL**
+(`run-L1-B1-2.txt`; 216 before, plus the 8 tests below), and `t00_smoke` passes. No existing test was changed.
+
+### Findings
+
+| Slug | Kind | Check on c6ed022 | Verdict | What was done |
+|---|---|---|---|---|
+| `pend_row_taken` | regression, medium | FAIL 3/3: all three cases answer `gone` for a box that never reached the sheet | real | fixed (1) |
+| `cut_written_twice` | regression, medium | FAIL 3/3: CORA on rows 104 (no code) and 105 | real | fixed (2) |
+| `cut_code_copied` | regression, medium | FAIL 3/3: OTTO's code on rows 101 and 102, v40 and v39 | real | fixed (3) |
+| `sep_code_race` | not fixed, low | FAIL 3/3: OTTO's code wiped, plain success, empty ROWLOG | real | fixed (4) |
+| `links_codes_off` | not fixed, low | FAIL 3/3: BRUNO's row links 2 of ALMA's files | real | fixed (5) |
+| `reused_rows_two` | test gap, medium | PASS 3/3; FAIL on plant `p3_links_first_row` | real | kept as a suite test |
+| `app_cut_retry` | test gap, high | PASS 3/3 (browser); FAIL on plants `p4_cut_changed_written` and `p2_app_cv39` | real | kept as a suite test |
+
+Each red test is now `tests/v40_loop_<slug>.js`. Only its file name and its `NAME` line changed. Every
+`tests/red_review_b1_*.js` file is gone.
+
+### What changed (backend/Code.gs only)
+
+1. **pend_row_taken: the mark after an error says what reached the sheet.**
+   - The writes of a group are now in a `try` (`Code.gs:1033-1050`): `cutStart_`, the link clear, the A–H write, the
+     box-code write and the flush. The `try` also covers `cutStart_`: a read error there left the mark too.
+   - On an error, the `catch` calls the new `pendCut_` (`Code.gs:1123`) and rethrows. If the sheet can't be read then
+     either, the mark stays as it was: the safe side, a pause.
+   - **Nothing of the box near its row** (no row with exactly its cells, none with its code): the mark is removed, so
+     the retry writes the box. This covers a row taken later by another phone or typed by hand, and an emptied row
+     whose old code stays in BK.
+   - **Its row holds exactly its cells, with no code or its own:** the mark points there, as before.
+2. **cut_written_twice: never a mark on a row the box's cells left.** `cutOff_` now hands every box to `pendCut_`
+   (`Code.gs:1111`), not only when one shift fits the whole send.
+   - **The box's row:** the send's shift, when one fits. Otherwise its own row if that row holds exactly its cells. Otherwise
+     the one row within `CUT_NEAR_` that does.
+   - **That row has no code or its own:** the mark points there, so the retry gets the row back (CORA: row 104).
+   - **Anything else** (no such row, two such rows, or that row carries another code): the mark is `left`.
+     `againIds_` (`Code.gs:1180-1181`) treats `left` as neither "nothing reached the sheet" nor "the same row". So v40
+     gets `gone` (a pause), never a second row. An old app gets it written again (owner decision for old apps, as v10).
+3. **cut_code_copied: a code goes back only if it is gone from the sheet.**
+   - `cutOff_` reads the code column (`readIds_`).
+   - A code from the row `d` rows away is put back only when it is no longer anywhere in the sheet, or is one of this
+     send's stamps (`Code.gs:1106`).
+   - A row inserted right at the row being written came from nowhere: it gets no code. This is the same guard
+     `codesCheck_` has, and decision 5 again.
+4. **sep_code_race: a separator's code clear is read back.**
+   - `sepRow_` (`Code.gs:943`) writes the code column only when the row carries a code. It no longer writes on every
+     new day.
+   - It then calls `codesCheck_`. If a row inserted or deleted by hand in that instant sent the clear onto another box's
+     row, that box gets its code back, and the answer is MOVED with a ROWLOG line. The phone's retry then writes the
+     box once.
+   - Its "ok" test is "one row fewer carries the old code", not "no row does". A copied row with the same stale code
+     elsewhere would otherwise make every new day's first append MOVED.
+5. **links_codes_off: stale links are cleared with box codes off too.**
+   - The stale-link clear moved out of `if (idsOn)` (`Code.gs:1035-1039`). It doesn't depend on codes.
+   - v11 before `setup()` gives the round-7 build's box only its own links, as live v10 did.
+6. **Small guard on the same lines.** `cutOff_`'s and `pendCut_`'s row reader gives an empty row past the sheet's last
+   row (`BLANK7_`, `Code.gs:1082`). Before, `exact_` of a missing row was true, so a shift onto rows that don't exist
+   could "fit".
+
+### Tests added
+
+- **The 7 reviewers' tests, moved:**
+  - `v40_loop_pend_row_taken`
+  - `v40_loop_cut_written_twice`
+  - `v40_loop_cut_code_copied`
+  - `v40_loop_sep_code_race`
+  - `v40_loop_links_codes_off`
+  - `v40_loop_reused_rows_two`
+  - `v40_loop_app_cut_retry`
+
+  The first five went from red to green. The last two were green on c6ed022 and stay green.
+- **New guard `v40_loop_cut_mark_left`.** It covers two cases the reviewers' prototype (`review-L1-B1/proto`) still
+  wrote twice. It is red on c6ed022 and red on the prototype.
+  - **(a)** The office inserts a row between a send's two rows, and a hand-typed twin of CORA's row is a few rows above.
+    CORA's own shift is ambiguous, so its mark must not stay on the blank inserted row. v40 gets `gone` for CORA, never
+    a third CORA row.
+  - **(b)** The box-code write fails with a Sheets error, and a row is inserted at the row being written in that same
+    instant. For v40 and v39 the box must be on one row, carrying its code.
+
+### Decisions (safest default; easy to change)
+
+1. **Error before anything reached the sheet.** "Nothing reached" means no row within `CUT_NEAR_` holds exactly the
+   box's cells or its code. If an identical row (a twin) is near, the retry is a pause (`gone`) for v40 rather than a
+   write. The test is in `pendCut_`, one line.
+2. **Shift not known.** The mark is `left` and v40 gets `gone`. The app still says "Its row went into the sheet but was
+   removed before this phone got the answer". That wording is the app's (not batch 1), and it may not fit a cut-off
+   send. Flag for the app batch.
+3. **Old apps (cv < 40) with a `left` mark** get the box written again, under the owner decision for old apps (v10
+   wrote it again).
+4. **Not changed: an error after A–H over an emptied row that kept its old code.** In this case the code write itself
+   failed, so the row holds the box's cells with the old box's code. The retry still gives v40 `gone`, as c6ed022 did.
+   Giving the row the box's code would need certainty that the old code is stale. It is left as a pause.
