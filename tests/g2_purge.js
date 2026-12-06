@@ -40,7 +40,9 @@ const NAME = 'g2_purge';
     const st = await t.ev(`JSON.stringify(Object.fromEntries(allBoxes().map(b => [b.id, b.photos.filter(id => S.photos.has(id)).length])))`).then(JSON.parse);
     const want = { A: 3, B: 2, C: 3, D: 3, E: 16, F: 0, G: 0, H: 2, I: 2, J: 0, K: 0 };
     for (const k of Object.keys(want)) if (st[k] !== want[k]) fail(`box ${k}: ${st[k]} photos left, expected ${want[k]}`);
-    if (!/Deleted 20 photos\. Kept 31 that aren’t saved to Drive\./.test(info)) fail('message: ' + info);
+    // kept and counted: photos not in Drive yet (A 3, B 2, E's 16th) and, said apart, the old app's photos it can't confirm
+    // (C 3, D 3, E 15); H, I (in Drive, kept for their own reasons) are not "unsaved"
+    if (info.trim() !== 'Deleted 20 photos. Kept 6 that aren’t saved to Drive. Kept 21 older photos saved by the previous app version: Drive can’t confirm them one by one.') fail('message: ' + info);
     const bLeft = (await G.box(t, 'B')).photos;
     if (JSON.stringify(bLeft) !== '["B15","B16"]') fail('B kept ' + JSON.stringify(bLeft));
     await t.page.click('#setBack');   // v40: Close moved into Advanced; Back closes Settings
@@ -54,11 +56,12 @@ const NAME = 'g2_purge';
     };
     await addPhoto('B', 'Bnew', 'E'); await addPhoto('J', 'Jnew', 'F'); await addPhoto('K', 'Knew', 'G');
     await t.page.waitForTimeout(1000); await G.idle(t);
-    // the backend writes AV–BJ with exactly the photos sent: a cleared box is never rewritten without its cleared photos,
-    // and another phone's cleared box loads its Drive photos back first
+    // the backend (v10) writes AV–BJ with exactly the photos sent: a cleared box is never rewritten without its cleared
+    // photos, and another phone's box is not saved from here at all before backend v11 (its photo stays on this phone)
     if (ctl.uploads.some(u => u.row === 102 || u.row === 110)) fail('a cleared box had its AV–BJ rewritten: ' + JSON.stringify(ctl.uploads.map(u => [u.row, u.who])));
-    const uk = ctl.uploads.filter(u => u.row === 111).pop();
-    if (!uk || JSON.stringify(uk.who.slice().sort()) !== '["A","G","L4"]') fail('another phone’s cleared box: its Drive photos not loaded before the save ' + JSON.stringify(uk && uk.who));
+    const kb = await G.box(t, 'K'), row111 = ctl.sheet.rows.find(r => r.row === 111);
+    if (ctl.uploads.some(u => u.row === 111) || JSON.stringify(row111.pics) !== JSON.stringify(kPics)) fail('another phone’s cleared box was saved on backend v10: ' + JSON.stringify(row111.pics));
+    if (kb.linked || !/backend v11/.test(kb.linkError) || !(await t.ev('S.photos.has("Knew")'))) fail('another phone’s cleared box: its new photo ' + JSON.stringify({ linked: kb.linked, err: kb.linkError }));
     await t.page.selectOption('#daySel', day);
     await G.expand(t, 'B');
     const txt = await G.cardText(t, 'B');

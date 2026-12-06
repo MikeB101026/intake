@@ -764,10 +764,12 @@ function holdsCells_(sh, row, req) {
   return live.every((v, i) => cellKey_(v, i) === cellKey_(req.expectCells[i], i));
 }
 
-/** photos: [{label, name, b64}] → files in Drive; only the first 15 get sheet links. */
+/** photos: [{label, name, b64}] → files in Drive; only the first 15 get sheet links. drop: Drive file ids of photos the
+ *  phone removed from this box — only those links leave the row (never another phone's, never a value typed by hand). */
 function savePhotos_(req, who) {
   const row = Number(req.row), photos = req.photos || [];
-  if (!(row >= 2) || !photos.length) return { links: [] };
+  const drop = (Array.isArray(req.drop) ? req.drop : []).map(String).filter(id => /^[\w-]{10,}$/.test(id));
+  if (!(row >= 2) || (!photos.length && !drop.length)) return { links: [] };
   const sh = sheetOf_(tabOf_(who));
   if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking) || !holdsCells_(sh, row, req)) throw new Error('Sheet row ' + row + ' no longer holds this box.');
   const folder = DriveApp.getFolderById(prop('PHOTO_FOLDER_ID'));
@@ -782,17 +784,21 @@ function savePhotos_(req, who) {
   const links = saved.slice(0, 15);
   withLock_(function() {
     if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking) || !holdsCells_(sh, row, req)) throw new Error('Sheet row ' + row + ' changed while photos were uploading. Links were not written.');
-    const cells = sh.getRange(row, +prop('PHOTO_COL'), 1, 15).getFormulas()[0];
+    const col = +prop('PHOTO_COL'), range = sh.getRange(row, col, 1, 15), formulas = range.getFormulas()[0], values = range.getValues()[0];
+    // A cell with a plain value (typed or pasted by hand) stays taken and is never written: only formulas are links,
+    // and only the cells that change are written.
+    const cells = formulas.slice(), taken = i => !!cells[i] || (!formulas[i] && values[i] !== '' && values[i] != null), changed = new Set();
+    for (let i = 0; i < 15; i++) if (formulas[i] && drop.some(id => formulas[i].includes('/d/' + id))) { cells[i] = ''; changed.add(i); }
     // Keep links from earlier sends; a phone may only have the newly added photos.
     let slot = 0;
     for (const l of links) {
       if (cells.some(f => String(f).includes('/d/' + l.id))) continue;
-      while (slot < 15 && cells[slot]) slot++;
-      if (slot < 15) cells[slot++] = '=HYPERLINK("' + l.url + '","' + l.label + '")';
+      while (slot < 15 && taken(slot)) slot++;
+      if (slot < 15) { cells[slot] = '=HYPERLINK("' + l.url + '","' + l.label + '")'; changed.add(slot++); }
     }
-    sh.getRange(row, +prop('PHOTO_COL'), 1, 15).setValues([cells]);
+    changed.forEach(i => sh.getRange(row, col + i).setValue(cells[i]));
   });
-  return { links, saved };
+  return { links, saved, dropped: drop };
 }
 
 /** Run once from the editor (select setup → Run) to approve access and check the key and the sheet. */

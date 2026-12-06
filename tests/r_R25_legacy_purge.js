@@ -1,8 +1,11 @@
-// R25: boxes whose photos were saved to Drive by v37 (marked linked, no record of which photos went), 8 days old.
-// Box "leg": its last PHONE CAMERA photo was still being stored on the phone when v37 took the box's photos for Drive,
-// so AV–BJ links only 2 of its 3 — that photo's shot time is before the send, but it was stored after it (its id says
-// when). Box "norm": an ordinary v37 box, all 3 photos stored before the send. Settings → "Delete photos of boxes
-// already in the sheet" must keep all of "leg" (v38 deleted the third photo's only copy) and clear "norm".
+// R25: boxes whose photos were saved to Drive by an older app (v37–v39: marked linked, no record of which photos went,
+// no Drive id on any photo), 8 days old. Box "leg": its last PHONE CAMERA photo was still being stored on the phone when
+// the old app took the box's photos for Drive, so AV–BJ links only 2 of its 3 — that photo's shot time is before the
+// send, but it was stored after it (its id says when). Box "norm": an ordinary old box, all 3 photos stored before the
+// send. Settings → "Delete photos of boxes already in the sheet": only a photo Drive confirmed may leave the phone
+// (owner rule), and Drive confirmed none of these one by one, so "leg" keeps all 3 (v38 deleted the third photo's only
+// copy) and so does "norm"; the message says why, truthfully (not "aren't saved to Drive"). Box "exact", saved by v40
+// with each photo's Drive id, is cleared.
 const { start } = require('./h.js');
 const G = require('./lib_g2.js'), L = G.L;
 const NAME = 'r_R25_legacy_purge';
@@ -20,11 +23,14 @@ const PORT = +process.env.PORT || 10230;
     const N1 = pid(shot - 30000, 4), N2 = pid(shot - 20000, 5), N3 = pid(shot - 10000, 6);
     const leg = G.sentBox({ id: 'leg', day, seq: 1, sheetRow: 120, photos: [L1, A1, B1], createdAt: shot - 60000, sentAt: sent, photosLinked: true });
     const norm = G.sentBox({ id: 'norm', day, seq: 2, sheetRow: 121, photos: [N1, N2, N3], createdAt: shot - 60000, sentAt: sent, photosLinked: true, row: { customer: 'MARY JONES', tracking: 'TBA222222222222' } });
-    await G.inject(t, [{ id: L1, shape: 'L1', kind: 'label', box: 'leg', driveId: 'D1xxxxxxxxxxxxxxxxxxxxxx', t: shot - 30000 }, { id: A1, shape: 'A', kind: 'item', box: 'leg', driveId: 'D2xxxxxxxxxxxxxxxxxxxxxx', t: shot - 20000 },
-      { id: B1, shape: 'B', kind: 'item', box: 'leg', src: 'phone', t: shot },          // its shot time (EXIF): before Finish, but it has no Drive id
-      { id: N1, shape: 'L2', kind: 'label', box: 'norm', driveId: 'D3xxxxxxxxxxxxxxxxxxxxxx', t: shot - 30000 }, { id: N2, shape: 'C', kind: 'item', box: 'norm', driveId: 'D4xxxxxxxxxxxxxxxxxxxxxx', t: shot - 20000 },
-      { id: N3, shape: 'D', kind: 'item', box: 'norm', driveId: 'D5xxxxxxxxxxxxxxxxxxxxxx', t: shot - 10000 }], [leg, norm]);
-    await t.page.evaluate(async ids => {                // lib_g2's inject() leaves out driveId: the exact Drive ids are added here
+    const E1 = pid(shot - 30000, 7), E2 = pid(shot - 20000, 8);
+    const exact = G.sentBox({ id: 'exact', day, seq: 3, sheetRow: 122, photos: [E1, E2], createdAt: shot - 60000, sentAt: sent, photosLinked: true, linkedBv: 10, row: { customer: 'PETER PAN', tracking: 'TBA333333333333' } });
+    await G.inject(t, [{ id: L1, shape: 'L1', kind: 'label', box: 'leg', t: shot - 30000 }, { id: A1, shape: 'A', kind: 'item', box: 'leg', t: shot - 20000 },
+      { id: B1, shape: 'B', kind: 'item', box: 'leg', src: 'phone', t: shot },          // its shot time (EXIF): before Finish
+      { id: N1, shape: 'L2', kind: 'label', box: 'norm', t: shot - 30000 }, { id: N2, shape: 'C', kind: 'item', box: 'norm', t: shot - 20000 },
+      { id: N3, shape: 'D', kind: 'item', box: 'norm', t: shot - 10000 },
+      { id: E1, shape: 'L3', kind: 'label', box: 'exact', t: shot - 30000 }, { id: E2, shape: 'E', kind: 'item', box: 'exact', t: shot - 20000 }], [leg, norm, exact]);
+    await t.page.evaluate(async ids => {                // the v40 box's photos carry their exact Drive ids (lib_g2's inject() leaves them out)
       const d = await new Promise((res, rej) => { const r = indexedDB.open('intake', 1); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
       await new Promise((res, rej) => {
         const tx = d.transaction('photos', 'readwrite'), s = tx.objectStore('photos');
@@ -32,18 +38,22 @@ const PORT = +process.env.PORT || 10230;
         tx.oncomplete = res; tx.onerror = () => rej(tx.error);
       });
       d.close();
-    }, [[L1, 'D1xxxxxxxxxxxxxxxxxxxxxx'], [A1, 'D2xxxxxxxxxxxxxxxxxxxxxx'], [N1, 'D3xxxxxxxxxxxxxxxxxxxxxx'], [N2, 'D4xxxxxxxxxxxxxxxxxxxxxx'], [N3, 'D5xxxxxxxxxxxxxxxxxxxxxx']]);
+    }, [[E1, 'D6xxxxxxxxxxxxxxxxxxxxxx'], [E2, 'D7xxxxxxxxxxxxxxxxxxxxxx']]);
     ctl.sheet.rows.push({ row: 120, day, cells: leg.sentCells.slice(0, 7), pics: [{ id: 'D1xxxxxxxxxxxxxxxxxxxxxx', label: 'LABEL 1' }, { id: 'D2xxxxxxxxxxxxxxxxxxxxxx', label: 'INSIDE 1' }] },
-      { row: 121, day, cells: norm.sentCells.slice(0, 7), pics: [{ id: 'D3xxxxxxxxxxxxxxxxxxxxxx', label: 'LABEL 1' }, { id: 'D4xxxxxxxxxxxxxxxxxxxxxx', label: 'INSIDE 1' }, { id: 'D5xxxxxxxxxxxxxxxxxxxxxx', label: 'INSIDE 2' }] });
+      { row: 121, day, cells: norm.sentCells.slice(0, 7), pics: [{ id: 'D3xxxxxxxxxxxxxxxxxxxxxx', label: 'LABEL 1' }, { id: 'D4xxxxxxxxxxxxxxxxxxxxxx', label: 'INSIDE 1' }, { id: 'D5xxxxxxxxxxxxxxxxxxxxxx', label: 'INSIDE 2' }] },
+      { row: 122, day, cells: exact.sentCells.slice(0, 7), pics: [{ id: 'D6xxxxxxxxxxxxxxxxxxxxxx', label: 'LABEL 1' }, { id: 'D7xxxxxxxxxxxxxxxxxxxxxx', label: 'INSIDE 1' }] });
     await G.reload(t);
-    await L.waitFor(t, 'S.boxes.size === 2', 10000); await t.page.waitForTimeout(800); await G.idle(t);
+    await L.waitFor(t, 'S.boxes.size === 3', 10000); await t.page.waitForTimeout(800); await G.idle(t);
     await t.page.click('#gearBtn'); await t.page.click('#purgeBtn'); await t.page.click('#purgeBtn');
     await L.waitFor(t, '/Deleted/.test(document.querySelector("#storeInfo").textContent)', 10000);
     const info = await t.page.textContent('#storeInfo');
-    const left = await t.ev(`JSON.stringify({ leg: S.boxes.get('leg').photos.filter(id => S.photos.has(id)).length, norm: S.boxes.get('norm').photos.filter(id => S.photos.has(id)).length })`).then(JSON.parse);
-    if (left.leg !== 1) fail(`box leg: ${left.leg} photos left on the phone (expected only the unlinked photo)`);
-    if (left.norm !== 0) fail(`box norm: ${left.norm} photos left (expected cleared)`);
-    if (!/^Deleted 5 photos\. Kept 1 that aren’t saved to Drive\.$/.test(info.trim())) fail('message: ' + info);
+    const left = await t.ev(`JSON.stringify(Object.fromEntries(allBoxes().map(b => [b.id, b.photos.filter(id => S.photos.has(id)).length])))`).then(JSON.parse);
+    if (left.leg !== 3) fail(`box leg: ${left.leg} photos left on the phone (expected all 3: Drive confirmed none of them)`);
+    if (left.norm !== 3) fail(`box norm: ${left.norm} photos left (expected all 3: no exact Drive confirmation)`);
+    if (left.exact !== 0) fail(`box exact: ${left.exact} photos left (expected cleared: each has its Drive id)`);
+    if (info.trim() !== 'Deleted 2 photos. Kept 6 older photos saved by the previous app version: Drive can’t confirm them one by one.') fail('message: ' + info);
+    // the old boxes are never sent to Drive again for this (backend v9/v10 would rewrite AV–BJ)
+    if (ctl.uploads.length) fail('photos were sent again: ' + JSON.stringify(ctl.uploads.map(u => [u.row, u.who])));
     if (t.errs.filter(e => !/Failed to load resource/.test(e)).length) fail('page errors ' + JSON.stringify(t.errs));
   } catch (e) { fail('exception ' + String(e.message).split('\n')[0]); }
   finally { await t.close(); }

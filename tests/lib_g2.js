@@ -52,6 +52,24 @@ function makeBackend2(ctl = {}) {
     return base(op, body, calls);
   };
 }
+// Backend v11 on top of makeBackend2 (Code.gs savePhotos_ since v11): ping says 11; a save ADDS the photos sent after the
+// row's links (at most 15, a link already there is not added twice), removes the links listed in body.drop (only
+// those), and answers each photo's Drive id (saved) and the drops it did.
+function makeBackend11(ctl = {}) {
+  const v10 = makeBackend2(ctl), avbj = ctl.avbj = ctl.avbj || new Map();
+  return async (op, body, calls) => {
+    if (op !== 'photos') { const r = await v10(op, body, calls); return op === 'ping' && r && typeof r === 'object' && !r.error ? Object.assign({}, r, { v: 11 }) : r; }
+    const row = ctl.sheet.rows.find(x => x.row === +body.row);
+    if (row && !avbj.has(row.row)) avbj.set(row.row, (row.pics || []).slice());
+    const r = await v10(op, body, calls);
+    if (!r || r === 'ABORT' || r.error || !row) return r;
+    const drop = body.drop || [], prev = avbj.get(row.row).filter(p => !drop.includes(p.id));   // (read after the upload: a save that landed meanwhile counts)
+    const mine = (r.links || []).map(l => ({ id: /\/d\/([^/]+)/.exec(l.url)[1], label: l.label }));
+    const all = [...prev, ...mine.filter(m => !prev.some(p => p.id === m.id))].slice(0, 15);
+    avbj.set(row.row, all); row.pics = all;
+    return Object.assign({}, r, { saved: mine.map((m, i) => ({ label: m.label, id: m.id, url: r.links[i].url })), dropped: drop });
+  };
+}
 // Another phone's row: in the sheet with its photos in Drive (shapes from lib_g1, e.g. ['L4', 'A']).
 async function otherRow(t, ctl, { row, day, cells, shapes }) {
   const pics = [];
@@ -113,4 +131,4 @@ async function camOnCard(t, id, shots) {
 // Nothing reading, sending, saving photos or uploading.
 const IDLE2 = L.IDLE + ' && !LINK.q.length && !S.linking';
 async function idle(t, timeout = 30000) { await L.waitFor(t, IDLE2, timeout); await t.page.waitForTimeout(300); await L.waitFor(t, IDLE2, timeout); }
-module.exports = { L, makeBackend2, otherRow, inject, sentBox, sheetRowFor, reload, box, cardText, expand, camOnCard, idle, today, daysAgo, disp, alnum };
+module.exports = { L, makeBackend2, makeBackend11, otherRow, inject, sentBox, sheetRowFor, reload, box, cardText, expand, camOnCard, idle, today, daysAgo, disp, alnum };

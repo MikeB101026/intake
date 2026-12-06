@@ -860,10 +860,10 @@ async function post(url, body) {
 /* Picture sizes per job (smaller = faster): labels 1568 px (Claude's full detail), contents 800 px, sorting 512 px. */
 const SIZE = { label: 1568, inside: 800, sort: 512 };   // contents only need the product to be recognisable
 let bvP = null;
-function backendV() {                                                  // asked once per app start, shared by every caller
-  if (S.bv) return Promise.resolve(S.bv);
-  if (+ls.get('bv3:' + S.cfg.url) >= 3) return Promise.resolve(S.bv = +ls.get('bv3:' + S.cfg.url));   // known v3+ backend: skip the round trip
-  return bvP || (bvP = api('ping').catch(() => new Promise(r => setTimeout(r, 500)).then(() => api('ping'))).then(j => { S.bv = j.v || 1; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv)); return S.bv; }).catch(() => { bvP = null; throw new Error('Couldn’t check the backend version. Check your signal and try again.'); }));
+function backendV(fresh) {                                             // asked once per app start, shared by every caller
+  if (S.bv && (!fresh || S.bvLive)) return Promise.resolve(S.bv);        // fresh: one the backend answered this start, not a remembered one
+  if (!fresh && +ls.get('bv3:' + S.cfg.url) >= 3) return Promise.resolve(S.bv = +ls.get('bv3:' + S.cfg.url));   // known v3+ backend: skip the round trip
+  return bvP || (bvP = api('ping').catch(() => new Promise(r => setTimeout(r, 500)).then(() => api('ping'))).then(j => { S.bv = j.v || 1; S.bvLive = true; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv)); return S.bv; }).catch(() => { bvP = null; throw new Error('Couldn’t check the backend version. Check your signal and try again.'); }));
 }
 /** o: {prompt, images:[{blob, max}], effort, careful, fast, system} */
 async function claude(o) {
@@ -1103,7 +1103,7 @@ function shoot() {
       const p = { id: uid(), t, blob, w, h, split, box: boxId, kind: null, src: 'camera' };
       await attachToBox(boxId, [p]);
       slot.innerHTML = `<img src="${esc(photoUrl(p.id))}" alt="">` + (split ? '<span class="tag cut">NEW</span>' : '');
-      preSort(p);                                             // Claude tags it label / inside right away
+      preSort(p);                                             // queued: Claude tags label / inside in one batch ~1.2 s after the last shot
       camBoxLabel();
     } catch (e) { slot.remove(); CAM.n--; $('#camCount').textContent = String(CAM.n); camLost(e); }
   });
@@ -1427,6 +1427,7 @@ async function attachToBox(boxId, photos) {
       render(); return;
     }
     const next = Object.assign({}, b, { photos: [...(b.photos || [])], updatedAt: Date.now() });
+    if (next.sheetRow && photos.some(p => p.src !== 'drive')) markLegacy(next);   // which photos the old app saved: noted before these join
     for (const p0 of photos) {
       const p = Object.assign(p0, { box: boxId });
       if (!next.photos.includes(p.id)) next.photos.push(p.id);
@@ -1437,9 +1438,6 @@ async function attachToBox(boxId, photos) {
     // goes to Drive (backend v11 adds it to the row's links)
     const fresh = photos.filter(p => p.src !== 'drive');
     if (next.sheetRow && fresh.length) {
-      if (!next.imported && next.photosLinked && !next.legacyPhotoLinks && !(next.savedIds || []).length && !(b.photos || []).some(id => (S.photos.get(id) || {}).driveId)) {
-        next.legacyPhotoLinks = true; next.legacySavedCount = Math.min(15, (b.photos || []).length);
-      }
       // a week-old sent box with no photos left was cleared by an older purge: its AV–BJ still holds them
       if (!next.imported && next.photosLinked && !(b.photos || []).length && Date.now() - (next.createdAt || 0) > 7 * 86400000) next.photosPurged = true;
       next.photosLinked = false; delete next.linkError;
@@ -2182,7 +2180,7 @@ async function runLinks() {
       LINK.cur = id;
       for (const wait of first ? [0, 2000, 6000, 15000] : [0]) {
         if (wait) await new Promise(r => setTimeout(r, wait));
-        try { await linkPhotos(S.boxes.get(id)); err = null; break; } catch (e) { err = e; }
+        try { await linkPhotos(S.boxes.get(id)); err = null; break; } catch (e) { err = e; if (e.noRetry) break; }   // (waits for backend v11: no use trying again now)
       }
       LINK.cur = null;
       if (!err && (S.boxes.get(id) || {}).imported && S.boxes.get(id).photosLinked) await patchBox(id, x => { x.picsAt = Date.now(); });
@@ -2193,40 +2191,65 @@ async function runLinks() {
     }
   } finally { LINK.running = false; LINK.cur = null; render(); }
 }
-/* Drive photos of another phone's row that aren't on this phone (cleared, or never loaded). */
-const picsNotHere = b => (b.pics || []).filter(pic => !(b.photos || []).some(id => (S.photos.get(id) || {}).driveId === pic.id));
-async function picsHere(id) {
-  for (let i = 0; i < 300 && picsLoading.has(id); i++) await new Promise(r => setTimeout(r, 100));   // a load already under way (card opened)
-  const b = S.boxes.get(id), miss = b ? picsNotHere(b).map(p => p.id) : [];
-  if (!miss.length) return;
-  await patchBox(id, x => { x.picsDone = (x.picsDone || []).filter(pid => !miss.includes(pid)); });
-  await loadPics(S.boxes.get(id));
+/* A box saved by the app before v40 has no Drive ids: that save sent its first 15 photos, labels first. Which ones is
+   noted once (before its photos change); they are never sent again, and never cleared from the phone (Drive can't
+   confirm them one by one). */
+function markLegacy(x) {
+  if (x.imported || !x.sheetRow || !x.photosLinked || x.linkedBv || x.legacyPhotoLinks || (x.savedIds || []).length) return;
+  const ph = (x.photos || []).map(id => S.photos.get(id)).filter(Boolean);
+  if (ph.some(p => p.driveId || p.src === 'drive')) return;
+  x.legacyIds = [...ph.filter(p => p.kind === 'label'), ...ph.filter(p => p.kind !== 'label')].slice(0, 15).map(p => p.id);
+  x.legacyPhotoLinks = true; x.legacySavedCount = x.legacyIds.length;
+}
+function legacySet(b) {
+  if (!b.legacyPhotoLinks) return new Set();
+  if (b.legacyIds) return new Set(b.legacyIds);
+  const ph = (b.photos || []).map(id => S.photos.get(id)).filter(Boolean);    // noted by an earlier v40 build: the old app's order
+  return new Set([...ph.filter(p => p.kind === 'label'), ...ph.filter(p => p.kind !== 'label')].slice(0, b.legacySavedCount || 15).map(p => p.id));
 }
 async function linkPhotos(b) {
   if (!b || !b.sheetRow || b.photosLinked) return;
   // Its tracking can't find its row and the row at its number holds another box now (see syncDay): nothing goes there.
   if (b.rowLost) throw new Error(`row ${b.sheetRow} holds another box now (rows moved in the sheet?); it is looked for again at each sheet check`);
-  const version = await backendV();
+  let version = await backendV();
+  // v11 only ADDS links: a version remembered from an earlier start is asked again first (after a rollback to v10, a
+  // save of the new photos alone would blank the row's other links)
+  if (version >= 11 && !S.bvLive) version = await backendV(true);
   // Backend v11 adds links beside those already in AV–BJ; an older one writes exactly the photos sent (a part would
-  // blank the rest), so it gets every photo of the box, and another phone's row only once all its Drive photos are here.
+  // blank the rest), so it gets every photo of the box.
   const append = version >= 11;
-  if (b.imported && !append) {
-    await picsHere(b.id);
-    b = S.boxes.get(b.id); if (!b || !b.sheetRow || b.photosLinked) return;
-    if (picsNotHere(b).length) throw new Error('some of its photos haven’t loaded from Drive yet');
-  }
+  // Another phone's row needs v11: before it, a save from here would send that phone's photos again (new Drive files)
+  // and blank any link it added since this phone's last sync. Photos shot here wait on this phone.
+  if (b.imported && !append) { const e = new Error('another phone’s row: photos added here wait for backend v11 and stay on this phone'); e.noRetry = true; throw e; }
   if (!append && !b.imported && b.photosPurged) {            // cleared by the purge: AV–BJ still holds those, the new ones stay here
     await patchBox(b.id, x => { x.photosLinked = true; x.linkedBv = version; delete x.linkError; linkFresh(x); });
     return;
   }
-  const row = +b.sheetRow, ids = b.photos.slice();
-  const known = ids.map(id => S.photos.get(id)).filter(Boolean), legacy = append && b.legacyPhotoLinks ? Math.min(b.legacySavedCount || 15, known.length) : 0;
-  const inDrive = p => p.driveId || p.src === 'drive';   // another phone's photo loaded from Drive is never sent again (v11 adds links)
-  const linked = append ? known.filter((p, i) => inDrive(p) || i < legacy) : [], want = append ? known.filter((p, i) => !inDrive(p) && i >= legacy) : known;
+  const row = +b.sheetRow, ids = b.photos.slice(), leg = legacySet(b);
+  const known = ids.map(id => S.photos.get(id)).filter(Boolean);
+  const inDrive = p => !!(p.driveId || p.src === 'drive' || leg.has(p.id));   // another phone's photo loaded from Drive is never sent again (v11 adds links)
+  const linked = append ? known.filter(inDrive) : [], want = append ? known.filter(p => !inDrive(p)) : known;
+  const drop = append ? (b.dropLinks || []).slice() : [];   // links of photos removed from the box here: they leave the row (v11)
   const ph = await ensurePhotos(want);
   if (!append && ph.length < want.length) throw new Error('some of its photos couldn’t be opened on this phone');
+  const unopened = want.length - ph.length;
   const ordered = [...ph.filter(p => p.kind === 'label'), ...ph.filter(p => p.kind !== 'label')];
-  if (!ordered.length) { await patchBox(b.id, x => { if (+x.sheetRow === row) { x.photosLinked = true; delete x.linkError; linkFresh(x); } }); return; }
+  // What another save still has to do, judged on the box as it is when this one is noted (inside its write lock): a
+  // photo added, moved or removed meanwhile, or a new row — never on a copy taken before the upload.
+  const photosLeft = x => +x.sheetRow !== row || (append
+    ? (lg => x.photos.some(id => { const p = S.photos.get(id); return p && !(p.driveId || p.src === 'drive' || lg.has(id)); }))(legacySet(x))
+    : x.photos.length !== ids.length || x.photos.some(id => !ids.includes(id)));
+  const cantOpen = () => { if (unopened) throw new Error(`${unopened} of its photos couldn’t be opened on this phone`); };
+  if (!ordered.length && !drop.length) {
+    let again = false;
+    await patchBox(b.id, x => {
+      if (+x.sheetRow !== row) { again = true; return; }
+      again = !unopened && photosLeft(x); x.photosLinked = !again && !unopened; x.linkedBv = version;   // noted: the next start doesn't save it again
+      if (!unopened) { delete x.linkError; linkFresh(x); }
+    });
+    if (again) queueLinks(b.id);
+    return cantOpen();
+  }
   S.linking = b.id; render();
   try {
     let nl = linked.filter(p => p.kind === 'label').length, ni = linked.filter(p => p.kind !== 'label').length;
@@ -2238,36 +2261,41 @@ async function linkPhotos(b) {
     // Checked against the tracking the sheet holds (what was sent): one corrected on the card isn't there until Update.
     // And against A–G as last synced (backend v11; an older one ignores it): a vendor's name or one BOL on two rows
     // matches a neighbour's tracking too, so only this box's row takes its photos.
-    const result = await api('photos', Object.assign({ row, expectTracking: (b.sentCells && b.sentCells[1]) || b.row.tracking, photos }, b.sentCells ? { expectCells: b.sentCells.slice(0, 7) } : {}));
+    const result = await api('photos', Object.assign({ row, expectTracking: (b.sentCells && b.sentCells[1]) || b.row.tracking, photos }, b.sentCells ? { expectCells: b.sentCells.slice(0, 7) } : {}, drop.length ? { drop } : {}));
     const byLabel = new Map((result.saved || []).map(x => [x.label, x]));
     const exact = Array.isArray(result.saved);
-    if (version >= 11 && !exact) throw new Error('Drive did not confirm every photo. Tap Save photos to retry.');
+    if (ordered.length && version >= 11 && !exact) throw new Error('Drive did not confirm every photo. Tap Save photos to retry.');
     if (exact && ordered.some((p, i) => !byLabel.has(photos[i].label))) throw new Error('Drive did not confirm every photo. Tap Save photos to retry.');
     // an older backend only answers links: their Drive file ids (it links the first 15)
     const links = new Map((result.links || []).map(l => [l.label, (String(l.url || '').match(/\/d\/([\w-]{10,})/) || [])[1]]).filter(x => x[1]));
-    const newPics = [];
+    const newPics = [], gone = [], dropped = new Set(Array.isArray(result.dropped) ? result.dropped : []);
     for (let i = 0; i < ordered.length; i++) {
-      const p = ordered[i], fid = exact ? byLabel.get(photos[i].label).id : links.get(photos[i].label);
+      const p = ordered[i], fid = exact ? byLabel.get(photos[i].label).id : links.get(photos[i].label), now = S.boxes.get(b.id);
+      // Removed from the phone, or moved to another box, while it uploaded: never written back to the phone, and (v11)
+      // the link it just got leaves the row again with the next save.
+      if (S.photos.get(p.id) !== p || !now || !now.photos.includes(p.id)) { if (fid && append) gone.push(fid); continue; }
       if (fid) { p.driveId = fid; await putPhoto(p); newPics.push({ id: fid, label: photos[i].label }); }
       else if (p.driveId) { delete p.driveId; await putPhoto(p); }
     }
-    const latest = S.boxes.get(b.id), moved = !latest || +latest.sheetRow !== row;
-    // a photo added, moved or removed meanwhile (or a new row) needs another save; this one isn't the box's last word
-    const pending = moved || (append ? latest.photos.some((id, i) => { const p = S.photos.get(id); return p && !inDrive(p) && i >= legacy; })
-      : latest.photos.length !== ids.length || latest.photos.some(id => !ids.includes(id)));
+    let pending = true;
     await patchBox(b.id, x => {
-      if (moved) return;
-      x.photosLinked = !pending; x.linkedBv = exact ? Math.max(11, version) : version;
+      if (+x.sheetRow !== row) return;
+      const dl = [...new Set([...(x.dropLinks || []).filter(id => !dropped.has(id)), ...gone])];
+      if (append && dl.length) x.dropLinks = dl; else delete x.dropLinks;     // v10 wrote exactly these: nothing to drop
+      // (a backend that doesn't answer which links it dropped keeps them listed, without saving again for them)
+      pending = !unopened && (photosLeft(x) || gone.length > 0 || (Array.isArray(result.dropped) && dl.length > 0));
+      x.photosLinked = !pending && !unopened; x.linkedBv = exact ? Math.max(11, version) : version;
       if (exact) { x.savedIds = [...new Set([...(x.savedIds || []), ...byLabel.values()].map(v => typeof v === 'string' ? v : v.id))]; if (!x.legacyPhotoLinks) delete x.legacySavedCount; }
-      else { delete x.legacyPhotoLinks; delete x.legacySavedCount; }      // AV–BJ now holds exactly these
+      else if (!append) { delete x.legacyPhotoLinks; delete x.legacySavedCount; delete x.legacyIds; }      // AV–BJ now holds exactly these
       if (x.imported) {                                   // its row's links are these now: the sync doesn't load them again
-        x.pics = append ? [...(x.pics || []), ...newPics] : newPics;
+        x.pics = append ? [...(x.pics || []).filter(q => !dropped.has(q.id)), ...newPics] : newPics;
         x.picsDone = [...new Set([...(x.picsDone || []), ...newPics.map(p => p.id)])];
       }
-      delete x.linkError; linkFresh(x);
+      if (!unopened) { delete x.linkError; linkFresh(x); }
     });
     if (pending) queueLinks(b.id);
     if (exact) for (const p of ph) { B64.delete(p.blob); CROPS.delete(p.blob); }      // free memory only after exact Drive ids arrive
+    cantOpen();
   } finally { S.linking = null; }
 }
 /* ================= label printing ==========   "Print label" sends the customer name (and piece, e.g. 1 / 2) to the backend; the print helper on the
@@ -2443,7 +2471,7 @@ async function syncDay() {
 /* Photos of a box that was shot on another device, from the Drive files linked in its sheet row. */
 /* Returns the download still running for that box (a read of the box waits for it). */
 const picsLoading = new Map(), picsWait = new Map();   // picsWait: box id -> the read asked for while its photos load
-const picsMissing = b => !!b.imported && !picsOff && (b.pics || []).some(p => !(b.picsDone || []).includes(p.id));
+const picsMissing = b => !!b.imported && !picsOff && (b.pics || []).some(p => !(b.picsDone || []).includes(p.id) && !(b.dropLinks || []).includes(p.id));
 /* Another phone's box takes the links its row holds now (at: when they were asked for). Every save makes new Drive
    files, so the copies this phone loaded of links that are gone leave the card (its own shots stay) and the row's
    photos load again, each once — never while the card is being read, its photos load or one is open in the viewer. */
@@ -2463,7 +2491,7 @@ function loadPics(b) {
   if (!b.imported || picsOff) return Promise.resolve();
   if (picsLoading.has(b.id)) return picsLoading.get(b.id);
   const own = new Set(b.photos.map(id => (S.photos.get(id) || {}).driveId).filter(Boolean));   // incl. photos shot here and saved to Drive
-  const want = (b.pics || []).filter(p => !(b.picsDone || []).includes(p.id) && !own.has(p.id));
+  const want = (b.pics || []).filter(p => !(b.picsDone || []).includes(p.id) && !own.has(p.id) && !(b.dropLinks || []).includes(p.id));   // (removed here: its link leaves the row)
   if (!want.length) return Promise.resolve();
   const run = (async () => {
     await null;                                      // listed as running before it starts
@@ -2542,7 +2570,8 @@ $('#ppGo').addEventListener('click', async () => {
   ppClose();
   if (b) { if (numbered && n > 1) await patchBox(b.id, x => { x.lastPrintTotal = n; }); printLabel(b, false, n, numbered, from, to); }
 });
-const unlinked = () => allBoxes().filter(b => b.sheetRow && !b.photosLinked && b.photos.length && !LINK.q.includes(b.id) && S.linking !== b.id);
+const waitsV11 = b => !!b.imported && S.bvLive && S.bv < 11;    // another phone's row: photos shot here wait for backend v11 (a tap can't help)
+const unlinked = () => allBoxes().filter(b => b.sheetRow && !b.photosLinked && b.photos.length && !LINK.q.includes(b.id) && S.linking !== b.id && !waitsV11(b));
 async function updateRows(onlyId, isUndo) {
   const list = dirtyBoxes().filter(b => !onlyId || b.id === onlyId); if (!list.length || S.busy) return;
   S.busy = true; render();
@@ -2723,13 +2752,14 @@ function cardHtml(b) {
     ${b.undoUpdate && b.undoUpdate.until > Date.now() ? '<button type="button" class="btn" data-act="upd-undo">Undo update</button>' : ''}
     </div></div>
     <div class="card-delete"><button type="button" class="btn danger" data-act="del">Delete box</button></div></div>`;
-  if (S.confirmDel === b.id) h += `<div class="confirm"><span>Delete box #${b.seq} and its ${ph.length} photo${ph.length === 1 ? '' : 's'}?${b.sheetRow ? ' Its row stays in the sheet.' : ''}</span>
+  const unsure = S.confirmDel === b.id && b.sheetRow ? ph.length - driveSavedIds(b).size : 0;   // deleting the card erases them: Drive never confirmed them
+  if (S.confirmDel === b.id) h += `<div class="confirm"><span>Delete box #${b.seq} and its ${ph.length} photo${ph.length === 1 ? '' : 's'}?${b.sheetRow ? ' Its row stays in the sheet.' : ''}${unsure > 0 ? ` <b>${unsure} of ${ph.length === 1 ? 'it' : 'them'} ${unsure === 1 ? 'isn’t' : 'aren’t'} confirmed in Drive and will be lost.</b>` : ''}</span>
     <button type="button" class="btn small danger" data-act="del-yes">Delete</button><button type="button" class="btn small" data-act="del-no">Keep</button></div>`;
   const m = b.read && b.read.ms;
   if (m) h += `<div class="muted">Read in ${(m.total / 1000).toFixed(1)} s after you finished the box${b.read.ahead ? ' (read ahead while shooting)' : ''} — sorting ${((m.sort || 0) / 1000).toFixed(1)} · reading + tracking check ${((m.read || 0) / 1000).toFixed(1)}` +
     ` · ${b.read.escalated ? 'medium, then high (something looked unsure)' : (b.read.effort || 'high') + ' effort'}${b.read.careful ? ' · careful model' : ''}</div>`;
   if (b.sheetRow && b.photosPurged) h += '<div class="muted">Older photos of this box were already cleared.</div>';
-  if (b.sheetRow) { const saved = driveSavedIds(b), legacy = b.legacyPhotoLinks ? Math.min(b.legacySavedCount || 15, b.photos.length) : 0, missed = Math.max(0, b.photos.length - saved.size - legacy), more = b.photos.length > 15 && !missed && !legacy ? ` · ${b.photos.length - 15} more in the Drive photo folder` : ''; h += `<div class="muted">✓ In the sheet at row ${b.sheetRow} · ${b.photosLinked ? 'photos linked in AV–BJ' : (S.linking === b.id || LINK.q.includes(b.id) ? 'saving photos…' : (b.linkError ? 'photos not saved yet — tap “Save photos” below' : 'photos waiting to save'))}${legacy ? ` · ${legacy} older Drive link${legacy === 1 ? '' : 's'} kept on phone until exact confirmation` : ''}${missed ? ` · ${missed} photo${missed === 1 ? '' : 's'} ${legacy ? 'without an exact Drive ID' : 'not saved to Drive'}` : more}.</div>`; }
+  if (b.sheetRow) { const saved = driveSavedIds(b), lg = legacySet(b), legacy = b.photos.filter(id => lg.has(id) && !saved.has(id)).length, missed = Math.max(0, b.photos.length - saved.size - legacy), more = b.photos.length > 15 && !missed ? ` · ${b.photos.length - 15} more in the Drive photo folder` : ''; h += `<div class="muted">✓ In the sheet at row ${b.sheetRow} · ${b.photosLinked ? 'photos linked in AV–BJ' : (S.linking === b.id || LINK.q.includes(b.id) ? 'saving photos…' : (waitsV11(b) ? 'photos shot here wait on this phone for backend v11' : b.linkError ? 'photos not saved yet — tap “Save photos” below' : 'photos waiting to save'))}${legacy ? ` · ${legacy} photo${legacy === 1 ? '' : 's'} saved by the previous app version (kept on this phone: Drive can’t confirm ${legacy === 1 ? 'it' : 'them'} one by one)` : ''}${missed ? ` · ${missed} photo${missed === 1 ? '' : 's'} not saved to Drive` : more}.</div>`; }
   return h + `</div></article>`;
 }
 const sig = new Map();
@@ -3064,7 +3094,9 @@ function openLb(pid) {
   }
   $('#lb').hidden = false;
 }
-/* A photo moved or removed in the viewer: a box in the sheet saves its photos again (AV–BJ follows). */
+/* A photo moved or removed in the viewer: a box in the sheet saves its photos again (AV–BJ follows: backend v10 gets
+   exactly the photos left, v11 is asked to drop the link of the one that left — only that link, never another's). */
+const dropLink = (b, fid) => { if (b.sheetRow && fid) b.dropLinks = [...new Set([...(b.dropLinks || []), fid])]; };
 async function relinkAfterEdit(id) {
   const b = S.boxes.get(id); if (!b || !b.sheetRow) return;
   await patchBox(id, x => { x.photosLinked = false; delete x.linkError; });
@@ -3078,9 +3110,10 @@ $('#lbMoveBtn').addEventListener('click', async () => {
   const { pid, box } = S.lb; await loadPhoto(pid); const loaded = S.photos.get(pid); if (!loaded || !loaded.blob) { notice('Photo is still loading. Try again.', true); return; } closeLb();
   let to = $('#lbMove').value;
   if (to === '__new') to = (await newBox()).id;
-  const p = S.photos.get(pid);
-  await patchBox(box, b => { b.photos = b.photos.filter(x => x !== pid); b.ok = false; });
-  p.box = to; delete p.driveId; await putPhoto(p);                     // its Drive file is the old box's
+  const p = S.photos.get(pid), fid = p.driveId;
+  await patchBox(box, b => { markLegacy(b); b.photos = b.photos.filter(x => x !== pid); b.ok = false; dropLink(b, fid); });
+  // its Drive file is the old box's (a copy loaded from another phone's row too): the box it joins saves it as its own
+  p.box = to; delete p.driveId; if (p.src === 'drive') p.src = 'moved'; await putPhoto(p);
   await patchBox(to, b => { b.photos.push(pid); b.ok = false; });
   relinkAfterEdit(box); relinkAfterEdit(to);
   if (S.boxes.get(box).photos.length) queueRead(box);
@@ -3096,8 +3129,10 @@ $('#lbDel').addEventListener('click', async () => {
   if (!S.lb || !S.lb.box) return;
   if (!S.lbDelConfirm) { S.lbDelConfirm = true; $('#lbDel').textContent = 'Tap again to remove'; return; }
   const { pid, box } = S.lb; closeLb(); S.lbDelConfirm = false;
+  const fid = (S.photos.get(pid) || {}).driveId;
+  await patchBox(box, b => markLegacy(b));                             // which photos the old app saved: noted while this one is here
   await dropPhoto(pid);
-  await patchBox(box, b => { b.photos = b.photos.filter(x => x !== pid); b.ok = false; });
+  await patchBox(box, b => { b.photos = b.photos.filter(x => x !== pid); b.ok = false; dropLink(b, fid); });
   relinkAfterEdit(box);
   if (S.boxes.get(box).photos.length) queueRead(box); else render();
 });
@@ -3280,11 +3315,13 @@ function driveSavedIds(b) {
 
   return known;
 }
+/* Only what Drive confirmed leaves the phone: a photo with its exact Drive file (a save's answer, or a copy loaded from
+   that file for another phone's row) — whenever it was shot. A photo the old app saved has no such id and stays. */
 function purgeCandidates() {
   const cutoff = Date.now() - 7 * 86400000, out = [];
   for (const b of allBoxes()) if (b.sheetRow && !b.wrongRow && b.createdAt <= cutoff) {
     const saved = driveSavedIds(b);
-    for (const id of b.photos || []) { const p = S.photos.get(id); if (saved.has(id) && (!b.sentAt || !p || !p.t || p.t <= b.sentAt)) out.push({ b, id }); }
+    for (const id of b.photos || []) if (saved.has(id)) out.push({ b, id });
   }
   return out;
 }
@@ -3296,12 +3333,26 @@ $('#purgeBtn').addEventListener('click', async () => {
     return;
   }
   S.purgeConfirm = false; let n = 0; const byBox = new Map();
-  for (const { b, id } of candidates) { await dropPhoto(id); n++; if (!byBox.has(b.id)) byBox.set(b.id, b); }
-  for (const b of byBox.values()) { b.photos = (b.photos || []).filter(id => S.photos.has(id)); b.photosPurged = true; await putBox(b); }
-  let kept = 0;                                        // what stays on the phone of boxes in the sheet (not another phone's Drive copies)
-  for (const b of allBoxes()) if (b.sheetRow) for (const id of b.photos || []) { const p = S.photos.get(id); if (p && p.src !== 'drive') kept++; }
+  for (const { b, id } of candidates) byBox.set(b.id, [...(byBox.get(b.id) || []), id]);
+  // box by box, inside its write lock and on the box as it is now: a photo added, moved or no longer confirmed meanwhile stays
+  for (const [bid, ids] of byBox) await withBoxWrite(bid, async () => {
+    const b = S.boxes.get(bid); if (!b) return;
+    const saved = driveSavedIds(b), gone = [];
+    for (const id of ids) if (b.photos.includes(id) && saved.has(id)) { gone.push((S.photos.get(id) || {}).driveId); await dropPhoto(id); n++; }
+    b.photos = (b.photos || []).filter(id => S.photos.has(id));
+    // another phone's box loads them from Drive again if they're needed (its card opened); an own box notes it was cleared
+    if (b.imported) b.picsDone = (b.picsDone || []).filter(d => !gone.includes(d)); else b.photosPurged = true;
+    await putBox(b);
+  });
+  // what stays on the phone of boxes in the sheet: not saved to Drive yet, or saved by the old app (no exact Drive id)
+  let unsaved = 0, older = 0;
+  for (const b of allBoxes()) if (b.sheetRow) {
+    const saved = driveSavedIds(b), lg = (x => { markLegacy(x); return legacySet(x); })(Object.assign({}, b));   // (a copy: nothing is marked here)
+    for (const id of b.photos || []) if (S.photos.has(id) && !saved.has(id)) { if (lg.has(id)) older++; else unsaved++; }
+  }
   $('#purgeBtn').textContent = 'Delete photos of boxes already in the sheet (older than 7 days)';
-  $('#storeInfo').textContent = `Deleted ${n} photo${n === 1 ? '' : 's'}.` + (kept ? ` Kept ${kept} that aren’t saved to Drive.` : ''); render();
+  $('#storeInfo').textContent = `Deleted ${n} photo${n === 1 ? '' : 's'}.` + (unsaved ? ` Kept ${unsaved} that aren’t saved to Drive.` : '')
+    + (older ? ` Kept ${older} older photo${older === 1 ? '' : 's'} saved by the previous app version: Drive can’t confirm ${older === 1 ? 'it' : 'them'} one by one.` : ''); render();
 });
 
 /* The purge before v38 left no mark on the boxes it cleared (all their photos gone, the row still linked): an own box
@@ -3339,8 +3390,11 @@ async function markOldPurges() {
   render();
   // Repair orphaned photo metadata after the first screen is ready; full blobs may be large.
   (async () => { for (const p of bootPhotos) if (p.box) {
-    const b = S.boxes.get(p.box), full = await getPhoto(p.id);
-    if (!full || !full.blob) continue;
+    // A photo its box lists needs nothing (the usual case): only the others are read in full, one at a time, and are
+    // looked at again after that read (moved, removed or put back in its box meanwhile: left alone).
+    if (((S.boxes.get(p.box) || {}).photos || []).includes(p.id)) continue;
+    const full = await getPhoto(p.id), b = S.boxes.get(p.box);
+    if (!full || !full.blob || S.photos.get(p.id) !== p || (b && (b.photos || []).includes(p.id))) continue;
     // Already sorted, and its box was read or sent after it was taken without it: the operator removed it (an older
     // version could write a removed photo back). It waits to be sorted instead of going back into that box.
     if (b && full.kind && !(b.photos || []).includes(p.id) && Math.max(b.sentAt || 0, (b.read || {}).at || 0) > (full.t || 0)) { full.box = null; S.photos.set(full.id, full); await putPhoto(full); continue; }
@@ -3351,15 +3405,25 @@ async function markOldPurges() {
   tabShow();
   if (S.cfg.url && S.cfg.token) {
     api('ping').then(async j => {
-      S.bv = +j.v || 1; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv));
+      S.bv = +j.v || 1; S.bvLive = true; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv));
       tabSeen(j);                                       // refresh old cached phones after a backend deployment
-      for (const b of allBoxes()) if (b.sheetRow && b.photos.length && b.photosLinked) {
+      // Boxes saved by an older app or backend: noted once, each inside its write lock on the box as it is then (a photo
+      // added meanwhile is never written over).
+      const due = b => b.sheetRow && b.photos.length && b.photosLinked && (!b.linkedBv || (S.bv >= 11 && b.linkedBv < 11));
+      for (const b0 of allBoxes().filter(due)) await withBoxWrite(b0.id, async () => {
+        const b = S.boxes.get(b0.id); if (!b || !due(b)) return;
         const exact = driveSavedIds(b).size > 0 || (b.savedIds || []).length > 0;
-        if (!b.linkedBv && !b.imported && !exact) {
-          b.legacySavedCount = Math.min(b.legacySavedCount || 15, b.photos.length); b.legacyPhotoLinks = true; b.linkedBv = S.bv; await putBox(b);
-        } else if (S.bv >= 11 && (b.linkedBv || 10) < 11) { b.photosLinked = false; await putBox(b); }
-        else if (!b.linkedBv) { b.linkedBv = S.bv; await putBox(b); }
-      }
+        if (!b.linkedBv && !b.imported && !exact) {   // the old app's save: its first 15 (labels first) are in Drive
+          markLegacy(b); b.linkedBv = S.bv;
+          const lg = legacySet(b);
+          if (S.bv >= 11 && b.photos.some(id => S.photos.has(id) && !lg.has(id))) b.photosLinked = false;   // the rest go now (v11 adds them)
+        } else if (S.bv >= 11 && (b.linkedBv || 10) < 11) {
+          // saved by backend v10 (it took 15): only a box with a photo Drive hasn't confirmed saves again
+          const saved = driveSavedIds(b), lg = legacySet(b);
+          if (b.photos.some(id => S.photos.has(id) && !saved.has(id) && !lg.has(id))) b.photosLinked = false; else b.linkedBv = S.bv;
+        } else b.linkedBv = S.bv;
+        await putBox(b);
+      }).catch(() => {});
       allBoxes().filter(b => b.sheetRow && !b.photosLinked && b.photos.length && !b.linkError).forEach(b => queueLinks(b.id));
       retryLinks(true);                                 // and those that failed before, unless the backend refused them lately
     }).catch(() => {});                                // which tab this device logs into (it can be changed from another phone)
