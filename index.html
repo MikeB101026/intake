@@ -995,9 +995,11 @@ async function openCamera(targetBoxId) {
         CAM.fillModes = (pc && pc.fillLightMode) || [];        // no automatic flash: it glares on glossy labels
       } catch (e) {}
     }
+    if (openId !== CAM.openId) return;                 // closed while it set itself up: no wake lock for it
     msg.hidden = true;
-    try { CAM.wake = await navigator.wakeLock?.request('screen'); } catch (e) {}
+    try { const w = await navigator.wakeLock?.request('screen'); if (openId === CAM.openId) CAM.wake = w; else if (w) w.release(); } catch (e) {}
   } catch (e) {
+    if (openId !== CAM.openId) return;
     msg.textContent = e && e.name === 'NotAllowedError'
       ? 'Camera blocked. Allow the camera for this app in Chrome (lock icon → Permissions), then try again.'
       : 'The camera couldn’t start. Close other camera apps and try again.';
@@ -1353,11 +1355,13 @@ const READ_BUDGET_MS = 20000;
 const PARALLEL = 1;   // one box read at a time, in order (the operator's choice); inside a box the calls run side by side
 S.active = new Set(); S.readStart = new Map(); S.again = new Map();   // box id -> a read asked for while that box was being read
 setInterval(() => { if (S.active.size) readProg(); }, 1000);   // live seconds counter while a box reads
+// Two requests for one box make one read. It stays a note's read (Contents + flags only) only if BOTH asked for that.
+function mergeReadOpts(a, o) { const noteOnly = !!(a.noteOnly && o.noteOnly); return Object.assign(a, o, { noteOnly }); }
 function queueRead(id, opts) {
   opts = opts || {};
   const q = S.readQ.find(j => j.id === id);
-  if (q) Object.assign(q.opts, opts);                                            // already waiting: keep the stronger request (Read again = high)
-  else if (S.active.has(id)) S.again.set(id, Object.assign({}, S.again.get(id), opts));   // being read now: read it again right after (pump)
+  if (q) mergeReadOpts(q.opts, opts);                                            // already waiting: keep the stronger request (Read again = high)
+  else if (S.active.has(id)) S.again.set(id, mergeReadOpts(Object.assign({ noteOnly: !!opts.noteOnly }, S.again.get(id)), opts));   // being read now: read it again right after (pump; its noteOnly decides)
   else S.readQ.push({ id, opts });
   patchBox(id, b => { if (b.status !== 'sent') b.status = 'queued'; b.readError = ''; });
   pump();
@@ -1707,6 +1711,7 @@ const dirtyBoxes = () => allBoxes().filter(b => b.day === S.day && b.sheetRow &&
    The boxes lock as "Sending…" the moment it's tapped, so there's nothing to tap twice. */
 async function planSend(only, auto) {
   let list = (only || sendable()).filter(b => !b.sheetRow && !S.sending.has(b.id)); if (!list.length || S.busy) return;
+  if (!auto) for (const b of list) if (b.heldTrk) patchBox(b.id, x => { delete x.heldTrk; });   // a tap on Send: the operator decides about a repeat now
   const stale = list.filter(b => b.photos.length && (b.note || '') !== ((b.read || {}).note || ''));
   if (stale.length) {
     for (const b of stale) { S.afterReadSend.add(b.id); queueRead(b.id, { noteOnly: false }); }
@@ -1751,7 +1756,8 @@ async function planSend(only, auto) {
     if (!dupes.length) return await executeSend(list, auto);
     for (const d of dupes) S.sending.delete(d.b.id);
     if (auto) {                                       // automatic sending never decides about repeats: hold it for the operator
-      for (const d of dupes) { S.held.add(d.b.id); notice(`Box #${d.b.seq}: tracking ${d.b.row.tracking} is already in the sheet at row ${d.row}. Check it, then tap Send.`, true); }
+      // The hold is kept on the box while its tracking stays the same, so a later start doesn't check it again (autoSend).
+      for (const d of dupes) { S.held.add(d.b.id); await patchBox(d.b.id, x => { x.heldTrk = alnum(x.row.tracking); }); notice(`Box #${d.b.seq}: tracking ${d.b.row.tracking} is already in the sheet at row ${d.row}. Check it, then tap Send.`, true); }
       const rest = list.filter(b => !hits[b.row.tracking]);
       if (rest.length) return await executeSend(rest, auto);
       S.busy = false; barMsg(''); render(); autoSend(); return;
@@ -1791,7 +1797,9 @@ async function sendFailed(list, e, automatic) {
 function autoSend() {
   if (!S.autoSend || S.busy || S.plan || !S.cfg.url) return;
   if (!Array.isArray(S.watch)) { notice('Watch list not loaded. Auto-send is paused until it loads.', true); return; }
-  const b = sendable().find(x => !S.held.has(x.id) && !reasons(x).length && !watchHits(x).length);   // watch-list names wait for the operator
+  // Watch-list names wait for the operator, and so does a box the repeat check held (at an earlier start too) while its
+  // tracking is the one it held: a tap on Send decides.
+  const b = sendable().find(x => !S.held.has(x.id) && !(x.heldTrk && x.heldTrk === alnum(x.row.tracking)) && !reasons(x).length && !watchHits(x).length);
   if (b && !S.autoSendPaused) planSend([b], true);
 }
 async function executeSend(list, automatic) {
@@ -2439,6 +2447,7 @@ document.addEventListener('change', e => {
   const key = editKey(card.dataset.id, field); clearTimeout(editTimers.get(key)); editTimers.delete(key);
   if (field === 'note') {
     const id = card.dataset.id, b = S.boxes.get(id), was = b ? (b.note || '') : '';
+    if (b) b.note = v.trim();                        // at once: patchBox runs later, and the checks below need the new note
     patchBox(id, x => { x.note = v.trim(); });
     const ta = $('#curNote');                        // the box in progress: its note box shows the card's note at once
     if (id === S.current && ta.dataset.box === id) { ta.value = v.trim(); ta.dataset.dirty = ''; }
@@ -2731,6 +2740,9 @@ $('#purgeBtn').addEventListener('click', async () => {
   (async () => { for (const p of bootPhotos) if (p.box) {
     const b = S.boxes.get(p.box), full = await getPhoto(p.id);
     if (!full || !full.blob) continue;
+    // Already sorted, and its box was read or sent after it was taken without it: the operator removed it (an older
+    // version could write a removed photo back). It waits to be sorted instead of going back into that box.
+    if (b && full.kind && !(b.photos || []).includes(p.id) && Math.max(b.sentAt || 0, (b.read || {}).at || 0) > (full.t || 0)) { full.box = null; S.photos.set(full.id, full); await putPhoto(full); continue; }
     if (!b) { full.box = null; S.photos.set(full.id, full); await putPhoto(full); }
     else if (!(b.photos || []).includes(p.id)) await attachToBox(b.id, [full]);
   } })().catch(() => {});

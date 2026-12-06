@@ -41,18 +41,22 @@ const PORT = +process.env.PORT || 10001;
     if (by('q2').weight !== '120') fail('LIAM NOLAN\'s card took the other pallet\'s weight: ' + by('q2').weight);
     const extra = all.filter(b => b.imported);
     if (extra.length) fail('extra cards: ' + extra.map(b => `#${b.seq} ${b.customer} row ${b.sheetRow}`).join(', '));
-    // the operator fixes the weights on the cards and taps Update sheet row on pallet 2's card
+    // the operator fixes the weights on the cards and taps Update sheet row on each card
     await G.G2.expand(t, 'p2');
     await t.page.fill('#wt-p2', '360'); await t.page.press('#wt-p2', 'Tab'); await G.idle(t);
     await t.ev('patchBox("q2", x => { x.row.weight = "125"; x.edited.weight = true; }).then(() => 1)');
     await t.page.click('[data-id="p2"] [data-act="upd"]'); await G.idle(t);
+    // v40 (FEATURES-M1): a card's Update sheet row writes only that card, so LIAM NOLAN's card is updated on its own
+    await G.G2.expand(t, 'q2');
+    await t.page.click('[data-id="q2"] [data-act="upd"]'); await G.idle(t);
     const w = n => ctl.sheet.get(n).cells[3];
     if (w(105) !== '360' || w(104) !== '400') fail(`Update: row 104 ${w(104)} lb, row 105 ${w(105)} lb (${await G.noticeText(t)})`);
     if (w(107) !== '125' || w(106) !== '90') fail(`Update: row 106 ${w(106)} lb, row 107 ${w(107)} lb`);
     if (ctl.writes.some(x => x.op === 'update' && (x.row === 104 || x.row === 106))) fail('Update wrote the other pallet\'s row');
     // their photos are saved again (a photo changed on the card)
     const up0 = ctl.uploads.length;
-    await t.ev('patchBox("p2", x => { x.photosLinked = false; }).then(() => patchBox("q2", x => { x.photosLinked = false; })).then(() => { queueLinks("p2"); queueLinks("q2"); return 1; })');
+    // (v40 counts the seeded v39-style links as already on Drive; drop that mark so the changed photos go up again)
+    await t.ev('patchBox("p2", x => { x.photosLinked = false; delete x.legacyPhotoLinks; delete x.legacySavedCount; }).then(() => patchBox("q2", x => { x.photosLinked = false; delete x.legacyPhotoLinks; delete x.legacySavedCount; })).then(() => { queueLinks("p2"); queueLinks("q2"); return 1; })');
     await G.idle(t);
     const rows = ctl.uploads.slice(up0).map(u => u.row).sort();
     if (JSON.stringify(rows) !== '[105,107]') fail('photo saves went to rows ' + JSON.stringify(rows));

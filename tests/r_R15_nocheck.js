@@ -15,7 +15,18 @@ const plan = t => t.page.evaluate(() => { const el = document.querySelector('#pl
     const prev = last; last = op;
     if (op === 'dayRows' && (failAll || (armed && prev === 'append'))) { armed = false; failed++; return 'ABORT'; }
   } };
-  const t = await G.begin(ctl, { port: PORT, repo: process.env.REPO || require('path').resolve(__dirname, '..') });
+  // The live backend (v10) names which log tab and day a repeat is on (dupeInfo); v40 marks a box as sent only when
+  // that matches. The fake answers the same way here when it doesn't yet.
+  const base = G.makeBackend4(ctl);
+  const backend = async (op, body, calls) => {
+    const out = await base(op, body, calls);
+    if (out && typeof out === 'object' && /^(append|dayRows)$/.test(op) && !out.tab) out.tab = 'T';
+    if (op === 'append' && out && out.dupes && !out.dupeInfo) out.dupeInfo = Object.fromEntries(Object.entries(out.dupes).map(([k, row]) => {
+      const r = ctl.sheet.get(+row); return [k, { tab: 'T', row, name: r ? r.cells[0] : '', day: r ? r.day : '' }];
+    }));
+    return out;
+  };
+  const t = await G.begin(ctl, { port: PORT, repo: process.env.REPO || require('path').resolve(__dirname, '..'), backend });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
   try {
@@ -59,8 +70,10 @@ const plan = t => t.page.evaluate(() => { const el = document.querySelector('#pl
     p = await plan(t);
     if (!p.shown) fail('(C) no bar for a first send: ' + await G.noticeText(t));
     else {
-      if (/own earlier send/.test(p.text)) fail('(C) the bar claims a row it couldn\'t check: ' + p.text);
-      if (!/Couldn’t check the sheet just now/.test(p.text)) fail('(C) the bar doesn\'t say the sheet couldn\'t be checked: ' + p.text);
+      if (/own earlier send/.test(p.text) || p.adopt) fail('(C) the bar claims a row it couldn\'t check: ' + p.text);
+      // v40's bar names the repeat's log and day from the backend's answer (dupeInfo), so it can say why the row isn't
+      // this box's without reading the day's rows; either way it must say the row can't be marked as this box's.
+      if (!/Couldn’t check the sheet just now|not safe to mark here/.test(p.text)) fail('(C) the bar doesn\'t say the sheet couldn\'t be checked: ' + p.text);
       await t.page.click('#planCancel'); await G.idle(t);
     }
     failAll = false;

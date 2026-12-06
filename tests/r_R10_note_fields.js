@@ -2,7 +2,7 @@
 // flags. (A) Sent as JOHN SMTIH before the update, fixed to JOHN SMITH in the sheet and synced by v37 (nothing marked as
 // edited); Claude still reads JOHN SMTIH: the name stays JOHN SMITH (before: the card went back to JOHN SMTIH, "Changed",
 // and Update sheet row wrote it over the office's fix). (B) Claude reads the weight differently the second time: it stays.
-// (C) A box that had a Read again before (its later reads stay careful): the same, and the read is still careful.
+// (C) A box that had a Read again before: the same (v40: the note's read is a normal one, careful was for that Read again only).
 // Update sheet row then writes only the note's line. (E) Read again still reads every field.
 const { G, G2, L, makeBackend5, typeField, view } = require('./lib_g5.js');
 const NAME = 'r_R10_note_fields';
@@ -35,7 +35,9 @@ const PORT = +process.env.PORT || 10640;
       if (r[field] !== want) fail(`${id}: ${field} is now ${JSON.stringify(r[field])}`);
       if (!/PHONE CASE \(2 TOTAL\)/.test(r.contents) || v.view !== 'dirty') fail(`${id}: not Changed with the note's line: ` + JSON.stringify(v));
     }
-    if (!(await t.ev(`!!(S.boxes.get('c').read || {}).careful`))) fail('c: its read is no longer careful');
+    // v40 plan (FEATURES-4/M5, "One Read again makes every later read of that box expensive"): careful mode is for the
+    // Read again it was asked for only, so the note's read after it is a normal one.
+    if (await t.ev(`!!(S.boxes.get('c').read || {}).careful`)) fail('c: the note’s read was careful (v40: careful only for the Read again asked for)');
     const bar = (await t.page.textContent('#sendBtn')).trim();
     if (bar !== 'Update 3 changed rows') fail('bar: ' + bar);
     else { await t.page.click('#sendBtn'); await t.page.waitForTimeout(500); await G.idle(t); }
