@@ -532,7 +532,9 @@ const uid = () => { const a = new Uint8Array(10); crypto.getRandomValues(a); ret
 const ls = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
 function normTrack(t) { t = caps(t); return /^(DELIVERED BY|PICK ?UP BY|NOT IN FRAME)/.test(t) ? t : t.replace(/[\s-]/g, ''); }
 function roundWeight(v, unit) {
-  const n = parseFloat(String(v ?? '').replace(',', '.').replace(/[^0-9.]/g, ''));
+  // A thousands comma ("1,250 LBS" on a bill of lading, "2,400" typed) is 1250 / 2400; a decimal comma ("12,5", "0,5") is 12.5
+  const s = String(v ?? '').replace(/(^|[^\d.,])([1-9]\d{0,2}(?:,\d{3})+)(?![\d,])/g, (m, a, k) => a + k.replace(/,/g, ''));
+  const n = parseFloat(s.replace(',', '.').replace(/[^0-9.]/g, ''));
   if (!isFinite(n)) return '';
   return String(Math.floor((/kg/i.test(unit || '') ? n * 2.2046 : n) + 0.5));
 }
@@ -920,13 +922,19 @@ function relinked() {
   for (const b of allBoxes()) if (b.sheetRow && !b.photosLinked && b.photos.length && NOT_LINKED.test(b.linkError || '')) queueLinks(b.id);
   render(); autoSend();
 }
+/* A request found no connection and nothing has answered since (no signal): a read that failed for no connection isn't
+   tried again meanwhile (readWaiting), so its few tries aren't used up in the dead zone. The next answer (the sheet
+   check every 30 s, any request) or the phone's 'online' ends it. */
+let netDown = false;
+window.addEventListener('online', () => { netDown = false; });   // the phone has a network again (before readWaiting's own 'online')
 // ms: give up after that long (a request that hangs on bad signal must not hold its place forever)
 async function post(url, body, ms) {
   let r; const ac = ms ? new AbortController() : null, tm = ac ? setTimeout(() => ac.abort(), ms) : 0;
   const late = () => ac && ac.signal.aborted ? new Error('The backend took too long to answer. Try again.') : null;
   try {
     r = await fetch(url, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), signal: ac ? ac.signal : undefined });
-  } catch (e) { clearTimeout(tm); throw late() || new Error('No connection to the backend. Check your signal and try again.'); }
+    netDown = false;
+  } catch (e) { clearTimeout(tm); if (!late()) netDown = true; throw late() || new Error('No connection to the backend. Check your signal and try again.'); }
   let j;
   try { j = await r.json(); } catch (e) { throw late() || new Error('The backend address doesn’t look right (Settings).'); }
   finally { clearTimeout(tm); }
@@ -1632,6 +1640,9 @@ async function attachToBox(boxId, photos) {
     }
     const next = Object.assign({}, b, { photos: [...(b.photos || [])], updatedAt: Date.now() });
     if (next.sheetRow && photos.some(p => p.src !== 'drive')) markLegacy(next);   // which photos the old app saved: noted before these join
+    // + Camera open on a finished card: DONE / Close reads its shots (queueRead clears this). Kept with the box, so an app
+    // closed before that reads them at its next start, before anything is sent.
+    if (camOn(boxId) && boxId !== S.current && !next.imported && photos.some(p => p.src !== 'drive')) next.camUnread = true;
     for (const p0 of photos) {
       const p = Object.assign(p0, { box: boxId });
       if (!next.photos.includes(p.id)) next.photos.push(p.id);
@@ -1662,6 +1673,7 @@ async function attachToBox(boxId, photos) {
    typed in by hand. Read again still reads it. */
 function readAdded(id, opts) {
   const b = S.boxes.get(id);
+  if (b && b.camUnread && ((b.sheetRow && b.photosPurged) || b.imported)) patchBox(id, x => { delete x.camUnread; });   // said now: not again at the next start
   if (b && b.sheetRow && b.photosPurged) notice(`Box #${b.seq}: its photos were cleared from this phone, so it isn’t read again — type what the photo adds into Contents.`, true);
   else if (b && b.imported) notice(`Box #${b.seq} is another phone’s: its new photo is saved but not read (a read here would undo that phone’s fixes) — type what it adds into Contents.`);
   else queueRead(id, opts);
@@ -1748,7 +1760,7 @@ function queueRead(id, opts) {
   else if (S.active.has(id)) { if (!same) S.again.set(id, mergeReadOpts(Object.assign({ noteOnly: !!opts.noteOnly }, S.again.get(id)), opts)); }   // being read now: read it again right after (pump; its noteOnly decides)
   else S.readQ.push({ id, opts });
   patchBox(id, b => {
-    if (b.status !== 'sent') b.status = 'queued'; b.readError = '';
+    if (b.status !== 'sent') b.status = 'queued'; b.readError = ''; delete b.camUnread;   // (the read its + Camera shots are owed)
     if (b.sheetRow) b.readPending = mergeReadOpts(Object.assign({ noteOnly: true }, b.readPending), Object.assign({ noteOnly: !!opts.noteOnly }, opts.effort && { effort: opts.effort }, opts.careful && { careful: true }));
   });
   pump();
@@ -1762,6 +1774,8 @@ function waitOnRead(id) {
 }
 // A read that will see this note is already on its way: waiting (it takes the note as it is when it starts), running with
 // it (or not yet started taking it), or asked again after the one running. Asking again would pay for it twice.
+// The note the read running on this box took when it started (readBox): every part of that read uses it, never the live b.note
+const readNoteOf = b => S.readNote.has(b.id) ? S.readNote.get(b.id) : (b.note || '');
 const noteReadOn = (id, note) => S.readQ.some(j => j.id === id) || S.again.has(id) || (S.active.has(id) && (!S.readNote.has(id) || S.readNote.get(id) === note));
 function readProg() {
   const n = S.active.size, w = S.readQ.length;
@@ -1861,11 +1875,13 @@ async function readBox(id, opts) {
       return rt.length >= 8 && alnum(noteUsed).includes(rt) ? Object.assign({}, x, { verify: Object.assign({}, x.verify, { match: true, by: 'note' }) }) : x;
     };
     // Start the label and item reads together, reusing any label read begun while shooting.
+    // Every part of this read takes the note it started with (noteUsed, S.readNote: b0 is the live box, a note typed
+    // meanwhile reads it again after this one), so the read after it never repeats one of its paid requests word for word.
     if (first === 'medium' && !careful) r = byNote(await readAhead(b0, labels, items, !!opts.waiting).catch(() => null));
     if (r) {
       // Only the LABEL is re-read at high when it looks unsure; the contents stay as read.
       if (unsure(r) && labels.length && performance.now() - T0 < READ_BUDGET_MS / 2) {
-        const lab = await startLabelRead(preOf(b0.id), labels, 'high', b0.note, !!opts.waiting).catch(() => null);
+        const lab = await startLabelRead(preOf(b0.id), labels, 'high', noteUsed, !!opts.waiting).catch(() => null);
         if (lab && lab.res && typeof lab.res === 'object') {
           const extraFlags = (Array.isArray(lab.res.flags) ? lab.res.flags : []).map(caps).filter(Boolean);
           r = byNote(Object.assign({}, r, { res: Object.assign({}, lab.res, { invoice: !!(r.res.invoice || lab.res.invoice) }), verify: verifyOf(lab.res, lab.v), flags: [...new Set([...r.flags, ...extraFlags])] }));
@@ -1880,7 +1896,7 @@ async function readBox(id, opts) {
     }
     ms.read = Math.round(performance.now() - t1);
     ms.total = Math.round(performance.now() - T0);
-    const { res, verify, contents, flags } = r;
+    const { res, verify, contents, flags, photoFlags = [] } = r;
     const noteOnly = wasSent && !!opts.noteOnly && noteUsed !== ((b0.read || {}).note || '');
     await patchBox(id, b => {
       const ed = b.edited || {};
@@ -1903,15 +1919,19 @@ async function readBox(id, opts) {
       } else if (!noteOnly && res.invoice && !ed.invoice) b.row.invoice = true;
       if (!ed.contents && !(contents.length === 0 && keep('contents', ''))) { b.row.contents = joinProof(b, contents); b.proof = contents; }
       const wp = String(res.weight_printed || ''), extra = [];
+      let had = null;
       // Contents fixed by hand stay as they are, but a line only a photo added since gives, or a note changed since, is
       // never dropped quietly: it is flagged and the box waits on Check (see handFixed). b.read is still the last read.
       if (ed.contents) {
-        const eb = b.editBase, had = new Set(eb ? eb.photos : (b.proof || []).flatMap(c => c.photos || []));
+        const eb = b.editBase; had = new Set(eb ? eb.photos : (b.proof || []).flatMap(c => c.photos || []));
         // A line already typed into Contents word for word, count and all, is in them: never flagged (another count is).
         const typed = new Set(String(b.row.contents || '').split(/\s*\/\/\/\s*|\n/).map(caps).filter(Boolean));
         if (!b.imported && (eb || had.size)) for (const c of contents) if ((c.photos || []).length && c.photos.every(pid => !had.has(pid)) && !typed.has(caps(c.line))) extra.push(`NOT IN CONTENTS — ${c.line}`);
         if (noteUsed !== (eb ? eb.note : ((b.read || {}).note || ''))) extra.push('NOTE CHANGED AFTER THE CONTENTS WERE FIXED — CHECK CONTENTS');
       }
+      // An inside photo on no line (loosePhotos). Contents fixed by hand: the photos they were fixed against need no word,
+      // and a line a newer photo gives is NOT IN CONTENTS above; a newer photo that gave nothing is still said.
+      for (const x of photoFlags) if (!had || (x.nothing && !had.has(x.id))) extra.push(x.flag);
       if (/kg/i.test(res.weight_unit || '') && wp) extra.push(`${wp} KG = ${b.row.weight} LB`);
       else if (wp && wp !== b.row.weight && /\./.test(wp)) extra.push(`LABEL ${wp} LB — ROUNDED TO ${b.row.weight}`);
       if (b.row.weight === '0') extra.push('UNDER 0.5 LB — LOGGED 0');
@@ -1930,19 +1950,23 @@ async function readBox(id, opts) {
 /* One full read at one effort level. The main read, the extra contents photos and the independent
    tracking check all run AT THE SAME TIME, so the check adds no waiting. */
 async function readOnce(b0, labels, items, effort, careful, waiting) {
-  const MAX = 20;
+  const MAX = 20, pre = preOf(b0.id), note = readNoteOf(b0);
   const lb = labels.slice(0, MAX), firstN = Math.max(0, Math.min(items.length, MAX - lb.length));
-  const mainP = claude({ system: SYS, prompt: mainPrompt(lb.length, firstN, b0.note, capsDate(b0.day)), effort, careful, waiting,
+  const mainP = claude({ system: SYS, prompt: mainPrompt(lb.length, firstN, note, capsDate(b0.day)), effort, careful, waiting,
     images: [...lb.map(p => ({ blob: p.blob, max: SIZE.label })), ...items.slice(0, firstN).map(p => ({ blob: p.blob, max: SIZE.inside }))] });
   const extraP = [];
   for (let i = firstN; i < items.length; i += MAX) {
     const chunk = items.slice(i, i + MAX), off = i;
-    extraP.push(claude({ system: SYS, prompt: itemsPrompt(chunk.length, b0.note), effort, careful, waiting, images: chunk.map(p => ({ blob: p.blob, max: SIZE.inside })) })
+    extraP.push(claude({ system: SYS, prompt: itemsPrompt(chunk.length, note), effort, careful, waiting, images: chunk.map(p => ({ blob: p.blob, max: SIZE.inside })) })
       .then(r => ({ r, off })));
   }
-  // The check reads the label photo the sorter marked (tight crop at full resolution when it gave a box).
-  const lp = lb.find(p => p.lbox) || lb[0];
+  // The check reads the label photo the sorter marked (tight crop at full resolution when it gave a box). The one the
+  // read ahead already answered for these label photos at this effort (labelRead) is the same request: it is reused, not
+  // paid for again. A careful read (Read again) asks its own.
+  const lp = lb.find(p => p.lbox) || lb[0], l6 = labels.slice(0, 6), pc = pre.check[effort];
+  const had = !careful && lp && pc && pc.p && pc.key === l6.map(p => p.id + ':' + (p.lbox || '')).join(',') && (l6.find(p => p.lbox) || l6[0]) === lp ? pc.p : null;
   const checkP = lp ? (async () => {
+    const v0 = had && await had; if (v0) return v0;   // (a check that failed answers null: asked here)
     const img = await labelCrop(lp);
     return claude({ prompt: VERIFY_PROMPT, images: [{ blob: img, max: SIZE.label }], effort, careful, waiting });
   })().catch(() => null) : Promise.resolve(null);
@@ -1966,13 +1990,16 @@ async function readOnce(b0, labels, items, effort, careful, waiting) {
     }
     for (const f of (r2 && r2.flags) || []) if (caps(f)) flags.push(caps(f));
   }
+  // An inside photo this read put on no line: what the photo's own reading (read ahead, already paid) named is added, or
+  // it is flagged (loosePhotos)
+  const photoFlags = loosePhotos(b0, items, contents, p => { const j = pre.items.get(p.id); return j ? j.read : null; });
   let verify = null;
   if (lp && v && res.tracking) {
     const a = normTrack(res.tracking), bb = normTrack(v.tracking);
     verify = { first: a, second: bb, sure: !!v.sure, match: trackMatch(a, bb),
       weight: v.weight_printed ? String(v.weight_printed) : '', unit: v.weight_unit || '' };
   }
-  return { res, verify, contents, flags, hasLabel: !!lb.length };
+  return { res, verify, contents, flags, photoFlags, hasLabel: !!lb.length };
 }
 /* ================= read-ahead: read while the operator is still shooting ==========   The label (with its tracking check) starts reading the moment a photo is sorted as a label;
    every contents photo is read on its own as soon as it's sorted. When the box is finished,
@@ -2000,7 +2027,7 @@ function labelRead(pre, labels, effort, note, waiting, day) {
 function itemAhead(pre, p, waiting) {
   if (pre.items.has(p.id)) return;
   const job = itemRead(p, waiting); pre.items.set(p.id, job);
-  job.catch(() => { if (pre.items.get(p.id) === job) pre.items.delete(p.id); });
+  job.then(r => { job.read = r; }, () => { if (pre.items.get(p.id) === job) pre.items.delete(p.id); });   // read: its answer, once in (readOnce)
 }
 let itemReadActive = 0, ITEM_READ_MS = 45000; const itemReadWait = [];   // a read stuck on bad signal gives its slot up
 async function itemRead(p, waiting) {
@@ -2035,26 +2062,26 @@ function verifyOf(res, v) {
 }
 /* Start missing reads together, reusing any label result from a note edit. */
 async function readAhead(b0, labels, items, waiting) {
-  const pre = preOf(b0.id);
+  const pre = preOf(b0.id), note = readNoteOf(b0);
   if (waiting) itemReadsUp(b0.id);
-  if (labels.length && pre.labelKey !== labelKeyOf(labels, 'medium', b0.note)) startLabelRead(pre, labels, 'medium', b0.note, waiting);
+  if (labels.length && pre.labelKey !== labelKeyOf(labels, 'medium', note)) startLabelRead(pre, labels, 'medium', note, waiting);
   for (const p of items) itemAhead(pre, p, waiting);
   const [lab, per] = await Promise.all([labels.length ? pre.labelP : Promise.resolve(null), Promise.all(items.map(p => pre.items.get(p.id)))]);
   const res = Object.assign({}, (lab && lab.res) || {});
   if (labels.length && (!lab || !lab.res || typeof lab.res !== 'object')) throw new Error('label read failed');
   const flags = (Array.isArray(res.flags) ? res.flags : []).map(caps).filter(Boolean);
   let invoice = !!res.invoice, contents = [];
-  const noteNoInv = /\bNO\s+INVOICE\b/i.test(b0.note || '');   // the operator said NO INVOICE: a photo read without the note doesn't overrule it
+  const noteNoInv = /\bNO\s+INVOICE\b/i.test(note || '');   // the operator said NO INVOICE: a photo read without the note doesn't overrule it
   for (const r of per) { for (const f of (r && r.flags) || []) if (caps(f)) flags.push(caps(f)); if (r && r.invoice && !noteNoInv) invoice = true; }
   const clean = r => ((r && r.items) || []).filter(x => x && x.item);
   const paper = (Array.isArray(res.paperwork_items) ? res.paperwork_items : []).filter(c => c && c.item);
-  const noted = b0.note ? (Array.isArray(res.note_items) ? res.note_items : []).filter(c => c && c.item) : [];   // contents the operator's note gives
+  const noted = note ? (Array.isArray(res.note_items) ? res.note_items : []).filter(c => c && c.item) : [];   // contents the operator's note gives
   const labelProof = paper.length ? [(labels[(parseInt(res.label_photo, 10) || 1) - 1] || labels[0]).id] : [];
-  if (items.length === 1 && !b0.note && !paper.length) {
+  if (items.length === 1 && !note && !paper.length) {
     contents = clean(per[0]).map(c => ({ line: contentsLine(c), photos: [items[0].id] }));
   } else if (items.length) {
     const photosJson = JSON.stringify(per.map((r, i) => ({ n: i + 1, slip: !!(r && r.slip), items: clean(r).map(x => ({ item: caps(x.item), qty: parseInt(x.qty, 10) || 1 })) })));
-    const m = await claude({ system: SYS, prompt: MERGE_PROMPT(photosJson, b0.note, paper.length ? JSON.stringify(paper) : ''), effort: 'low', fast: true, images: items.slice(0, 20).map(p => ({ blob: p.blob, max: SIZE.sort })) });
+    const m = await claude({ system: SYS, prompt: MERGE_PROMPT(photosJson, note, paper.length ? JSON.stringify(paper) : ''), effort: 'low', fast: true, images: items.slice(0, 20).map(p => ({ blob: p.blob, max: SIZE.sort })) });
     contents = ((m && m.contents) || []).filter(c => c && c.item).map(c => {
       const ids = (Array.isArray(c.photos) ? c.photos : []).map(n => items[(parseInt(n, 10) || 0) - 1]).filter(Boolean).map(p => p.id);
       return { line: contentsLine(c), photos: ids.length ? ids : labelProof };
@@ -2068,9 +2095,31 @@ async function readAhead(b0, labels, items, waiting) {
     contents = res.carton_items.filter(c => c && c.item).map(c => ({ line: contentsLine(c), photos: [] }));
     flags.push('CONTENTS FROM CARTON PRINT');
   }
+  // An inside photo the combined contents left off every line (the merge dropped it, or its answer was malformed): its
+  // own reading's items are added as its own line(s), or it is flagged (loosePhotos)
+  const photoFlags = loosePhotos(b0, items, contents, (p, i) => per[i]);
   res.invoice = invoice;
-  return { res, verify: verifyOf(res, lab && lab.v), contents, flags: [...new Set(flags)], hasLabel: !!labels.length, ahead: true };
+  return { res, verify: verifyOf(res, lab && lab.v), contents, flags: [...new Set(flags)], photoFlags, hasLabel: !!labels.length, ahead: true };
 }
+/* After a read, every inside photo that is not a packing slip or invoice is on a contents line (the owner's report of
+   6 Dec: photos sat loose under one line without a word, and the box went in by itself). One left off every line: the
+   items its own reading named are added as its own line(s) with it; when that reading found nothing (or there is none),
+   the card says so. Either flag holds the box on Check (reasons) until the operator looks: it never goes in by itself.
+   Several photos on one line as one unit are fine. own(p, i): the photo's own reading {items, slip, invoice}, or null.
+   Adds to contents; → [{id, flag, nothing}]. */
+function loosePhotos(b0, items, contents, own) {
+  const onLine = new Set(contents.flatMap(c => c.photos || [])), out = [];
+  items.forEach((p, i) => {
+    const r = own(p, i), n = b0.photos.indexOf(p.id) + 1;
+    if (onLine.has(p.id) || (r && (r.slip || r.invoice))) return;
+    const lines = ((r && r.items) || []).filter(x => x && x.item).map(contentsLine);
+    for (const line of lines) contents.push({ line, photos: [p.id] });
+    out.push(lines.length ? { id: p.id, flag: `PHOTO ${n}: LEFT OUT OF THE CONTENTS — ADDED FROM ITS OWN READING: ${lines.join(', ')}` }
+      : { id: p.id, flag: `PHOTO ${n}: NOTHING READ — RETAKE IT OR TYPE IT IN`, nothing: true });
+  });
+  return out;
+}
+const PHOTO_FLAG = /^PHOTO \d+: (NOTHING READ|LEFT OUT OF THE CONTENTS)/;
 /* Worth a second, high-effort read? Only for the things that cost the most when wrong. */
 function unsure(r) {
   if (!r.hasLabel) return false;
@@ -2121,6 +2170,9 @@ function reasons(b) {
     const then = b.sheetRow ? 'then tap “Update sheet row”' : 'or tap “Looks good”';   // in the sheet: what is typed goes in with Update
     if (/^NOT IN CONTENTS — /.test(f)) r.push(`${f} — type it into Contents, ${then}.`);
     else if (/^NOTE CHANGED AFTER THE CONTENTS/.test(f)) r.push(`The note changed after the contents were fixed by hand — type what it adds into Contents, ${then}.`);
+    // an inside photo the read put on no line (loosePhotos): it stands until “Looks good” or a new read
+    else if (/^PHOTO \d+: NOTHING READ/.test(f)) r.push(`Photo ${f.match(/\d+/)[0]}: nothing read. Retake it or type it in, then tap “Looks good”.`);
+    else if (PHOTO_FLAG.test(f)) r.push(`${f} — check it, then tap “Looks good”.`);
   }
   for (const d of dupesOf(b)) r.push(`Same tracking as box #${d.seq} on ${capsDate(d.day)}${d.day === b.day ? ' — same box photographed twice? Keep one.' : ' — check you don’t have it twice.'}`);
   return r;
@@ -3198,11 +3250,15 @@ function handFixed(x) {
 const noTotal = line => String(line).replace(/\s*\(\d+\s*TOTAL\)\s*$/i, '');
 const joinProof = (b, proof) => proof.map(c => b.noTotals ? noTotal(c.line) : c.line).join(' ///\n');
 function toggleTotals(id) {
+  const strip = c => String(c || '').split(/\s*\/\/\/\s*\n?\s*/).map(s => noTotal(s.trim())).filter(Boolean).join(' ///\n');
   patchBox(id, x => {
-    const fromProof = (x.proof || []).length && joinProof(x, x.proof) === x.row.contents;
+    // Contents typed by hand keep their own counts (totalsText) for the way back, never the read's: without counts they
+    // can be the same text as the read's lines.
+    const fromProof = !x.totalsText && (x.proof || []).length && joinProof(x, x.proof) === x.row.contents;
     x.noTotals = !x.noTotals;
     if (fromProof) x.row.contents = joinProof(x, x.proof);
-    else if (x.noTotals) x.row.contents = String(x.row.contents || '').split(/\s*\/\/\/\s*\n?\s*/).map(s => noTotal(s.trim())).filter(Boolean).join(' ///\n');
+    else if (x.noTotals) { x.totalsText = x.row.contents; x.row.contents = strip(x.row.contents); }
+    else { if (x.totalsText && strip(x.totalsText) === x.row.contents) x.row.contents = x.totalsText; delete x.totalsText; }   // (changed meanwhile: as it is now)
   });
 }
 function lineStep(id, i, d) {
@@ -3316,7 +3372,9 @@ function cardHtml(b) {
   const own = new Set(b.photos), onLine = c => (c.photos || []).filter(id => own.has(id)).slice(0, 4);
   const allProof = b.proof || [], proof = allProof.filter(c => onLine(c).length);
   const drawn = new Set(allProof.flatMap(onLine)), loose = items.filter(p => !drawn.has(p.id));
-  const looseHtml = loose.length ? `<div class="thumbs">${loose.map(p => thumbHtml(p.id)).join('')}</div>` : '';
+  // one on no line at all shows its number in the box, the one a "PHOTO n: …" flag names
+  const onAny = new Set(allProof.flatMap(c => c.photos || [])), looseThumb = p => onAny.has(p.id) ? thumbHtml(p.id) : thumbHtml(p.id).replace('<span class="tag">IN</span>', `<span class="tag">IN ${b.photos.indexOf(p.id) + 1}</span>`);
+  const looseHtml = loose.length ? `<div class="thumbs">${loose.map(looseThumb).join('')}</div>` : '';
   if (allProof.length && joinProof(b, allProof) === row.contents) h += `<div class="lines"><div class="muted">Photo proof — each contents line next to its photos. ${b.noTotals ? '' : 'Fix a count with + / −; '}two lines that are one item: “Same as above”.</div>` +
     allProof.map((c, i) => `<div class="line"><span>${esc(b.noTotals ? noTotal(c.line) : c.line)}<span class="line-tools">${b.noTotals ? '' : `<button type="button" class="btn small" data-act="lineqty" data-i="${i}" data-d="-1" aria-label="One fewer" ${lineQty(c.line) <= 1 ? 'disabled' : ''}>−</button><input type="number" min="1" inputmode="numeric" data-act="lineqty-input" data-i="${i}" value="${lineQty(c.line)}" aria-label="Count for ${esc(noTotal(c.line))}"><button type="button" class="btn small" data-act="lineqty" data-i="${i}" data-d="1" aria-label="One more">+</button>`}${i ? `<button type="button" class="btn small" data-act="linesame" data-i="${i}">Same as above</button>` : ''}</span></span><span class="thumbs">${onLine(c).map(thumbHtml).join('')}</span></div>`).join('') + looseHtml + `</div>`;
   else if (proof.length) h += `<div class="lines"><div class="muted">Photo proof — each contents line next to its photos</div>` +
@@ -3324,7 +3382,7 @@ function cardHtml(b) {
   else if (items.length) h += `<div class="thumbs">${items.map(p => thumbHtml(p.id)).join('')}</div>`;
   h += `<div class="card-actions">${b.sendError ? `<div class="err">Automatic send failed: ${esc(b.sendError)}. This box is held; fix it and tap Send.</div>` : ''}
     ${vs === 'ready' && !S.busy ? '<button type="button" class="btn primary card-primary" data-act="send1">Send to sheet</button>' : ''}
-    ${vs === 'check' || ((vs === 'sent' || vs === 'dirty') && b.flags.some(f => /^NOT IN CONTENTS — |^NOTE CHANGED AFTER THE CONTENTS/.test(f))) ? '<button type="button" class="btn tape card-primary" data-act="ok">Looks good</button>' : ''}
+    ${vs === 'check' || ((vs === 'sent' || vs === 'dirty') && b.flags.some(f => /^NOT IN CONTENTS — |^NOTE CHANGED AFTER THE CONTENTS/.test(f) || PHOTO_FLAG.test(f))) ? '<button type="button" class="btn tape card-primary" data-act="ok">Looks good</button>' : ''}
     ${vs === 'dirty' && (canWrite(b) || (idMode() && b.rowState === 'typed' && !(b.stateInfo || {}).why)) ? '<button type="button" class="btn tape card-primary" data-act="upd">Update sheet row</button>' : ''}
     <div class="card-pair"><button type="button" class="btn" data-act="cam">+ Camera</button><button type="button" class="btn" data-act="print" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>${S.printing.has(b.id) ? 'Printing…' : 'Print label'}</button></div>
     <div class="card-more"><div class="more-label">MORE</div><div class="row-actions">
@@ -3603,7 +3661,7 @@ document.addEventListener('click', e => {
   switch (a.dataset.act) {
     case 'toggle': S.expanded.has(id) ? S.expanded.delete(id) : (S.expanded.add(id), loadPics(b), waitOnRead(id)); render(); break;
     case 'inv': patchBox(id, x => { x.row.invoice = !x.row.invoice; x.edited.invoice = true; }); break;
-    case 'ok': patchBox(id, x => { x.ok = true; if (x.sheetRow) handFixed(x); }); break;   // in the sheet: the contents stand as they are against these photos and note
+    case 'ok': patchBox(id, x => { x.ok = true; if (x.sheetRow) { handFixed(x); x.flags = x.flags.filter(f => !PHOTO_FLAG.test(f)); } }); break;   // in the sheet: the contents stand as they are against these photos and note (photos on no line: looked at)
     case 'reread': {                                  // careful mode applies to this read only
       const go = () => { releaseCurrent(id); S.held.delete(id); queueRead(id, { effort: 'high', careful: true, waiting: true }); };
       if (id === S.current) afterPhotos(go); else go();   // the box in progress: as Finish, after the photos still saving
@@ -3890,9 +3948,12 @@ const readRetries = new Map();
 /* Retry failed offline reads a few times when the phone reconnects, comes back on screen, starts, or the backend answers
    again (syncDay). A read already waiting or running is never asked twice. A box in the sheet: the read it is owed
    (readPending) — cut off by the app closing, or no signal — not one of a box whose photos were cleared (Read again is).
-   One that took too long goes again once only (slowErr): it was most likely paid for. */
+   One that took too long goes again once only (slowErr): it was most likely paid for. One that found no connection
+   waits while nothing answers (netDown): a try that can't reach anything isn't one of its 3. Every try made still counts,
+   so the backend answering while the read keeps failing never makes a loop. */
 function readWaiting() {
-  const net = b => /No connection to the backend|took too long/.test(b.readError || '') && (readRetries.get(b.id) || 0) < 3 && !(SLOW.test(b.readError) && b.slowRetry);
+  const net = b => /No connection to the backend|took too long/.test(b.readError || '') && (readRetries.get(b.id) || 0) < 3 && !(SLOW.test(b.readError) && b.slowRetry)
+    && !(netDown && /No connection to the backend/.test(b.readError));
   const wait = b => b.photos.length && b.id !== S.current && !S.active.has(b.id) && !S.readQ.some(j => j.id === b.id) && (b.sheetRow
     ? !!b.readPending && (!b.readError || net(b)) && !(b.photosPurged && !b.readPending.careful)
     : b.status === 'new' || (b.status === 'error' && (/Set up the backend|isn’t connected/.test(b.readError || '') || net(b))));
@@ -4339,6 +4400,12 @@ setInterval(waitPing, 30000);
     // Reads cut off when the app was closed pick up again by themselves, in box order.
     for (const b of (S.resume || []).filter(x => !x.sheetRow && x.photos.length).sort((a, c) => (a.createdAt || 0) - (c.createdAt || 0))) queueRead(b.id);
     S.resume = null;                                  // picked up once; a later reconnect retries only what still waits (readWaiting)
+    // + Camera shots stored on a finished card when the app closed before DONE / Close (camUnread): read now, before the
+    // start-up send (a box that read Ready before them never goes in without them)
+    for (const b of allBoxes().filter(x => x.camUnread).sort((a, c) => (a.createdAt || 0) - (c.createdAt || 0))) {
+      if (!b.photos.length || b.imported || b.id === S.current) { patchBox(b.id, x => { delete x.camUnread; }); continue; }
+      if (b.sheetRow) { patchBox(b.id, x => { delete x.camUnread; }); readAdded(b.id); } else queueRead(b.id);
+    }
     autoSend();
     warmCache();
     syncDay();
