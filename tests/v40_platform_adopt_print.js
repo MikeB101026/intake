@@ -7,7 +7,7 @@ const L = require('./lib_g1.js');
 const G3 = require('./lib_g3.js');
 const NAME = 'v40_platform_adopt_print';
 (async () => {
-  const ctl = { prints: [] };
+  const ctl = { v: 11, prints: [] };   // (backend v11 with box codes: Code.gs itself, see lib_g1)
   const base = G3.makeBackend3(ctl);
   // dayRows/append answer with their tab, as the live v10 backend does (adopting a row needs it)
   const backend = async (op, body, calls) => {

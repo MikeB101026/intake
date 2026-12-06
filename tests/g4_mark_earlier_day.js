@@ -1,49 +1,36 @@
-// F9: today's box has a tracking number that is already in the sheet from an earlier day (row 103, with its photo
-// links). The repeat bar must not offer "mark as sent" for that row (v37 did: today's photos then replaced row 103's
-// links at once, and the box looked sent though it never went into the sheet); it names the row as an earlier day's,
-// and Skip holds it without a second write. Control: a box's own lost row, changed in the sheet since, is
-// still offered — and marking it keeps the change made in the sheet.
-const G = require('./lib_g4.js'), L = G.L;
+// F9 (box codes, v40 fix 8): today's box has a tracking number already in the sheet from an earlier day (with photo
+// links). The repeat bar offers no "mark as sent" for that row (it names it an earlier day's), and Skip holds the box
+// without a second write. Control: a box's own lost send whose row was changed in the sheet since — Send again gets it
+// back by its code (again), and the sheet's change is kept (never written back).
+// (v37 offered "mark as sent": today's photos replaced row 103's links, and the box looked sent though it never went in.)
+const I = require('./lib_ids.js'), { G } = I;
 const NAME = 'g4_mark_earlier_day';
 (async () => {
-  const ctl = { start: 119 };
-  const t = await G.begin(ctl);
-  let ok = true, why = '';
+  let ok = true, why = '', T;
   const fail = m => { ok = false; why += m + '; '; };
   try {
-    const T = 'TBA555555555555', T2 = 'TBA666666666666', old = [{ id: 'OLDLABELPHOTOxxxxxxxxxxxx', label: 'LABEL 1' }, { id: 'OLDINSIDEPHOTOxxxxxxxxxxx', label: 'INSIDE 1' }];
-    ctl.sheet.set(103, G.sheetRow(G.daysAgo(6), ['JOHN DOE', T, '1', '6', 'AMAZON', 'NO INVOICE', 'HOTEL CUP (1 TOTAL)'], old));
-    await G.setLs(t, { autoSend: '0', nextRowSeen: '120' });
-    await G.seed(t, [G.readyBox({ id: 'a', seq: 1, row: { customer: 'JOHN DOE', tracking: T, weight: '5' } }),
-      G.readyBox({ id: 'c', seq: 2, row: { customer: 'RITA LOPEZ', tracking: T2, weight: '9' } })]);
-    await G.idle(t);
-    await t.ev('planSend([S.boxes.get("a")])'); await G.idle(t);
-    const bar = await t.page.evaluate(() => { const el = document.querySelector('#plan'); return { hidden: el.hidden, text: el.textContent, adopt: el.querySelectorAll('[data-adopt]').length }; });
-    if (bar.hidden) fail('no repeat bar');
-    if (bar.adopt) fail('"mark as sent" offered for an earlier day\'s row: ' + bar.text);
-    if (!/row 103, an earlier day/.test(bar.text)) fail('the bar doesn\'t say row 103 is an earlier day\'s: ' + bar.text);
-    await t.page.click('#planSkip'); await G.idle(t);
-    const a = await G.box(t, 'a');
-    if (a.sheetRow || !(await t.ev('S.held.has("a")'))) fail('Skip did not hold the earlier-day repeat');
-    if (JSON.stringify(ctl.sheet.get(103).pics) !== JSON.stringify(old)) fail('row 103\'s photo links replaced');
-    // control: the box's own row went in but its answer was lost, and the office changed its weight before Send again
-    ctl.lose.append = 1;
-    await t.ev('planSend([S.boxes.get("c")])'); await G.idle(t);
-    const own = G.rowsWith(ctl, T2)[0];
-    ctl.sheet.get(own).cells[3] = '10';
-    await t.ev('planSend([S.boxes.get("c")])'); await G.idle(t);
-    const btn = await t.page.$('#plan [data-adopt]');
-    if (!btn) fail('its own row (changed in the sheet) not offered: ' + await t.page.textContent('#plan'));
-    else {
-      await btn.click(); await G.idle(t);
-      await t.ev('syncDay()'); await G.idle(t);
-      const c = await G.box(t, 'c');
-      if (c.sheetRow !== own || c.view !== 'sent' || c.row.weight !== '10') fail('after "mark as sent": ' + JSON.stringify({ row: c.sheetRow, view: c.view, w: c.row.weight }));
-    }
-    if (G.rowsWith(ctl, T2).length !== 1) fail('RITA LOPEZ written ' + G.rowsWith(ctl, T2).length + ' times');
-    if (ctl.sheet.get(own).cells[3] !== '10') fail('the weight fixed in the sheet was written back: ' + ctl.sheet.get(own).cells[3]);
-    if (G.pageErrors(t).length) fail('page errors ' + JSON.stringify(G.pageErrors(t)));
-  } catch (e) { fail('exception ' + String(e.message).split('\n')[0]); }
-  finally { await t.close(); }
-  L.report(NAME, ok, why);
+    T = await I.open();
+    I.G6.boxRow(T.sh, 100, G.daysAgo(2), ['OLD BOX', 'TBA333333333333', '1', '5', 'AMAZON', 'NO INVOICE', 'OLD (1 TOTAL)'], [{ id: 'OLDLINKxxxxxxxxxxxxxxxx', label: 'LABEL 1' }]);
+    T.be.props.set('NEXT_ROW', '101');
+    await G.seed(T.t, [G.readyBox({ id: 'boxtoday', row: { customer: 'NEW BOX', tracking: 'TBA333333333333', weight: '6', shipper: 'AMAZON', contents: 'NEW (1 TOTAL)' } })]);
+    const s100 = I.snap(T.sh, 100);
+    await T.t.ev('planSend([S.boxes.get("boxtoday")]).then(() => 1)'); await G.idle(T.t, 60000);
+    const bar = await T.t.ev('document.querySelector("#plan").textContent'), btn = await T.t.ev('!!document.querySelector("#plan [data-adopt]")');
+    if (btn || !/an earlier day’s/.test(bar)) fail('the bar: ' + JSON.stringify({ btn, bar }));
+    await T.t.page.click('#planSkip'); await G.idle(T.t, 60000);
+    if ((await I.st(T.t, 'boxtoday')).row || !(await T.t.ev('S.held.has("boxtoday")')) || I.snap(T.sh, 100) !== s100 || T.sh.findRows(x => x[1] === 'TBA333333333333').length !== 1) fail('Skip: written or not held');
+    // control: its own lost send, changed in the sheet since
+    await G.seed(T.t, [G.readyBox({ id: 'boxlost', seq: 2, row: { customer: 'LOST ONE', tracking: 'TBA444444444444', weight: '3', shipper: 'AMAZON', contents: 'L (1 TOTAL)' } })]);
+    T.ctl.lose = { append: 1 };
+    await T.t.ev('planSend([S.boxes.get("boxlost")]).then(() => 1)'); await G.idle(T.t, 60000);
+    const n = T.sh.findRows(x => x[1] === 'TBA444444444444')[0];
+    T.sh.set(n, 4, 9);
+    await T.t.ev('planSend([S.boxes.get("boxlost")]).then(() => 1)'); await G.idle(T.t, 60000);
+    const b = await I.st(T.t, 'boxlost');
+    if (b.row !== n || b.state !== 'ok' || b.w !== '9' || T.sh.row(n)[3] !== '9' || T.sh.findRows(x => x[1] === 'TBA444444444444').length !== 1) fail('own lost row: ' + JSON.stringify({ row: b.row, state: b.state, w: b.w, sheet: T.sh.row(n)[3] }));
+    if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
+    if (G.pageErrors(T.t).length) fail('page errors ' + JSON.stringify(G.pageErrors(T.t)));
+  } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
+  finally { if (T) await T.t.close(); }
+  I.report(NAME, ok, why);
 })();

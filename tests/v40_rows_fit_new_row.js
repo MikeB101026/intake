@@ -1,68 +1,47 @@
-// ROWS (recheck 5, item 0): a box whose tracking has no number ("DELIVERED BY XPO") loses its row (the office deleted
-// it: rowLost, right). Then another phone sends a pallet of the same customer and carrier that differs in two fields
-// (weight, contents), with its own photo link, at the next row. That row is new to this phone: it was never this box's.
-// The box must stay rowLost (no row is provably its own) — never take that row over by likeness: its card keeps its own
-// fields, no photo save and no Update goes to that row, and the other phone's link stays (v40 round 5: the box moved
-// onto the new row, took its cells, and saved its photos there — on the live v10 they replaced the other phone's link;
-// an Update wrote the box's weight into that row). A second new row that differs in one field only: the same.
-// Runs against backend/Code.gs itself (v11) and the live v10 (git 258f790).
-const path = require('path');
-const { start } = require('./h.js');
-const G = require('./lib_g4.js'), L = G.L, G6 = require('./lib_g6.js'), P = require('./lib_p4.js');
+// ROWS (recheck 5 item 0; box codes, v40 fix 8): a vendor-name box (ACME / DELIVERED BY XPO, no number) loses its row
+// (the office deletes it). Then another phone sends a pallet of the same customer and carrier that differs in two
+// fields (weight, contents), with its own photo link; then one that differs in one field. Those rows are that phone's:
+// they carry its codes. The box is gone (its code went with its row): its card keeps its own fields, no photo save and
+// no Update goes anywhere, the other rows come in as that phone's cards, and their links stay.
+// (v40 round 5: the box moved onto the new row by likeness, took its cells, and saved its photos there — on the live v10
+// they replaced the other phone's link; an Update wrote the box's weight into that row.)
+// The live v10 (258f790): WAIT — the box is never gone there, and nothing is written after the send.
+const I = require('./lib_ids.js'), { G } = I;
 const NAME = 'v40_rows_fit_new_row';
 (async () => {
   let ok = true, why = '';
-  const fail = m => { ok = false; why += m + '; '; };
   for (const v of [11, 10]) {
-    let t;
+    const fail = m => { ok = false; why += `v${v}: ${m}; `; };
+    let T;
     try {
-      const day = G.today(), REPO = process.env.REPO || path.resolve(__dirname, '..');
-      const be = G6.loadBackend(Object.assign(v === 10 ? { src: P.v10src() } : { file: path.resolve(REPO, 'backend', 'Code.gs') }, { props: { NEXT_ROW: '102', LAST_SEP: JSON.stringify({ row: 99, day }) } }));
-      const ctl = { blockPhotos: true }, base = G6.harnessBackend(be, ctl);
-      ctl.hook = op => (op === 'photos' && ctl.blockPhotos ? 'ABORT' : undefined);
-      t = await start({ repo: REPO, backend: base });
-      await L.waitFor(t, 'PACE.ready || PACE.off', 15000); await G.idle(t);
+      T = await I.open({ v });
       const XPO = 'DELIVERED BY XPO';
-      G6.sepRow(be.sh, 99, day);
-      const a = G.G2.sentBox({ id: 'a', seq: 1, sheetRow: 100, linkedBv: v, row: { customer: 'ACME CO', tracking: XPO, weight: '300', shipper: 'XPO', contents: 'DESKS (1 TOTAL)' }, photosLinked: false,
-        linkError: 'No connection to the backend. Check your signal and try again.', linkErrAt: Date.now() });
-      const c = G.G2.sentBox({ id: 'c', seq: 2, sheetRow: 101, linkedBv: v, row: { customer: 'CARL DOE', tracking: 'TBA444444444444', weight: '5', shipper: 'AMAZON', contents: 'MUG (1 TOTAL)' }, photosLinked: true });
-      for (const b of [a, c]) G6.boxRow(be.sh, b.sheetRow, day, b.sentCells.slice(0, 7));
-      await G.setLs(t, { autoSend: '0', nextRowSeen: '102' });
-      await G.seed(t, [a, c]);
-      await t.ev('syncDay()'); await G.idle(t);
-      const st = () => t.ev('JSON.stringify((b => ({ row: b.sheetRow, lost: !!b.rowLost, w: b.row.weight, contents: b.row.contents, linked: !!b.photosLinked }))(S.boxes.get("a")))').then(JSON.parse);
-      // the office deletes a's row: a has no row now
-      be.sh.deleteRows(100, 1);
-      await t.ev('syncDay()'); await G.idle(t);
-      if (!(await st()).lost) fail(`v${v}: setup: a not rowLost after its row was deleted`);
-      // another phone's pallet B at row 101 (two fields differ from a), with that phone's photo link
-      const theirs = [{ id: 'PHONE2LABELFILE0001xxxxxx', label: 'LABEL 1' }];
-      G6.boxRow(be.sh, 101, day, ['ACME CO', XPO, '1', '280', 'XPO', 'NO INVOICE', 'CHAIRS (1 TOTAL)'], theirs);
-      ctl.blockPhotos = false;
-      const n0 = ctl.bodies.length, row101 = be.sh.row(101).join('|');
-      await t.ev('syncDay()'); await G.idle(t);
-      await t.ev('retryLinks(true)'); await G.idle(t);
-      // and a hand-typed row of the same pallet kind at 102 (one field differs from a), no links
-      G6.boxRow(be.sh, 102, day, ['ACME CO', XPO, '1', '301', 'XPO', 'NO INVOICE', 'DESKS (1 TOTAL)']);
-      const row102 = be.sh.row(102).join('|');
-      await t.ev('syncDay()'); await G.idle(t);
-      await t.ev('retryLinks(true)'); await G.idle(t);
-      const s = await st();
-      if (s.row === 101 || s.row === 102 || !s.lost) fail(`v${v}: a took a row that was never its own: ${JSON.stringify(s)}`);
-      if (s.w !== '300' || !/DESKS/.test(s.contents)) fail(`v${v}: a's card took another row's fields: ${s.w} / ${s.contents}`);
-      const sends = ctl.bodies.slice(n0).filter(x => x.op === 'photos').map(x => +x.row);
-      if (sends.length) fail(`v${v}: photo saves sent to rows ${JSON.stringify(sends)}`);
-      if (JSON.stringify(P.linked(be, 101)) !== JSON.stringify(theirs.map(x => x.id))) fail(`v${v}: row 101's links now ${JSON.stringify(P.linked(be, 101))}`);
-      // an Update from a's card never writes those rows
-      await t.ev('patchBox("a", x => { x.row.weight = "305"; x.edited.weight = true; })'); await G.idle(t);
-      const n1 = ctl.bodies.length;
-      await t.ev('updateRows("a")'); await G.idle(t);
-      if (ctl.bodies.slice(n1).some(x => (x.op === 'update' || x.op === 'photos') && [101, 102].includes(+x.row))) fail(`v${v}: Update wrote to another row: ` + JSON.stringify(ctl.bodies.slice(n1).filter(x => x.op === 'update').map(x => x.row)));
-      if (be.sh.row(101).join('|') !== row101 || be.sh.row(102).join('|') !== row102) fail(`v${v}: rows 101/102 changed: ${be.sh.row(101).join('|')} / ${be.sh.row(102).join('|')}`);
-      if (G.pageErrors(t).length) fail(`v${v}: page errors ` + JSON.stringify(G.pageErrors(t)));
-    } catch (e) { fail(`v${v}: exception ` + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
-    finally { if (t) await t.close(); }
+      const rows = await I.sendBoxes(T, [{ id: 'boxa', row: { customer: 'ACME', tracking: XPO, weight: '300', contents: 'DESKS (1 TOTAL)' } },
+        { id: 'boxk', row: { customer: 'KAY', tracking: '1Z0000000000000K01', weight: '3', contents: 'MUG (1 TOTAL)' } }]);
+      await I.settle(T);
+      T.sh.deleteRows(rows.boxa, 1);                          // a's row deleted (k moves up)
+      await I.sync(T);
+      const o1 = I.other(T, { id: 'phone2one', cells: ['ACME', XPO, '1', '280', 'UPS', 'NO INVOICE', 'CHAIRS (1 TOTAL)'] });
+      const o2 = I.other(T, { id: 'phone2two', cells: ['ACME', XPO, '1', '300', 'UPS', 'NO INVOICE', 'CHAIRS (1 TOTAL)'] });
+      const s1 = I.snap(T.sh, o1.row), s2 = I.snap(T.sh, o2.row), m0 = I.mark(T);
+      await T.t.ev('patchBox("boxa", x => { x.row.weight = "305"; x.edited.weight = true; x.photosLinked = false; x.savedIds = []; }).then(() => 1)');   // something of a waits
+      await I.settle(T);
+      await T.t.ev('updateRows("boxa").then(() => 1)'); await G.idle(T.t, 60000);
+      await I.settle(T);
+      const a = await I.st(T.t, 'boxa');
+      if (I.snap(T.sh, o1.row) !== s1 || I.snap(T.sh, o2.row) !== s2) fail('the other phone\'s rows were written');
+      if (I.writes(T, m0).some(x => x.op === 'photos' || x.op === 'update' || (x.stamp || '').startsWith('boxa.'))) fail('writes for a: ' + JSON.stringify(I.writes(T, m0).map(x => x.op)));
+      if (a.w !== '305' || a.c !== 'ACME') fail('a\'s card: ' + JSON.stringify(a));
+      if (v === 11) {
+        if (a.state !== 'gone') fail('a: ' + a.state);
+        const cs = (await I.cards(T.t, T.day)).filter(x => x.row === o1.row || x.row === o2.row);
+        if (cs.length !== 2 || cs.some(x => x.state !== 'ok' || ![o1.stamp, o2.stamp].includes(x.rid))) fail('the other phone\'s cards: ' + JSON.stringify(cs));
+        if (!I.linksAt(T.sh, o1.row).includes(o1.link) || !I.linksAt(T.sh, o2.row).includes(o2.link)) fail('the other phone\'s links');
+      } else if (a.state === 'gone') fail('a is gone on v10');
+      if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
+      if (G.pageErrors(T.t).length) fail('page errors ' + JSON.stringify(G.pageErrors(T.t)));
+    } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
+    finally { if (T) await T.t.close(); }
   }
-  L.report(NAME, ok, why);
+  I.report(NAME, ok, why);
 })();

@@ -14,7 +14,7 @@ const NAME = 'v40_merge_unlinked_sent_read';
   let ok = true, why = '', t;
   const fail = s => { ok = false; why += ' ' + s; };
   try {
-    const be = G6.loadBackend({ props: { LOGS: 'MARC', NEXT_ROW: '6' } });
+    const be = G6.loadBackend({ props: { LOGS: 'MARC', NEXT_ROW: '6', ID_READY: '1' } });   // (box codes on)
     G6.fillLog(be.sh, 2, [G6.daysAgo(1)], 3);                              // yesterday's rows 2-5: the log's end
     const link = (name, tab) => { const s = be.call({ op: 'pairStart', name }); be.call({ op: 'pairApprove', code: s.code, tab }); return be.call({ op: 'pairPoll', pairId: s.pairId }).token; };
     const token = link('Chrome on Windows', 'MAIN LOG (MBS)'), devId = token.split('_')[1];

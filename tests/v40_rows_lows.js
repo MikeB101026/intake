@@ -1,88 +1,57 @@
-// ROWS lows (recheck 3). (1) Deleting a card hides only its own row: another pallet of the same BOL (another phone's
-// row) still comes in as a card, and a card deleted by an older app (noted by row number) stays hidden when rows are
-// inserted above it — the row now at that number shows. (2) "Send as a new row" for a box whose tracking has no number
-// asks first (the repeat check can't stop a second row; the old row may still be this box); a numbered one doesn't.
-// (3) "Mark as sent" in the repeat bar never takes a row another box here already has (another phone's card).
-const G = require('./lib_g4.js'), L = G.L;
+// ROWS lows (recheck 3; recheck 5 low 1; box codes, v40 fix 8).
+//  (1) Deleting a card hides only its own row (its code, goneBids): another phone's pallet of the same BOL still comes in
+//      as a card; a card deleted by an older app (noted by row number) stays hidden when rows are inserted above it —
+//      the number is turned into that row's cells at first sight, and the row now at that number shows.
+//  (2) "Send as a new row" (offered only for a box whose row is gone) asks first for a tracking with no number (the
+//      repeat check can't stop a second row); a numbered one doesn't ask.
+//  (3) Two repeats in the bar, both marked quickly (recheck 5 low 1): each tap ends on the bar as it is then — the first
+//      never comes back.
+const I = require('./lib_ids.js'), { G } = I;
 const NAME = 'v40_rows_lows';
-// The v10 backend's repeat answer names the log and day (dupeInfo, tab): "mark as sent" is offered only then.
-function backendV10(ctl) {
-  const base = G.makeBackend4(ctl);
-  return async (op, body, calls) => {
-    const r = await base(op, body, calls);
-    if (op === 'append' && r && r.dupes) {
-      const dupeInfo = {};
-      for (const [trk, row] of Object.entries(r.dupes)) { const x = ctl.sheet.get(+row); dupeInfo[trk] = { tab: 'T', row: +row, name: x ? x.cells[0] : '', day: x ? x.day : '' }; }
-      return Object.assign({}, r, { dupeInfo, tab: 'T' });
-    }
-    if (op === 'dayRows' && r && Array.isArray(r.rows)) return Object.assign({}, r, { tab: 'T' });
-    return r;
-  };
-}
 (async () => {
-  let ok = true, why = '', t;
+  let ok = true, why = '', T;
   const fail = m => { ok = false; why += m + '; '; };
   try {
-    const ctl = { start: 99 }, day = G.today();
-    t = await G.start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), backend: backendV10(ctl) });
-    await L.waitFor(t, 'PACE.ready || PACE.off', 15000); await G.idle(t);
-    const dialogs = [];
-    let answer = false;
-    t.page.on('dialog', d => { dialogs.push(d.message()); (answer ? d.accept() : d.dismiss()).catch(() => {}); });
-    const XPO = 'DELIVERED BY XPO BOL: 55501';
-    // (1) p1 is this phone's pallet (row 100); p2, the other pallet of the same BOL, is another phone's (row 101);
-    // Q (102) and R (103); X (104) is a card an older app deleted here (noted as row 104).
-    const p1 = G.G2.sentBox({ id: 'p1', seq: 1, sheetRow: 100, linkedBv: 11, photosLinked: true, row: { customer: 'BOB RAY', tracking: XPO, weight: '40', contents: 'TABLE (1 TOTAL)' } });
-    const q = G.G2.sentBox({ id: 'q', seq: 2, sheetRow: 102, linkedBv: 11, photosLinked: true, row: { customer: 'QUINN', tracking: 'TBA121212121212', weight: '3' } });
-    ctl.sheet.set(100, G.sheetRow(day, p1.sentCells.slice(0, 7), []));
-    ctl.sheet.set(102, G.sheetRow(day, q.sentCells.slice(0, 7), []));
-    ctl.sheet.set(103, G.sheetRow(day, ['ROSA', 'TBA131313131313', '1', '4', 'AMAZON', 'NO INVOICE', ''], []));
-    ctl.sheet.set(104, G.sheetRow(day, ['XAVIER', 'TBA141414141414', '1', '5', 'AMAZON', 'NO INVOICE', ''], []));
-    await G.setLs(t, { autoSend: '0', nextRowSeen: '105', goneRows: JSON.stringify(['104']) });
-    await G.seed(t, [p1, q]);
-    await t.ev('S.expanded.clear(), 1');
-    await t.ev('deleteBox("p1")'); await G.idle(t);
-    // the other phone's pallet goes in after the card was deleted here
-    ctl.sheet.set(101, G.sheetRow(day, ['BOB RAY', XPO, '1', '40', 'AMAZON', 'NO INVOICE', 'TABLE TOP (1 TOTAL)'], [{ id: 'OTHERPHONEPICxxxxxxxxxxxxxx', label: 'LABEL 1' }]));
-    await t.ev('syncDay()'); await G.idle(t);
-    let all = await G.boxes(t), names = all.map(b => `${b.customer}@${b.sheetRow}`).sort();
-    if (JSON.stringify(names) !== JSON.stringify(['BOB RAY@101', 'QUINN@102', 'ROSA@103'])) fail('(1) cards: ' + JSON.stringify(names) + ' (want the other pallet, Q, R; not p1\'s deleted row nor X)');
-    G.insertRow(ctl, 100, G.sheetRow(day, ['HAND TYPED', 'TBA151515151515', '1', '1', 'AMAZON', 'NO INVOICE', ''], []));
-    await t.ev('syncDay()'); await G.idle(t);
-    all = await G.boxes(t); names = all.map(b => `${b.customer}@${b.sheetRow}`).sort();
-    if (JSON.stringify(names) !== JSON.stringify(['BOB RAY@102', 'HAND TYPED@100', 'QUINN@103', 'ROSA@104'])) fail('(1) after a row inserted above: ' + JSON.stringify(names));
-    // (3) a new box with the other pallet's BOL: the repeat bar names row 102 (another phone's card here): not marked
-    await t.ev(`saveBox(Object.assign(structuredClone(S.boxes.get("q")), { id: "n", seq: 9, row: Object.assign({}, S.boxes.get("q").row, { customer: "BOB RAY", tracking: "${XPO}" }),
-      status: "read", ok: true, sheetRow: null, sentCells: null, sentAt: null, photosLinked: false, photos: [], edited: {} })).then(() => 1)`);
-    await t.ev('planSend([S.boxes.get("n")])'); await G.idle(t);
-    const btn = await t.page.$('#plan [data-adopt]');
-    if (!btn) fail('(3) setup: no "mark as sent" in the bar: ' + await t.page.textContent('#plan'));
-    else {
-      const label = await btn.textContent();
-      if (!/BOB RAY/.test(label)) fail('(3) the button doesn\'t say whose row it is: ' + label);
-      await btn.click(); await G.idle(t);
-      if ((await G.box(t, 'n')).sheetRow) fail('(3) n marked as sent on the other phone\'s row ' + (await G.box(t, 'n')).sheetRow);
-      if (!/not marked as sent/.test(await G.noticeText(t))) fail('(3) no notice: ' + await G.noticeText(t));
-    }
-    await t.ev('S.plan = null, renderPlan(), 1');
-    // (2) "Send as a new row" on a box flagged "Not in sheet": a vendor's name asks first; Cancel writes nothing
-    const w = G.G2.sentBox({ id: 'w', seq: 10, sheetRow: 50, wrongRow: true, linkedBv: 11, photosLinked: true, row: { customer: 'WANDA', tracking: 'DELIVERED BY ACME FURNITURE', weight: '30' } });
-    const v = G.G2.sentBox({ id: 'v', seq: 11, sheetRow: 51, wrongRow: true, linkedBv: 11, photosLinked: true, row: { customer: 'VERA', tracking: 'TBA161616161616', weight: '6' } });
-    await t.ev(`Promise.all(${JSON.stringify([w, v])}.map(b => saveBox(Object.assign(b, { photos: [] })))).then(() => 1)`);
-    await G.G2.expand(t, 'w');
-    const writes = () => ctl.writes.filter(x => x.op === 'append').length, w0 = writes();
-    await t.page.click('[data-id="w"] [data-act="resend"]'); await G.idle(t);
-    if (dialogs.length !== 1 || !/no number/.test(dialogs[0] || '')) fail('(2) no question for a vendor tracking: ' + JSON.stringify(dialogs));
-    if (writes() !== w0 || (await G.box(t, 'w')).sheetRow !== 50) fail('(2) cancelled, but written or moved');
-    answer = true;
-    await t.page.click('[data-id="w"] [data-act="resend"]'); await G.idle(t);
-    if (writes() !== w0 + 1) fail('(2) OK did not send it as a new row');
-    await G.G2.expand(t, 'v');
-    const d0 = dialogs.length;
-    await t.page.click('[data-id="v"] [data-act="resend"]'); await G.idle(t);
-    if (dialogs.length !== d0) fail('(2) a numbered tracking was asked about: ' + dialogs.slice(d0).join(' | '));
-    if (G.pageErrors(t).length) fail('page errors ' + JSON.stringify(G.pageErrors(t)));
+    T = await I.open();
+    const BOL = 'DELIVERED BY XPO BOL 98765';
+    // (1)
+    await G.setLs(T.t, { goneRows: JSON.stringify(['103']) });   // an older app deleted the card of row 103
+    I.G6.boxRow(T.sh, 103, T.day, ['ROSA OLD', 'TBA131313131313', '1', '4', 'AMAZON', 'NO INVOICE', 'R (1 TOTAL)']); T.be.props.set('NEXT_ROW', '100');
+    const o1 = I.other(T, { id: 'phonepal1', cells: ['BOB RAY', BOL, '1', '40', 'UPS', 'NO INVOICE', 'TABLE (1 TOTAL)'] });
+    await I.sync(T);
+    const c1 = (await I.cards(T.t, T.day)).find(x => x.rid === o1.stamp);
+    if (!c1) throw new Error('setup: no card of the other phone\'s pallet');
+    await T.t.ev(`deleteBox(${JSON.stringify(c1.id)}).then(() => 1)`);
+    I.G6.boxRow(T.sh, o1.row + 1, T.day, ['BOB RAY', BOL, '1', '45', 'UPS', 'NO INVOICE', 'TABLE TOP (1 TOTAL)']);   // its other pallet, typed by hand
+    T.sh.insertRowsBefore(100, 1); I.G6.boxRow(T.sh, 100, T.day, ['HAND TYPED', 'TBA171717171717', '1', '1', 'UPS', 'NO INVOICE', 'H (1 TOTAL)']);
+    await I.sync(T);
+    const cs = (await I.cards(T.t, T.day)).map(x => x.c).sort();
+    if (JSON.stringify(cs) !== JSON.stringify(['BOB RAY', 'HAND TYPED'])) fail('(1) cards: ' + JSON.stringify(cs));
+    // (2)
+    const r = await I.sendBoxes(T, [{ id: 'vendgone', seq: 5, row: { customer: 'VERA', tracking: 'DELIVERED BY ACME', weight: '2', contents: 'V (1 TOTAL)' } },
+      { id: 'numgone1', seq: 6, row: { customer: 'NINA', tracking: 'TBA191919191919', weight: '3', contents: 'N (1 TOTAL)' } }]);
+    T.sh.deleteRows(r.numgone1, 1); T.sh.deleteRows(r.vendgone, 1);
+    await I.settle(T);
+    await T.t.ev('Promise.all(["vendgone", "numgone1"].map(id => patchBox(id, x => { x.photosLinked = false; }))).then(() => 1)');   // (a photo of each waits: the panel shows)
+    const asked = [];
+    T.t.page.on('dialog', d => { asked.push(d.message()); d.dismiss().catch(() => {}); });
+    await I.tap(T, 'vendgone', 'resend', { answer: null });
+    if (asked.length !== 1 || !/has no number/.test(asked[0]) || T.sh.findRows(x => x[0] === 'VERA').length) fail('(2) vendor: ' + JSON.stringify(asked));
+    await I.tap(T, 'numgone1', 'resend', { answer: null });
+    if (asked.length !== 1 || T.sh.findRows(x => x[0] === 'NINA').length !== 1) fail('(2) numbered: asked ' + asked.length + ', rows ' + T.sh.findRows(x => x[0] === 'NINA').length);
+    // (3) two repeats (rows typed by hand), both marked quickly
+    I.G6.boxRow(T.sh, 150, T.day, ['DUP ONE', 'TBA202020202001', '1', '1', 'UPS', 'NO INVOICE', 'D (1 TOTAL)']);
+    I.G6.boxRow(T.sh, 151, T.day, ['DUP TWO', 'TBA202020202002', '1', '1', 'UPS', 'NO INVOICE', 'D (1 TOTAL)']);
+    await G.seed(T.t, [G.readyBox({ id: 'dupone1', seq: 7, row: { customer: 'DUP ONE', tracking: 'TBA202020202001', weight: '1', shipper: 'UPS', contents: 'D (1 TOTAL)' } }),
+      G.readyBox({ id: 'duptwo1', seq: 8, row: { customer: 'DUP TWO', tracking: 'TBA202020202002', weight: '1', shipper: 'UPS', contents: 'D (1 TOTAL)' } })]);
+    await T.t.ev('planSend(["dupone1", "duptwo1"].map(id => S.boxes.get(id))).then(() => 1)'); await G.idle(T.t, 60000);
+    await Promise.all([T.t.page.click('#plan [data-adopt="0"]'), T.t.page.click('#plan [data-adopt="1"]')]);
+    await T.t.page.waitForTimeout(800); await G.idle(T.t, 60000);
+    const d1 = await I.st(T.t, 'dupone1'), d2 = await I.st(T.t, 'duptwo1'), plan = await T.t.ev('!!S.plan');
+    if (d1.row !== 150 || d2.row !== 151 || plan) fail('(3) ' + JSON.stringify({ d1: d1.row, d2: d2.row, plan }));
+    if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
+    if (G.pageErrors(T.t).length) fail('page errors ' + JSON.stringify(G.pageErrors(T.t)));
   } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
-  finally { if (t) await t.close(); }
-  L.report(NAME, ok, why);
+  finally { if (T) await T.t.close(); }
+  I.report(NAME, ok, why);
 })();

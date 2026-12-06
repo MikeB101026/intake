@@ -2,13 +2,14 @@
 // sheet (it waits on Check: no tracking); a box of 4 days ago has photos the backend keeps refusing (its row now holds
 // another package). The button must say "1 box of <yesterday> not in the sheet — tap to open that day" (v38: "Save
 // photos for 1 row" on every day, and a tap only retried the old box), never before Send or Update for the day on
-// screen, and a tap opens yesterday, where "Save photos" is offered again.
+// screen, and a tap opens yesterday. Box codes (v40 fix 8): the old box's save is refused once (its code is on no row:
+// NO_ROW) and the box is gone, never retried; on its own day the button says it needs checking.
 const { start } = require('./h.js');
 const G = require('./lib_g2.js'), L = G.L;
 const NAME = 'r_R28_bar';
 const PORT = +process.env.PORT || 10240;
 (async () => {
-  const ctl = {};
+  const ctl = { v: 11 };
   const t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), port: PORT, backend: G.makeBackend2(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
@@ -34,7 +35,7 @@ const PORT = +process.env.PORT || 10240;
     // (the old box's day is synced too, its photos waiting: row 50, another package, may come in as that day's card)
     await L.waitFor(t, "['ta', 'tb', 'old', 'yday'].every(id => S.boxes.has(id))", 10000);
     await t.page.waitForTimeout(1500); await G.idle(t, 60000);
-    if (!/no longer holds this box/.test(await t.ev('S.boxes.get("old").linkError || ""'))) throw new Error('setup: the old box\'s save wasn\'t refused');
+    if (await t.ev('S.boxes.get("old").rowState') !== 'gone') throw new Error('setup: the old box\'s save wasn\'t refused (gone): ' + await t.ev('S.boxes.get("old").rowState'));
     if ((await t.ev('viewStatus(S.boxes.get("yday"))')) !== 'check' || (await t.ev('S.day')) !== TD) throw new Error('setup: yesterday\'s box / day on screen');
     const b1 = await bar();
     if (b1.mode !== 'day' || !/^1 box of .+ not in the sheet — tap to open that day$/.test(b1.text)) fail('the button says ' + JSON.stringify(b1));
@@ -56,7 +57,10 @@ const PORT = +process.env.PORT || 10240;
       await t.page.waitForTimeout(500); await G.idle(t, 60000);
       const b5 = await bar();
       if ((await t.ev('S.day')) !== YD) fail('the tap didn\'t open yesterday: ' + await t.ev('S.day'));
-      if (b5.mode !== 'photos' || b5.text !== 'Save photos for 1 row') fail('on yesterday: ' + JSON.stringify(b5));
+      if (b5.mode !== '') fail('on yesterday (nothing to do there): ' + JSON.stringify(b5));
+      await t.ev(`(S.day = ${JSON.stringify(OLD)}, render(), 1)`);
+      const b6 = await bar();
+      if (b6.mode !== 'check' || b6.text !== '1 box needs checking — tap to see them') fail('on the old box\'s day: ' + JSON.stringify(b6));
     }
     if (t.errs.filter(e => !/Failed to load resource/.test(e)).length) fail('page errors ' + JSON.stringify(t.errs));
   } catch (e) { fail('exception ' + String(e.message).split('\n')[0]); }

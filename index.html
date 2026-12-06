@@ -527,7 +527,8 @@ const repKey = t => {
   if (/^96\d{32}$/.test(k)) k = k.slice(-12); else if (/^96\d{20}$/.test(k)) k = k.slice(-15); else if (/^420\d{27}$/.test(k) || /^420\d{31}$/.test(k)) k = k.slice(-22);
   return k.length >= 8 ? k : '';
 };
-const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+// A box's id is the first part of its row's box code (backend v11): the time plus 10 random base-36 characters.
+const uid = () => { const a = new Uint8Array(10); crypto.getRandomValues(a); return Date.now().toString(36) + Array.from(a, x => (x % 36).toString(36)).join(''); };
 const ls = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
 function normTrack(t) { t = caps(t); return /^(DELIVERED BY|PICK ?UP BY|NOT IN FRAME)/.test(t) ? t : t.replace(/[\s-]/g, ''); }
 function roundWeight(v, unit) {
@@ -642,8 +643,8 @@ const S = {
   sharp: ls.get('sharp2') !== '0', autoSort: ls.get('autoSort') !== '0',
   autoSend: ls.get('autoSend') !== '0', alwaysHigh: ls.get('alwaysHigh') === '1', autoPrint: ls.get('autoPrint') === '1', noTotals: ls.get('noTotals') === '1',
   autoPrintN: Math.min(20, Math.max(1, parseInt(ls.get('autoPrintN'), 10) || 1)), pp: null,
-  nextRowSeen: +ls.get('nextRowSeen') || 0, tabLive: ls.get('liveTab:' + (ls.get('backendUrl') || '')) || null,
-  bv: 0, sortP: new Map(), held: new Set(), sending: new Set(), sendAfter: new Map(), linking: null, printing: new Set(), ready: false, storagePersisted: null, purgeConfirm: false, lbDelConfirm: false
+  tabLive: ls.get('liveTab:' + (ls.get('backendUrl') || '')) || null,
+  bv: 0, ids: 0, sortP: new Map(), held: new Set(), sending: new Set(), sendAfter: new Map(), linking: null, printing: new Set(), ready: false, storagePersisted: null, purgeConfirm: false, lbDelConfirm: false
 };
 let resolveReady;
 const READY = new Promise(r => { resolveReady = r; });
@@ -685,7 +686,7 @@ const PACE_JOIN = 120, PACE_BREAK = 300, PACE_KEEP_DAYS = 90, PACE_MAX_SPANS = 3
 const PACE = { off: false, ready: false, day: '', s: [], g: [], cur: null, savedAt: 0, unsaved: false, stale: true, c: null, timer: 0, t1: null, t2: null, html: null };
 const PACE_GONE = new WeakSet();                             // boxes already counted as deleted: a second tap on Delete must not add the card twice
 const paceSec = t => { const d = new Date(t); return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds(); };
-const paceMine = b => !b.imported && !!b.sheetRow && !b.wrongRow;
+const paceMine = b => !b.imported && !!b.sheetRow;
 const paceDur = s => s < 60 ? 'under 1 min' : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`;
 const paceEach = s => s < 60 ? `${s} s` : `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}`;
 const paceClock = s => { const h = Math.floor(s / 3600); return `${h % 12 || 12}:${pad(Math.floor(s % 3600 / 60))} ${h < 12 ? 'am' : 'pm'}`; };
@@ -886,17 +887,23 @@ async function patchBox(id, fn) { return withBoxWrite(id, async () => { const b 
 // Counts each row write asked and answered (and each box marked as sent at a row): a day's rows read while it changed
 // may lack that row (syncDay).
 let rowWrites = 0;
+const NEW_OPS = /^(photosId|updateId|claim|locate)$/;
 async function api(op, payload, ms) {
   if (!S.cfg.url || !S.cfg.token) throw new Error('This device isn’t connected. Tap Link this device at the top.');
-  const tok = S.cfg.token, writes = op === 'append' || op === 'update';
+  const tok = S.cfg.token, writes = op === 'append' || op === 'updateId' || op === 'claim';
   let j;
   if (writes) rowWrites++;
   try { j = await post(S.cfg.url, Object.assign({ op, token: tok }, payload || {}), ms); }
-  catch (e) { if (e.backend && NOT_LINKED.test(e.message) && tok === S.cfg.token && !S.notLinked) { S.notLinked = e.message; render(); } throw e; }
+  catch (e) {
+    if (e.backend && NOT_LINKED.test(e.message) && tok === S.cfg.token && !S.notLinked) { S.notLinked = e.message; render(); }
+    // A backend below "v11 with box codes" (rolled back while the app is open, or codes not set up): WAIT mode at once.
+    if (e.backend && NEW_OPS.test(op) && (e.code === 'NO_IDS' || /^Unknown request\./.test(e.message)) && S.ids) { S.ids = 0; render(); }
+    throw e;
+  }
   finally { if (writes) rowWrites++; }
   if (tok === S.cfg.token && TAB_OPS.test(op)) {
     if (S.notLinked) { S.notLinked = ''; relinked(); }
-    if (op === 'dayRows' && j.tab && TABS.main) tabSeen({ tab: j.tab, mainTab: TABS.main });   // moved to another log from another phone: the header follows
+    if (op === 'dayRows') { idsSeen(j, true); if (j.tab && TABS.main) tabSeen({ tab: j.tab, mainTab: TABS.main }); }   // moved to another log from another phone: the header follows
   }
   return j;
 }
@@ -905,7 +912,7 @@ async function api(op, payload, ms) {
    nothing is sent or saved by itself meanwhile, and once it works again (linked again, or its log added back) the reads
    and photo saves that failed meanwhile go again. An answer to a request that checks the device's log ends it. */
 const NOT_LINKED = /^Wrong access code\.|no longer in the Script property LOGS/;
-const TAB_OPS = /^(ping|tabs|devices|dupes|append|update|photos|dayRows)$/;
+const TAB_OPS = /^(ping|tabs|devices|dupes|append|update|photos|dayRows|photosId|updateId|claim|locate)$/;
 function relinked() {
   for (const b of allBoxes().filter(x => !x.sheetRow && x.photos.length && x.id !== S.current && x.status === 'error' && NOT_LINKED.test(x.readError || '')).sort((a, c) => (a.createdAt || 0) - (c.createdAt || 0))) queueRead(b.id);
   // a box in the sheet: the read it is owed (readPending, see pump and readWaiting), refused meanwhile
@@ -923,20 +930,50 @@ async function post(url, body, ms) {
   let j;
   try { j = await r.json(); } catch (e) { throw late() || new Error('The backend address doesn’t look right (Settings).'); }
   finally { clearTimeout(tm); }
-  if (j.error) { const e = new Error(j.error); e.backend = true; throw e; }   // the backend answered: no signal won't fix it
+  if (j.error) { const e = new Error(j.error); e.backend = true; e.code = j.code || ''; e.info = j; throw e; }   // the backend answered: no signal won't fix it (code: a refusal the app acts on)
   return j;
 }
 /* Picture sizes per job (smaller = faster): labels 1568 px (Claude's full detail), contents 800 px, sorting 512 px. */
 const SIZE = { label: 1568, inside: 800, sort: 512 };   // contents only need the product to be recognisable
-let bvP = null, bvSaveP = null;
+let bvP = null;
 function backendV(fresh) {                                             // asked once per app start, shared by every caller
-  // 'save': asked again right now (a photo save that only ADDS links: the backend may have been rolled back since)
-  if (fresh === 'save') return bvSaveP || (bvSaveP = api('ping').then(j => { S.bv = +j.v || 1; S.bvLive = true; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv)); return S.bv; },
-    e => { if (e && e.backend) throw e; throw new Error('Couldn’t check the backend version. Check your signal and try again.'); }).finally(() => { bvSaveP = null; }));   // (a refusal, e.g. this device unlinked, is said as it is: relinked)
   if (S.bv && (!fresh || S.bvLive)) return Promise.resolve(S.bv);        // fresh: one the backend answered this start, not a remembered one
   if (!fresh && +ls.get('bv3:' + S.cfg.url) >= 3) return Promise.resolve(S.bv = +ls.get('bv3:' + S.cfg.url));   // known v3+ backend: skip the round trip
-  return bvP || (bvP = api('ping').catch(() => new Promise(r => setTimeout(r, 500)).then(() => api('ping'))).then(j => { S.bv = j.v || 1; S.bvLive = true; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv)); return S.bv; }).catch(() => { bvP = null; throw new Error('Couldn’t check the backend version. Check your signal and try again.'); }));
+  return bvP || (bvP = api('ping').catch(() => new Promise(r => setTimeout(r, 500)).then(() => api('ping'))).then(j => { idsSeen(j); return S.bv; }).catch(() => { bvP = null; throw new Error('Couldn’t check the backend version. Check your signal and try again.'); }));
 }
+/* ================= box codes (backend v11) =================
+   Each row the app writes carries its box's code (its "stamp", box id + device tag) in a hidden column. Every write after
+   the send — photos, Update, Undo, mark as sent, Attach — names that code, never a row number: the backend finds the row
+   inside its lock right before it writes. The sheet check only changes what the screen shows; no write waits for it or
+   uses it. Below "backend v11 with box codes" (WAIT mode) the app only sends: photos and Update wait on the phone. */
+const idMode = () => !!S.bvLive && S.bv >= 11 && S.ids === 1;
+/* A ping's or a sheet check's answer: the backend's version and whether its box codes are on. A sheet check answered
+   without a version is an older backend (rolled back while the app is open): WAIT. Into box-code mode: onIdMode. */
+function idsSeen(j, fromDay) {
+  if (!j) return;
+  const was = idMode();
+  if (j.v != null) { S.bv = +j.v || 1; S.bvLive = true; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv)); S.ids = +j.ids === 1 ? 1 : 0; }
+  else if (fromDay) S.ids = 0;
+  if (!was && idMode()) setTimeout(onIdMode, 0);
+  if (was !== idMode()) render();
+}
+const idPart = s => String(s || '').split('.')[0];
+// Code.gs cellKey_ / strongTrk_ / gate_: A–G compared the way the backend compares them.
+const cellKey = (v, i) => i === 2 ? String(parseInt(v, 10) || 1) : i === 5 ? (/INVOICE INCLUDED/i.test(String(v ?? '')) ? 'Y' : 'N') : alnum(v);
+const keyOf = c => (c || []).slice(0, 7).map((v, i) => cellKey(v, i)).join('\u0001');
+const sameKeys = (a, c) => !!a && !!c && a.length >= 7 && c.length >= 7 && keyOf(a) === keyOf(c);
+const strongTrk = t => !!repKey(t) && !isFreightTrk(t);
+/* The row may take this box's writes: a real tracking number by the tracking only (a weight fixed by hand is fine), any
+   other box by every one of A–G as last accepted. A row that fails waits for the operator (rowState 'check'). */
+const gateOk = (row, acc) => !!acc && acc.length >= 7 && (strongTrk(acc[1]) ? repKey(row[1]) === repKey(acc[1]) : sameKeys(row, acc));
+const typedKeyOf = (day, c) => day + '|' + keyOf(c);
+const waits = b => ((b.photos || []).length > 0 && !b.photosLinked) || isDirty(b) || !!b.fullSave || !!(b.dropLinks || []).length;
+const ownTab = b => !!b.tab && b.tab === S.tabLive;
+/* Only such a box is written to: bound to its row by its code, nothing to check, in this phone's own log. */
+const canWrite = b => idMode() && !!b.rid && b.rowState === 'ok' && ownTab(b);
+const mayLink = b => idMode() && !!b.sheetRow && (canWrite(b) || (b.rowState === 'typed' && !(b.stateInfo || {}).why));
+const needsCheck = b => idMode() && waits(b) && (['check', 'dup', 'gone', 'legacy'].includes(b.rowState) || (b.rowState === 'typed' && !!(b.stateInfo || {}).why));
+function seeTab(tab) { if (tab && tab !== S.tabLive) { S.tabLive = tab; ls.set('liveTab:' + S.cfg.url, tab); } }
 /* Every read gives up in the end: boxes are read one at a time, so one request hanging on bad signal would hold every
    box behind it. Long enough for a careful high-effort read (a timed-out read may still be paid for); a sort or merge
    (the quick model) answers in seconds. */
@@ -2094,7 +2131,7 @@ function isDirty(b) {
 }
 function viewStatus(b) {
   if (S.sending.has(b.id)) return 'sending';
-  if (b.wrongRow) return 'wrong';
+  if (b.rowState === 'gone') return 'wrong';            // its row is no longer in the sheet (see stateHtml)
   if (b.sheetRow) return isDirty(b) ? 'dirty' : 'sent';
   if (S.active.has(b.id)) return 'reading';
   if (S.readQ.some(j => j.id === b.id)) return 'queued';
@@ -2168,7 +2205,7 @@ setInterval(() => { if (S.cfg.url) loadWatch(); }, 180000);
 /* ================= sending ================= */
 const camOn = id => CAM.target === id && !$('#cam').hidden;   // + Camera is open (or still starting) on this card: more photos are coming
 const sendable = () => allBoxes().filter(b => b.day === S.day && !b.sheetRow && b.id !== S.current && !camOn(b.id) && !hasPendingEdit(b.id) && viewStatus(b) === 'ready').sort((a, b) => a.seq - b.seq);   // never the box still being shot or edited
-const dirtyBoxes = () => allBoxes().filter(b => b.day === S.day && b.sheetRow && !b.wrongRow && !b.rowLost && isDirty(b));   // (a row lost: nothing is written, see cardHtml)
+const dirtyBoxes = () => allBoxes().filter(b => b.day === S.day && b.sheetRow && canWrite(b) && isDirty(b));   // (bound by its code: see canWrite)
 /* ONE TAP: checks for repeats, writes the rows, then saves the photos in the background.
    The boxes lock as "Sending…" the moment it's tapped, so there's nothing to tap twice. */
 async function planSend(only, auto) {
@@ -2183,217 +2220,103 @@ async function planSend(only, auto) {
   S.busy = true; for (const b of list) { S.sending.add(b.id); S.sendAfter.delete(b.id); } render();
   barMsg(`Sending ${list.length} box${list.length === 1 ? '' : 'es'}…`);
   try {
-    // Remember that this box was sent, how far the sheet went before it and the cells it sent: if the backend writes the
-    // row but its answer never reaches the phone (slow Google), a later try finds that row and knows it's this box's own.
-    // The FIRST try counts (a box changed before another try: that try's cells are noted too). A first try never finds
-    // its own row: nothing was written before it.
+    // Each try is noted on the box (when, which log, which backend). A retry says so: backend v11 then finds the row an
+    // earlier try wrote by its box code (in any log) and gives it back, never writing it twice.
     if (!auto) await Promise.all(list.map(b => patchBox(b.id, x => { delete x.sendError; })));
     const retry = new Set(list.filter(b => b.sendTry).map(b => b.id));
-    await Promise.all(list.map(b => {
-      const c = cells(b).slice(0, 7);
-      if (!b.sendTry) b.sendTry = Object.assign({ at: Date.now(), from: S.nextRowSeen || 0, cells: c }, S.tabLive ? { tab: S.tabLive } : {});
-      else if (b.sendTry.cells && !triedCells(b).some(s => sameCells(s, c))) b.sendTry.later = [...(b.sendTry.later || []), c].slice(-3);
-      return putBox(b);
-    }));
-    // A day's rows as the sheet (this device's log) has them now: row → its cells and photo links, asked once per day.
-    const days = new Map(), rowsOfDay = day => { if (!days.has(day)) days.set(day, api('dayRows', { day }).then(j => ({ tab: j.tab || null, rows: new Map((j.rows || []).map(r => [+r.row, r])) }))); return days.get(day); };
-    const lostRow = (b, m, taken) => [...m.rows.values()].find(r => !taken.some(d => +d.row === +r.row) && isOwnLostRow(b, r.row, r));
-    // A try the app before v40 noted (no cells): what it wrote isn't known. Its row can only be one of its day's, at or
-    // below where the sheet ended then, no other box's, with no photo links, holding exactly what the box says now.
-    const oldRow = (b, m, taken) => [...m.rows.values()].find(r => !taken.some(d => +d.row === +r.row) && !(r.pics || []).length && +r.row >= (b.sendTry.from || 0)
-      && !allBoxes().some(o => o.id !== b.id && hasRow(o, r.row)) && sameCells(asSent(r.cells, b.day), asSent(cells(b).slice(0, 7), b.day)));
-    // ...and the repeat check can't find it when its tracking has no number or was edited (maybe after that try).
-    const oldTry = x => !x.sendTry.cells && (!trkId(x.row.tracking) || !!(x.edited || {}).tracking);
-    // A try that went to another log than this device's now (it was moved since): its row may be there — never looked
-    // for, nor written again, here without the operator.
-    const moved = x => !!x.sendTry.tab && !!S.tabLive && x.sendTry.tab !== S.tabLive;
-    // The repeat check can't find that row by a tracking that isn't a real number (a vendor name, a blank) or was changed
-    // since: it is looked for first, or the box would be written twice. Can't look: nothing is written.
-    const lost = [], unsure = [];
-    for (const b of list.filter(x => retry.has(x.id) && (moved(x) || (x.sendTry.cells ? !findable(x) : oldTry(x))))) {
-      if (moved(b)) { unsure.push(b); continue; }
-      const m = await rowsOfDay(b.day), r = b.sendTry.cells ? lostRow(b, m, lost) : oldRow(b, m, lost);
-      if (r) lost.push({ b, row: r.row, cells: r.cells, info: { tab: m.tab, day: b.day } });
-      else if (!b.sendTry.cells) unsure.push(b);
-    }
-    if (lost.length) {
-      await adoptRows(lost, lost[0].info.tab, true);
-      list = list.filter(b => !lost.some(d => d.b.id === b.id));
-      if (!list.length) { S.busy = false; barMsg(''); render(); autoSend(); return; }
-    }
-    // Not found, and it may be in the sheet all the same: an automatic send holds it for the operator; a tap asks first.
-    for (const b of unsure) {
+    await Promise.all(list.map(b => { if (!b.sendTry) b.sendTry = sendTryNow(b); return putBox(b); }));
+    // A try that went to another log than this device's now (it was moved since), and a try made before box codes
+    // (backend below v11, or app v39) of a tracking the repeat check can't find (no real number, or changed since): it
+    // may be in the sheet, and nothing could find it — the operator decides (Attach, or OK to send it as a new row).
+    // (a try made on v11 with codes needs no hold: the backend looks for its code in every log — elsewhere)
+    const moved = x => retry.has(x.id) && !!x.sendTry.tab && !!S.tabLive && x.sendTry.tab !== S.tabLive && !(+x.sendTry.bv >= 11 && x.sendTry.ids && idMode());
+    const oldWeak = x => retry.has(x.id) && !(+x.sendTry.bv >= 11 && x.sendTry.ids) && (!strongTrk(x.row.tracking) || (!!x.sendTry.trk && repKey(x.sendTry.trk) !== repKey(x.row.tracking)));
+    for (const b of list.filter(x => moved(x) || oldWeak(x))) {
       const where = moved(b) ? `It went to ${b.sendTry.tab}, but this phone now logs into ${S.tabLive}: look for it in ${b.sendTry.tab} first.`
         : `An older version of the app sent it and got no answer, and its tracking can’t be looked up: look for it in the sheet (${capsDate(b.day)}) first.`;
       if (!auto && confirm(`Box #${b.seq} may already be in the sheet. ${where}\n\nOK sends it as a new row.`)) {
-        await patchBox(b.id, x => { x.sendTry = Object.assign({ at: Date.now(), from: S.nextRowSeen || 0, cells: cells(x).slice(0, 7) }, S.tabLive ? { tab: S.tabLive } : {}); });
+        await patchBox(b.id, x => { x.sendTry = sendTryNow(x); delete x.mayBeIn; }); retry.delete(b.id);
         continue;
       }
       S.sending.delete(b.id); list = list.filter(x => x.id !== b.id);
-      if (auto) { S.held.add(b.id); await patchBox(b.id, x => { x.heldTrk = alnum(x.row.tracking); }); notice(`Box #${b.seq} may already be in the sheet. ${where} Then tap Send.`, true); }
+      await patchBox(b.id, x => { x.mayBeIn = where; if (auto) x.heldTrk = alnum(x.row.tracking); });   // its card offers "Already in the sheet: attach…"
+      if (auto) { S.held.add(b.id); notice(`Box #${b.seq} may already be in the sheet. ${where} Then tap Send.`, true); }
     }
     if (!list.length) { S.busy = false; barMsg(''); render(); autoSend(); return; }
     let hits, dupeInfo = null, responseTab = null;
     if (await backendV() >= 3) {                      // v3+ backend: repeat check + write in one round trip (an early v2 ignored checkDupes)
-      const rows = rowsOf(list), r = await api('append', { rows, checkDupes: true, cv: 39 });
-      if (!r.dupes) return await finishSend(list, r.placed, r.nextRow, rows, r.tab);
+      const rows = rowsOf(list, retry), r = await api('append', { rows, checkDupes: true, cv: 39 });
+      if (!r.dupes) return await finishSend(list, r, rows);
+      const done = (await noteAnswer(r, rows)).done;    // (boxes found by their code while others are repeats)
+      for (const id of done) S.sending.delete(id);
+      list = list.filter(b => !done.has(b.id));
       hits = r.dupes; dupeInfo = r.dupeInfo || null; responseTab = r.tab || null;
     } else {
       const r = await api('dupes', { trackings: list.map(b => b.row.tracking) });
       hits = r.hits; dupeInfo = r.dupeInfo || null; responseTab = r.tab || null;
     }
     hits = Object.fromEntries(Object.entries(hits || {}).filter(([t]) => trkId(t)));   // a vendor name with no number is not a repeat
-    let dupes = list.filter(b => hits[b.row.tracking]).map(b => ({ b, row: hits[b.row.tracking], trk: b.row.tracking, info: dupeInfo && dupeInfo[b.row.tracking] }));
-    // A box sent before takes over its own lost row — one of its OWN day's rows in this log that holds exactly what it
-    // sent (see isOwnLostRow), wherever it is: the repeat check names the LATEST row with that tracking (another pallet
-    // of the same BOL may have gone in since). Any other row (an earlier day's, another phone's) is a different box.
-    // A try noted before its cells were (older app): the backend must confirm the row is in this log on its day.
-    const legacyOk = d => !!d.info && !!d.info.day && d.info.day === d.b.day && !!responseTab && d.info.tab === responseTab;
-    const own = [];
-    for (const d of dupes) {
-      // A first try has no row of its own yet. What the named row holds now is still read for the bar (once per day, if
-      // it can be): "mark as sent" checks that row against it at the tap (adoptOk) — pallets of one BOL share the tracking.
-      if (!retry.has(d.b.id)) {
-        const m = !auto && d.info && d.info.day === d.b.day ? await rowsOfDay(d.b.day).catch(() => null) : null, at = m && m.rows.get(+d.row);
-        if (at) { d.cells = at.cells; d.pics = at.pics || []; }
-        continue;
-      }
-      // Its day's rows can't be read (a weak signal): asked once more. Still no answer: that row may be its own, so
-      // nothing is written and no bar asks — the next try (or the sync) finds out.
-      const m = await rowsOfDay(d.b.day).catch(() => { days.delete(d.b.day); return rowsOfDay(d.b.day); }).catch(() => null);
-      if (!m) throw new Error(`Box #${d.b.seq} may already be in the sheet (row ${d.row}), but the sheet couldn’t be checked. Nothing was written — check your signal and tap Send again.`);
-      const at = m.rows.get(+d.row);
-      if (at) { d.cells = at.cells; d.pics = at.pics || []; }   // what the named row holds now ("mark as sent" notes it; adoptOk)
-      const r = d.b.sendTry.cells ? lostRow(d.b, m, own) : legacyOk(d) && at && isOwnLostRow(d.b, d.row, at) ? at : null;
-      if (r) own.push({ b: d.b, row: r.row, cells: r.cells, info: { tab: m.tab || responseTab, day: d.b.day }, d });
-    }
-    if (own.length) {
-      await adoptRows(own, own[0].info.tab, true);
-      dupes = dupes.filter(d => !own.some(o => o.d === d));
-      list = list.filter(b => !own.some(d => d.b.id === b.id));
-      if (!list.length) { S.busy = false; barMsg(''); render(); autoSend(); return; }
-    }
-    if (!dupes.length) return await executeSend(list, auto);
+    const dupes = list.filter(b => hits[b.row.tracking]).map(b => ({ b, row: hits[b.row.tracking], trk: b.row.tracking, info: dupeInfo && dupeInfo[b.row.tracking] }));
+    await triedNothing(dupes.map(d => d.b.id));
+    if (!dupes.length) return await executeSend(list, auto, retry);
     for (const d of dupes) S.sending.delete(d.b.id);
     if (auto) {                                       // automatic sending never decides about repeats: hold it for the operator
       // The hold is kept on the box while its tracking stays the same, so a later start doesn't check it again (autoSend).
       for (const d of dupes) { S.held.add(d.b.id); await patchBox(d.b.id, x => { x.heldTrk = alnum(x.row.tracking); }); notice(`Box #${d.b.seq}: tracking ${d.b.row.tracking} is already in the sheet at row ${d.row}. Check it, then tap Send.`, true); }
       const rest = list.filter(b => !hits[b.row.tracking]);
-      if (rest.length) return await executeSend(rest, auto);
+      if (rest.length) return await executeSend(rest, auto, retry);
       S.busy = false; barMsg(''); render(); autoSend(); return;
     }
     for (const b of list) S.sending.delete(b.id);
-    S.busy = false; S.plan = { list, dupes, tab: responseTab, dupeInfo }; renderPlan(); barMsg(''); render();
+    S.busy = false; S.plan = { list, dupes, tab: responseTab, dupeInfo, retry }; renderPlan(); barMsg(''); render();
   } catch (e) { await sendFailed(list, e, auto); }
 }
-const rowsOf = list => list.map(b => ({ id: b.id, day: b.day, cells: cells(b).slice(0, 7) }));
+/* A repeat the backend refused wrote nothing for that box (it answers before writing), and its tracking is a real number
+   the repeat check finds again: its try mark goes, so a later send (its tracking fixed) is a first try, never held as
+   "may already be in the sheet". */
+const triedNothing = ids => Promise.all(ids.map(id => patchBox(id, x => { delete x.sendTry; }).catch(() => {})));
+const sendTryNow = b => Object.assign({ at: Date.now(), bv: S.bvLive ? S.bv : 0, trk: b.row.tracking, sent: cells(b).slice(0, 7) }, idMode() ? { ids: 1 } : {}, S.tabLive ? { tab: S.tabLive } : {});
+/* A send found in the sheet after its answer was lost (the backend's again, or the sheet check by its code): what the
+   sheet holds is what it sent, so sentCells are the row's. Each field still as the card had it at that try takes the
+   row's value (the office fixed it meanwhile); one the operator changed on the card since stays, and shows "Changed"
+   (Update writes it). Display only: the box's row is its code's. */
+function takeRowFix(x, rowCells) {
+  const sent = x.sendTry && x.sendTry.sent, row = rowFromCells(rowCells), mine = cells(x).slice(0, 7), now = cells({ row, day: x.day });
+  if (sent) FIELDS.forEach((f, i) => {
+    if (caps(mine[i]) !== caps(sent[i]) || caps(now[i]) === caps(mine[i])) return;
+    x.row[f] = row[f];
+    if (f === 'contents') x.proof = proofFrom(row); else (x.edited = x.edited || {})[f] = true;
+  });
+  x.sentCells = now;
+}
+// retry: the box was tried before (backend v11 then looks for its row by its code, also in other logs); fresh: "Send as
+// a new row" (its code on an emptied row is taken off, and a new row is written).
+const rowsOf = (list, retry) => list.map(b => Object.assign({ id: b.id, day: b.day, cells: cells(b).slice(0, 7) }, retry && retry.has(b.id) ? { retry: true } : {}, b.resendFresh ? { fresh: true } : {}));
 const FIELDS = ['customer', 'tracking', 'pieces', 'weight', 'shipper', 'invoice', 'contents'];   // A–G, in cells() order
 const asSent = (c, day) => cells({ row: rowFromCells(c), day }).slice(0, 7);   // A–G (sheet's or the app's) the way the app writes them
 const sameCells = (a, s) => a.every((v, i) => caps(v) === caps((s || [])[i]));
-/* A tracking with no number (a vendor's name) or one number on two of the day's rows (pallets of one BOL) can't tell
-   which row is a box's: such a box's row is told by its cells (A–G as last synced) — see rowJudge. */
-const weakTrk = (b, rows) => { const k = trkId((b.sentCells || [])[1] ?? ''); return !!(b.rowLost || b.rowUnseen) || !k || rows.filter(r => trkId(String((r.cells || [])[1] ?? '')) === k).length > 1; };   // (a box that lost its row: by its cells too, see rowJudge)
-// Box o has that row number as its own — not a number it lost (rowLost, rowUnseen: another box's row may be there now).
-const hasRow = (o, row) => +o.sheetRow === +row && !o.rowLost && !o.rowUnseen;
-/* Which of a day's rows (as dayRows gives them) is a box's own, when its tracking can't tell — one rule for the sheet
-   check (syncDay), the live v10's photo save and Update. fit(b, r), lower is better, -1 not its row:
-   0    its cells as last synced, or its own photo links: anywhere in the day;
-   1-2  at its own row number only: a field or two typed over by hand, customer or tracking still the same;
-   3    at its own row number: customer and tracking typed over in place, the rest as it sent it (fixedThere).
-   A row at another number is never its own by likeness: its own row moved and typed over can't be told from another
-   phone's new row or a hand-typed one — it takes none (rowLost) and the operator decides. Nor, even at its own number, a
-   row that holds exactly what another box here last synced or a card deleted here had, one more like what another box
-   here last synced, or one with photo links when none can be its own (another phone's box). And a box that lost its row
-   (rowLost), or whose number held no row of its day at the last check (rowUnseen: deleted, or above where the live v10
-   looked), takes a row back only by 0: its old number may hold another box's new row now (an append lands there). */
-function rowJudge(day, rows) {
-  const key = c => trkId(String((c || [])[1] ?? ''));
-  const once = new Map();                                // a tracking → its row, when on one row only
-  for (const r of rows) { const k = key(r.cells); if (k) once.set(k, once.has(k) ? null : r); }
-  const fps = goneFps(), gone = new Set(fps), goneK = new Set(fps.map(g => g.split('|').slice(0, 2).join('|')));
-  // (worked out once: each row's and box's A–G as the app writes them, and a box's own photo links' Drive ids)
-  const rc = new Map(rows.map(r => [r, asSent(r.cells, day)])), rfp = new Map(rows.map(r => [r, goneFp(day, key(r.cells), rc.get(r))]));
-  const memo = (m, f) => b => { if (!m.has(b.id)) m.set(b.id, f(b)); return m.get(b.id); };
-  const was = memo(new Map(), b => asSent(b.sentCells, day)), cellKey = c => c.map(caps).join('\u0001');
-  const ids = memo(new Map(), b => new Set([...(b.savedIds || []), ...Object.values(b.driveIds || {}), ...(b.pics || []).map(p => p.id), ...(b.photos || []).map(id => (S.photos.get(id) || {}).driveId)].filter(Boolean)));
-  const mates = allBoxes().filter(o => o.day === day && o.sentCells), synced = new Set(mates.map(o => cellKey(was(o))));
-  const diff = (c, s) => c.filter((v, i) => caps(v) !== caps(s[i])).length;
-  // Photo links on a row of a box of this phone that has saved none (or only ones Drive named, none of them there): they
-  // are another phone's (photos go only once a phone knows its row). A box saved by the old app (no Drive ids), another
-  // phone's card (its links change there) or one saved with none noted: can't tell. Nor links at its own number that a
-  // save of its own there may have written before its answer got lost (linkTry: the labels it sent, Drive ids unknown) —
-  // while that number is still known to hold its row (not rowLost or rowUnseen: another box's row may be there now).
-  const mayBeMine = (b, r, p) => ids(b).has(p.id) || (!!b.linkTry && !b.rowLost && !b.rowUnseen && +b.linkTry.row === +r.row && +r.row === +b.sheetRow && (b.linkTry.labels || []).includes(p.label));
-  const foreign = (b, r) => (r.pics || []).some(p => !mayBeMine(b, r, p)) && !b.imported && !b.legacyPhotoLinks && (ids(b).size > 0 || !b.photosLinked);
-  // Customer and tracking typed over in place, the rest as it sent it: its own tracking on no row of the day, the new
-  // one a real number, no other box's here nor a card deleted here.
-  const fixedThere = (b, r) => { const k = key(r.cells); return !!k && sameCells(rc.get(r).slice(2, 7), was(b).slice(2, 7)) && !once.has(key(b.sentCells))
-    && !goneK.has(day + '|' + k) && !allBoxes().some(o => o.id !== b.id && o.day === day && o.sentCells && key(o.sentCells) === k); };
-  const fit = (b, r) => {
-    const c = rc.get(r), s = was(b);
-    if (cellKey(c) === cellKey(s) || (r.pics || []).some(p => ids(b).has(p.id))) return 0;
-    if (b.rowLost || b.rowUnseen || +r.row !== +b.sheetRow || gone.has(rfp.get(r)) || synced.has(cellKey(c)) || foreign(b, r)) return -1;
-    const n = diff(c, s);
-    if (mates.some(o => o.id !== b.id && diff(c, was(o)) < n)) return -1;
-    if (n <= 2 && (caps(c[0]) === caps(s[0]) || alnum(c[1]) === alnum(s[1]))) return n;
-    return fixedThere(b, r) ? 3 : -1;
-  };
-  // A row that may be such a box's own moved and typed over (a field or two, customer or tracking the same): while the
-  // box has no row (rowLost), it doesn't come back as a new card either — the operator decides.
-  const near = (b, r) => { const c = rc.get(r), s = was(b); return !gone.has(rfp.get(r)) && !synced.has(cellKey(c)) && !foreign(b, r) && diff(c, s) <= 2 && (caps(c[0]) === caps(s[0]) || alnum(c[1]) === alnum(s[1])); };
-  return { key, once, gone, goneK, rc, was, cellKey, fixedThere, fit, near };
-}
-/* Row r (at box b's number, one of its day's rows) is still box b's own, by the sheet check's rule (rowJudge): never one
-   that its own row, found exactly elsewhere in the day (rows moved), leaves behind, nor one another box here with a real
-   number has. */
-function holdsRow(b, r, rows) {
-  if (!r || !b.sentCells || !rows) return false;
-  const J = rowJudge(b.day, rows), f = J.fit(b, r), k = J.key(r.cells);
-  if (f < 0 || (f > 0 && rows.some(o => o !== r && J.fit(b, o) === 0))) return false;
-  return !(k && k !== J.key(b.sentCells) && J.once.get(k) && allBoxes().some(o => o.id !== b.id && o.day === b.day && o.sentCells && J.key(o.sentCells) === k));
-}
-const triedCells = b => [b.sendTry.cells, ...(b.sendTry.later || [])];         // what each try of this box sent
-// The repeat check finds a box's earlier row by its tracking as it is now — only a real number, never changed since.
-const findable = b => !!trkId(b.row.tracking) && triedCells(b).every(c => alnum(c[1]) === alnum(b.row.tracking));
-/* A row (r: one of the box's day's rows) that is really this box's own earlier send (the row went in, the reply got
-   lost), only when all hold: the box was sent before, the row is at or below where the sheet ended at that first try,
-   no other box here owns it, it has no photo links yet (photos go only once a phone knows its row), and it holds
-   exactly the cells a try of this box sent (a try noted by an older app, without its cells: the same tracking).
-   Anything else is another box's row — another pallet of one BOL, another phone's cut-off label, a vendor's name. */
-function isOwnLostRow(b, row, r) {
-  const t = b.sendTry;
-  if (!t || !r || +r.row !== +row || (r.pics || []).length || +row < (t.from || 0)) return false;
-  if (allBoxes().some(o => o.id !== b.id && hasRow(o, row))) return false;
-  if (!t.cells) return !!t.from && !!trkId(b.row.tracking) && trkId((r.cells || [])[1]) === trkId(b.row.tracking);
-  const c = asSent(r.cells, b.day);
-  return triedCells(b).some(s => sameCells(c, asSent(s, b.day)));
-}
-/* What box x notes as sent for a row it already has (rowCells: that row's cells, or none). What the sheet holds is
-   noted, not what the card says now: a change made on the card since the send shows as "Changed" and goes out with
-   Update. A row changed since (in the sheet, before "mark as sent") is noted as what this box sent with that tracking,
-   so the sync takes those changes over and Update never writes them back. */
-function sentFrom(x, rowCells) {
-  const c = rowCells ? asSent(rowCells, x.day) : null, tried = x.sendTry && x.sendTry.cells ? triedCells(x) : [];
-  const sent = c ? (tried.some(s => sameCells(c, asSent(s, x.day))) ? c : tried.find(s => alnum(s[1]) === alnum(c[1])) || c) : tried[0] || cells(x).slice(0, 7);
-  return [...sent, capsDate(x.day)];
-}
-/* Mark boxes as sent at the row they already have in the sheet — nothing is written again. own: the row is the box's
-   own send whose answer was lost (found by the app, not a repeat the operator marked): it went into the sheet now, so
-   its label prints as for any send (auto-print). */
+/* What box x notes as sent for a row it has (rowCells: that row's cells as the sheet shows them, or none): the sheet's
+   A–G, the way the app writes them, plus its day. A change made on the card since shows as "Changed" (Update). */
+const sentFrom = (x, rowCells) => [...(rowCells && rowCells.length ? asSent(rowCells, x.day) : cells(x).slice(0, 7)), capsDate(x.day)];
 const refused = m => Object.assign(new Error(m), { backend: true });   // the backend's answer rules it out: a fault of this box (sendFailed)
-async function adoptRows(ds, tab = S.plan && S.plan.tab, own = false) {
-  for (const d of ds) {
-    if (!d.info || !d.info.tab || !d.info.day || !tab) throw refused('Couldn’t verify which log and day contain this repeat. It was not marked as sent.');
-    if (d.info.tab !== tab) throw refused('This repeat is in another person’s tab and cannot be marked as sent here.');
-    if (d.info.day !== d.b.day) throw refused('This repeat is from another day and cannot be marked as this box.');
-    placedNote([{ id: d.b.id, row: +d.row, tab, cells: sentFrom(d.b, d.cells) }]);       // (see finishSend)
-    rowWrites++;                                                                         // (a sheet check on its way: see syncDay)
-    await patchBox(d.b.id, x => { x.sheetRow = +d.row; x.status = 'sent'; x.sentCells = sentFrom(x, d.cells); x.sentAt = Date.now(); x.tab = tab; delete x.sendTry; delete x.sendError; });
-    placedNote([], d.b.id);
-    S.held.delete(d.b.id); S.sending.delete(d.b.id); S.sendAfter.delete(d.b.id); queueLinks(d.b.id);
-  }
-  notice(`✓ ${ds.map(d => `Box #${d.b.seq} was already in the sheet at row ${d.row}`).join('; ')} — marked as sent, nothing written twice.`);
-  if (own) autoLabel(ds.map(d => d.b.id));
+/* Box b is in the sheet at row `row` (a repeat marked as sent, a claim, Attach): rid its row's code (none below box codes:
+   'legacy', nothing is written for it until its row is confirmed), cells what that row holds (the operator saw them). */
+async function bindTo(b, { rid, row, cells: c7, tab, day }) {
+  const wasSent = !!b.sheetRow;
+  placedNote([{ id: b.id, row: +row, tab, cells: sentFrom(b, c7), stamp: rid || null, acc: c7 }]);   // (see finishSend)
+  rowWrites++;                                                                         // (a sheet check on its way: see syncDay)
+  await patchBox(b.id, x => {
+    x.sheetRow = +row; if (tab) x.tab = tab; x.rowDay = day || x.day;
+    if (!wasSent) { x.status = 'sent'; x.sentAt = Date.now(); x.sentCells = sentFrom(x, c7); }
+    else if (!x.sentCells) x.sentCells = sentFrom(x, c7);
+    x.accepted = (c7 && c7.length ? c7 : x.sentCells.slice(0, 7)).map(v => String(v ?? ''));
+    if (rid) { x.rid = rid; x.rowState = 'ok'; } else { delete x.rid; x.rowState = 'legacy'; }
+    delete x.stateInfo; delete x.sendTry; delete x.sendError; delete x.mayBeIn; delete x.heldTrk; delete x.resendFresh; delete x.resendFrom;
+  });
+  placedNote([], b.id);
+  S.held.delete(b.id); S.sending.delete(b.id); S.sendAfter.delete(b.id);
+  if (!wasSent) autoLabel([b.id]);
+  queueLinks(b.id);
 }
 /* Auto-print: a box's label prints once, when it goes into the sheet — by its send, or by finding its own row after
    the send's answer was lost. The box remembers it, so a later send of it (or a second find) never prints another. */
@@ -2449,36 +2372,32 @@ function autoNext() {
     .sort((a, c) => a.day.localeCompare(c.day) || a.seq - c.seq)
     .find(x => !S.held.has(x.id) && !(x.heldTrk && x.heldTrk === alnum(x.row.tracking)) && !reasons(x).length && !watchHits(x).length) || null;
 }
-async function executeSend(list, automatic) {
+async function executeSend(list, automatic, retry) {
   if (!list.length) return;
   S.busy = true; S.plan = null; for (const b of list) S.sending.add(b.id); renderPlan(); render();
   barMsg(`Writing ${list.length} row${list.length === 1 ? '' : 's'}…`);
   try {
-    const rows = rowsOf(list), r = await api('append', { rows, checkDupes: true, cv: 39 });
+    const rows = rowsOf(list, retry), r = await api('append', { rows, checkDupes: true, cv: 39 });
     if (r.dupes) {
+      const done = (await noteAnswer(r, rows)).done;
+      list = list.filter(b => !done.has(b.id));
       for (const b of list) S.sending.delete(b.id);
+      for (const id of done) S.sending.delete(id);
       S.busy = false;
-      S.plan = { list, tab: r.tab, dupeInfo: r.dupeInfo || {}, dupes: list.filter(b => r.dupes[b.row.tracking]).map(b => ({ b, row: r.dupes[b.row.tracking], trk: b.row.tracking, info: (r.dupeInfo || {})[b.row.tracking] })) };
+      S.plan = { list, tab: r.tab, dupeInfo: r.dupeInfo || {}, retry, dupes: list.filter(b => r.dupes[b.row.tracking]).map(b => ({ b, row: r.dupes[b.row.tracking], trk: b.row.tracking, info: (r.dupeInfo || {})[b.row.tracking] })) };
+      await triedNothing(S.plan.dupes.map(d => d.b.id));
+      if (!S.plan.dupes.length) S.plan = null;
       renderPlan(); render(); barMsg(''); return;
     }
-    await finishSend(list, r.placed, r.nextRow, rows, r.tab);
+    await finishSend(list, r, rows);
   }
   catch (e) { await sendFailed(list, e, !!automatic); }
-}
-/* Where the sheet ended, as last seen (a lost send's row is at or below it: see isOwnLostRow), for the log tab this device
-   writes to: an answer from another tab than the last one (the device was moved) starts it again, and an exact end (ping,
-   a send's answer) well below it (a value kept from the main log, on a smaller tab) brings it back to that end. */
-function sheetEnd(tab, end, exact) {
-  if (tab && tab !== S.tabLive) { if (S.tabLive) S.nextRowSeen = 0; S.tabLive = tab; ls.set('liveTab:' + S.cfg.url, tab); }
-  if (exact && +end && (S.nextRowSeen || 0) > +end + 50) S.nextRowSeen = +end;
-  else if (+end > (S.nextRowSeen || 0)) S.nextRowSeen = +end;
-  ls.set('nextRowSeen', String(S.nextRowSeen || 0));
 }
 /* Boxes placed in the sheet, noted outside the phone's database until the box itself is saved (see finishSend). */
 const placedRows = () => { try { return JSON.parse(ls.get('placedRows') || '{}') || {}; } catch (e) { return {}; } };
 function placedNote(add, done) {
   const m = placedRows();
-  for (const p of add) m[p.id] = { row: +p.row, tab: p.tab || null, cells: p.cells, at: Date.now() };
+  for (const p of add) m[p.id] = { row: +p.row, tab: p.tab || null, cells: p.cells, at: Date.now(), stamp: p.stamp || null, acc: p.acc || null };
   if (done) delete m[done];
   ls.set('placedRows', JSON.stringify(m));
 }
@@ -2488,7 +2407,8 @@ async function placedBack() {                          // start-up: such a box t
   for (const [id, p] of Object.entries(m)) {
     const b = S.boxes.get(id);
     if (b && !b.sheetRow && p && p.row) {
-      Object.assign(b, { sheetRow: +p.row, status: 'sent', sentCells: p.cells, sentAt: p.at }); if (p.tab) b.tab = p.tab; delete b.sendTry; delete b.sendError;
+      Object.assign(b, { sheetRow: +p.row, status: 'sent', sentCells: p.cells, sentAt: p.at, rowDay: b.day }); if (p.tab) b.tab = p.tab; delete b.sendTry; delete b.sendError;
+      if (p.stamp) Object.assign(b, { rid: p.stamp, rowState: 'ok', accepted: (p.acc || p.cells || []).slice(0, 7) }); else { delete b.rid; b.rowState = 'legacy'; }
       try { await putBox(b); } catch (e) { continue; }   // still noted: put back again at the next start
     }
     if (!b || b.sheetRow || Date.now() - (p.at || 0) > 30 * 86400000) delete m[id];
@@ -2496,47 +2416,85 @@ async function placedBack() {                          // start-up: such a box t
   ls.set('placedRows', JSON.stringify(m));
 }
 const boxNo = b => '#' + b.seq + (b.day && b.day !== TODAY() ? ' of ' + capsDate(b.day) : '');   // a box of another day is named with it
-async function finishSend(list, placed, nextRow, rows, tab) {
-  S.autoSendFails = 0;
-  const end = Math.max(+nextRow || 0, ...placed.map(p => +p.row + 1));   // where the sheet ends now (see isOwnLostRow)
-  sheetEnd(tab, end, !!nextRow);
+/* An append's answer, box by box. placed: written now, or (again) found by its code where an earlier try wrote it —
+   with its code (rid) and what the row holds; without a code (below box codes): 'legacy'. gone: its row went into the
+   sheet but is no longer there; twoRows: its code is on two rows; elsewhere: it is in another log. None of these is
+   ever sent again by itself. → {done: ids answered, lostSave}. */
+async function noteAnswer(r, rows) {
+  const tab = r.tab || null, placed = r.placed || [], done = new Set();
+  const sentOf = (id, x) => { const q = (rows || []).find(z => z.id === id); return (q ? q.cells : cells(x)).slice(0, 7).map(v => String(v ?? '')); };
   // What the sheet got is what was sent, not what the box says now: a change made during the send shows as "Changed".
-  const sentOf = (id, x) => { const s = (rows || []).find(r => r.id === id); return s ? [...s.cells, capsDate(x.day)] : cells(x); };
   // Noted outside the phone's database first: if saving a box fails now (iPhone storage connection lost, storage full),
   // it is still "in the sheet" here, and the next start puts it back on its row instead of sending it again (placedBack).
-  placedNote(placed.map(p => { const x = S.boxes.get(p.id); return x && { id: p.id, row: p.row, tab, cells: sentOf(p.id, x) }; }).filter(Boolean));
+  const noteOf = (p, x) => { const c = p.again && p.cells ? p.cells.slice(0, 7) : sentOf(p.id, x); return { id: p.id, row: p.row, tab, cells: p.again && p.cells ? sentFrom(x, c) : [...c, capsDate(x.day)], stamp: p.stamp || null, acc: c }; };
+  placedNote(placed.map(p => { const x = S.boxes.get(p.id); return x && noteOf(p, x); }).filter(Boolean));
   let lostSave = null;
   for (const p of placed) {
-    try { await patchBox(p.id, x => { x.sheetRow = p.row; x.status = 'sent'; x.sentCells = sentOf(p.id, x); x.sentAt = Date.now(); if (tab) x.tab = tab; delete x.sendTry; delete x.sendError; }); placedNote([], p.id); }
-    catch (e) { lostSave = lostSave || e; }                // (the box in memory has its row: the rest are noted all the same)
+    done.add(p.id);
+    try {
+      await patchBox(p.id, x => {
+        const n = noteOf(p, x);
+        x.sheetRow = +p.row; x.status = 'sent'; x.sentCells = n.cells; x.sentAt = Date.now(); if (tab) x.tab = tab; x.rowDay = x.day;
+        if (p.again && p.cells) takeRowFix(x, p.cells);
+        if (!x.wrote && !p.again) x.wrote = n.acc.slice();          // exactly what this phone appended (set once)
+        x.accepted = n.acc.slice();
+        if (p.stamp) { x.rid = p.stamp; x.rowState = 'ok'; } else { delete x.rid; x.rowState = 'legacy'; }
+        delete x.stateInfo; delete x.sendTry; delete x.sendError; delete x.resendFresh; delete x.resendFrom; delete x.mayBeIn;
+      });
+      placedNote([], p.id);
+    } catch (e) { lostSave = lostSave || e; }                // (the box in memory has its row: the rest are noted all the same)
   }
+  const at = Date.now();
+  for (const id of r.gone || []) {
+    done.add(id);
+    await patchBox(id, x => { x.rowState = 'gone'; x.stateInfo = { why: 'removed-before-answer', at }; x.sheetRow = null; delete x.rid; delete x.sendTry; delete x.resendFresh; delete x.resendFrom; }).catch(e => { lostSave = lostSave || e; });
+  }
+  for (const [id, rs] of Object.entries(r.twoRows || {})) {
+    done.add(id);
+    await patchBox(id, x => {
+      x.rowState = 'dup'; x.rid = (rs[0] || {}).stamp || x.rid; x.sheetRow = +rs[0].row; x.status = 'sent'; x.sentAt = x.sentAt || at; if (tab) x.tab = tab;
+      x.stateInfo = { why: 'two-rows', rows: rs.map(q => ({ row: +q.row, cells: (q.cells || []).slice(0, 7) })), at };
+      if (!x.sentCells) x.sentCells = sentFrom(x, rs[0].cells); if (!x.accepted) x.accepted = sentOf(id, x);
+      delete x.sendTry; delete x.resendFresh; delete x.resendFrom;
+    }).catch(e => { lostSave = lostSave || e; });
+  }
+  for (const [id, w] of Object.entries(r.elsewhere || {})) {
+    done.add(id);
+    await patchBox(id, x => { x.rowState = 'otherlog'; x.tab = w.tab; x.sheetRow = +w.row; x.status = 'sent'; x.sentAt = at; x.stateInfo = { why: 'elsewhere', at }; if (!x.sentCells) x.sentCells = cells(x); delete x.sendTry; }).catch(e => { lostSave = lostSave || e; });
+  }
+  for (const id of done) { S.held.delete(id); S.sendAfter.delete(id); }
+  for (const p of placed) queueLinks(p.id);
+  autoLabel(placed.map(p => p.id));                     // setting: label(s) print as each box goes in (once per box: again too)
+  return { done, lostSave };
+}
+async function finishSend(list, r, rows) {
+  S.autoSendFails = 0;
+  if (r.tab) seeTab(r.tab);
+  const { lostSave } = await noteAnswer(r, rows), placed = r.placed || [];
   for (const b of list) S.sending.delete(b.id);
   S.busy = false;
   const rs = placed.map(p => p.row), seqs = placed.map(p => boxNo(S.boxes.get(p.id) || {})).join(', ');
   const where = rs.length === 1 ? `row ${rs[0]}` : `rows ${Math.min(...rs)}–${Math.max(...rs)}`;
-  barMsg(`✓ Sent ${seqs} → ${where}`);
+  const other = [...(r.gone || []), ...Object.keys(r.twoRows || {}), ...Object.keys(r.elsewhere || {})].map(id => boxNo(S.boxes.get(id) || {}));
+  barMsg(rs.length ? `✓ Sent ${seqs} → ${where}` : '');
   if (lostSave) notice(`Box ${seqs} is in the sheet (${where}), but this phone couldn’t save that (${lostSave.message}). Close the app and open it again.`, true);
-  else notice(`✓ Box ${seqs} is in the sheet (${where}). Photos are saving in the background.`);
+  else if (other.length) notice(`Box ${other.join(', ')} ${other.length === 1 ? 'was' : 'were'} not written again: see ${other.length === 1 ? 'its card' : 'their cards'}.${rs.length ? ` ✓ ${seqs} → ${where}.` : ''}`, true);
+  else if (rs.length) notice(`✓ Box ${seqs} is in the sheet (${where}). Photos are saving in the background.`);
   setTimeout(() => { if ($('#notice').textContent.startsWith('✓')) notice(null); }, 6000);
-  for (const p of placed) queueLinks(p.id);
-  autoLabel(placed.map(p => p.id));                     // setting: label(s) print as each box goes in
   render();
   autoSend();
 }
 /* Photos → Drive folder, private links in AV–BJ of the box's row (labels first, then inside; max 15).
    Runs by itself after every send, one box at a time, and retries on its own — nothing to tap. */
 const LINK = { q: [], running: false, cur: null };
-function queueLinks(id) { if (!LINK.q.includes(id)) LINK.q.push(id); runLinks(); }
+function queueLinks(id) { const b = S.boxes.get(id); if (!b || !mayLink(b)) return; if (!LINK.q.includes(id)) LINK.q.push(id); runLinks(); }   // (WAIT, check, gone…: nothing goes)
 function linkFresh(x) { delete x.linkErrAt; delete x.linkFails; delete x.linkRefused; }
 /* Photos that didn't save go again by themselves, for every day: with the 30-s sync, waiting twice as long after each
    try that failed (2, 4, 8 … minutes, at most an hour), and at start-up and when the phone is back online (force: now) —
    that only after a lost connection: a save the backend refused (its row moved, Drive full) keeps its wait. */
 function retryLinks(force) {
-  if (!S.cfg.url || !S.cfg.token || S.notLinked) return;
-  for (const b of allBoxes()) if (b.sheetRow && !b.photosLinked && !b.wrongRow && !b.rowLost && b.photos.length && !LINK.q.includes(b.id) && LINK.cur !== b.id && !(CAM.stream && CAM.target === b.id)) {
-    // Refused at its row, on a day not on screen: only once that day's rows were read again since (otherDay) — its row
-    // may have moved, and only that sync follows it.
-    if (b.linkRefused && b.day !== S.day && !((daySynced.get(b.day) || 0) > (b.linkErrAt || 0))) continue;
+  if (!S.cfg.url || !S.cfg.token || S.notLinked || !idMode()) return;
+  for (const b of allBoxes()) if (b.sheetRow && !b.photosLinked && mayLink(b) && (b.photos.length || b.fullSave || (b.dropLinks || []).length) && !LINK.q.includes(b.id) && LINK.cur !== b.id && !(CAM.stream && CAM.target === b.id)) {
     const wait = Math.min(3600000, 120000 * 2 ** Math.min(5, Math.max(0, (b.linkFails || 1) - 1)));
     if (!b.linkErrAt || (force && !b.linkRefused) || Date.now() - b.linkErrAt >= wait) queueLinks(b.id);
   }
@@ -2550,7 +2508,7 @@ async function runLinks() {
       if (!b || !b.sheetRow || b.photosLinked) continue;
       // Up to 4 tries; a box that already failed gets one try each time it comes round (retryLinks), so a row that keeps
       // failing never holds up the boxes behind it. The red notice is said once, not every time.
-      const first = !b.linkError, row0 = +b.sheetRow;
+      const first = !b.linkError;
       let err = null;
       LINK.cur = id;
       for (const wait of first ? [0, 2000, 6000, 15000] : [0]) {
@@ -2560,11 +2518,8 @@ async function runLinks() {
       LINK.cur = null;
       if (!err && (S.boxes.get(id) || {}).imported && S.boxes.get(id).photosLinked) await patchBox(id, x => { x.picsAt = Date.now(); });
       if (err) {
-        // The sync moved the box to its row meanwhile (rows moved in the sheet): that refusal was for the old row — it goes
-        // again now, there.
-        let moved = false;
-        await patchBox(id, x => { if (+x.sheetRow !== row0) { moved = true; return; } x.linkError = err.message; x.linkErrAt = Date.now(); x.linkFails = (x.linkFails || 0) + 1; x.linkRefused = !!err.backend; });
-        if (moved) { queueLinks(id); continue; }
+        // (a refusal by box code never gets here: it sets the box's state, see linkRefused — only no answer, or Drive busy)
+        await patchBox(id, x => { x.linkError = err.message; x.linkErrAt = Date.now(); x.linkFails = (x.linkFails || 0) + 1; x.linkRefused = !!err.backend; });
         if (first) notice(`Row ${b.sheetRow} is in the sheet, but its photos didn’t save (${err.message}). The app tries again by itself (or tap “Save photos” at the bottom).`, true);
       }
     }
@@ -2596,62 +2551,40 @@ function legacySet(b) {
 }
 async function linkPhotos(b) {
   if (!b || !b.sheetRow || b.photosLinked) return;
-  // Its tracking can't find its row and the row at its number holds another box now (see syncDay): nothing goes there.
-  if (b.rowLost) throw new Error(`row ${b.sheetRow} holds another box now (rows moved in the sheet?); it is looked for again at each sheet check`);
-  let version = await backendV();
-  // v11 only ADDS links: the version is asked again right before every such save (after a rollback to v10 — also one
-  // made while this app stays open — a save of the new photos alone would blank the row's other links)
-  if (version >= 11) version = await backendV('save');
-  // Backend v11 adds links beside those already in AV–BJ; an older one writes exactly the photos sent (a part would
-  // blank the rest), so it gets every photo of the box.
-  const append = version >= 11;
-  // Another phone's row needs v11: before it, a save from here would send that phone's photos again (new Drive files)
-  // and blank any link it added since this phone's last sync. Photos shot here wait on this phone.
-  if (b.imported && !append) { const e = new Error('another phone’s row: photos added here wait for backend v11 and stay on this phone'); e.noRetry = true; throw e; }
-  // "Send as a new row": the Drive ids and old-app marks its photos have are the OLD row's links; the new row gets every one
-  const full = !!b.fullSave;
-  if (!append && !b.imported && b.photosPurged && !full) {   // cleared by the purge: AV–BJ still holds those, the new ones stay here
-    await patchBox(b.id, x => { x.photosLinked = true; x.linkedBv = version; delete x.linkError; linkFresh(x); });
-    return;
-  }
-  const row = +b.sheetRow, ids = b.photos.slice(), leg = full ? new Set() : legacySet(b);
-  // Sent to another log than this device's now (it was moved since): the backend would look in this one.
-  if (b.tab && S.tabLive && b.tab !== S.tabLive) throw refused(`its row is in ${b.tab}, and this phone now logs into ${S.tabLive}`);
-  // A tracking that can't tell its row (no number, a freight BOL that may be on two rows, a number another box here
-  // has): its row is told by A–G as last synced (v11 checks them). The live v10 checks only the tracking, which a
-  // neighbour has too: the row is read first and must still hold this box by the sheet check's own rule (holdsRow: a
-  // row moved by hand since its day's last sync, another pallet's row now at its number). A real number alone: the
-  // tracking check — a hand edit in its row never holds its photos up.
-  const st = (b.sentCells || [])[1] ?? b.row.tracking, k = trkId(st);
-  const weakish = !!b.sentCells && (!k || !!b.rowUnseen || isFreightTrk(st) || allBoxes().some(o => o.id !== b.id && o.day === b.day && o.sentCells && trkId(o.sentCells[1]) === k));
+  // A card of a row typed by hand: its first photo saved here attaches it first (claim: only while the row still holds
+  // exactly what the card shows, and no other row of its day does).
+  if (b.rowState === 'typed') { if (!(await claimTyped(b))) return; b = S.boxes.get(b.id); if (!b || b.photosLinked) return; }
+  // Only a box bound to its row by its code, nothing to check, in this phone's log, on a backend with box codes: otherwise
+  // nothing is sent (no error, no retry count) and its card says why (WAIT, check, gone, …).
+  if (!canWrite(b)) return;
+  const rid = b.rid, full = !!b.fullSave, leg = full ? new Set() : legacySet(b), ids = b.photos.slice();
   const known = ids.map(id => S.photos.get(id)).filter(Boolean);
-  const inDrive = p => !full && !!(p.driveId || p.src === 'drive' || leg.has(p.id));   // another phone's photo loaded from Drive is never sent again (v11 adds links)
-  const linked = append ? known.filter(inDrive) : [], want = append ? known.filter(p => !inDrive(p)) : known;
-  const drop = append && !full ? (b.dropLinks || []).slice() : [];   // links of photos removed from the box here: they leave the row (v11)
+  // Photos already in Drive (saved, another phone's loaded from Drive, or saved by the app before v40) are not sent again:
+  // the backend adds links beside those in AV–BJ.
+  const inDrive = p => !full && !!(p.driveId || p.src === 'drive' || leg.has(p.id));
+  const linked = known.filter(inDrive), want = known.filter(p => !inDrive(p));
+  const drop = full ? [] : (b.dropLinks || []).slice();   // links of photos removed from the box here: they leave the row
+  // "Send as a new row": the new row gets every photo — those on the phone (uploaded again: Drive reuses each file by its
+  // name, no new file) and those only in Drive now (kept; also ones cleared from the phone since).
+  const local = new Set(known.map(p => p.driveId).filter(Boolean));
+  const keepIds = full ? [...new Set([...(b.savedIds || []), ...Object.values(b.driveIds || {})])].filter(id => id && !local.has(id)) : [];
   const ph = await ensurePhotos(want);
-  if (!append && ph.length < want.length) throw new Error('some of its photos couldn’t be opened on this phone');
   const unopened = want.length - ph.length;
   const ordered = [...ph.filter(p => p.kind === 'label'), ...ph.filter(p => p.kind !== 'label')];
   // What another save still has to do, judged on the box as it is when this one is noted (inside its write lock): a
-  // photo added, moved or removed meanwhile, or a new row — never on a copy taken before the upload.
-  const photosLeft = x => +x.sheetRow !== row || (append
-    ? (lg => x.photos.some(id => { const p = S.photos.get(id); return p && !(p.driveId || p.src === 'drive' || lg.has(id)); }))(legacySet(x))
-    : x.photos.length !== ids.length || x.photos.some(id => !ids.includes(id)));
+  // photo added, moved or removed meanwhile, or a new code — never on a copy taken before the upload.
+  const photosLeft = x => x.rid !== rid || (lg => x.photos.some(id => { const p = S.photos.get(id); return p && !(p.driveId || p.src === 'drive' || lg.has(id)); }))(legacySet(x));
   const cantOpen = () => { if (unopened) throw new Error(`${unopened} of its photos couldn’t be opened on this phone`); };
-  if (!ordered.length && !drop.length) {
+  if (!ordered.length && !drop.length && !keepIds.length) {
     let again = false;
     await patchBox(b.id, x => {
-      if (+x.sheetRow !== row) { again = true; return; }
+      if (x.rid !== rid) { again = true; return; }
       noteDriveIds(x); if (full && !unopened) delete x.fullSave;
-      again = !unopened && photosLeft(x); x.photosLinked = !again && !unopened; x.linkedBv = version;   // noted: the next start doesn't save it again
+      again = !unopened && photosLeft(x); x.photosLinked = !again && !unopened; x.linkedBv = Math.max(11, S.bv);   // noted: the next start doesn't save it again
       if (!unopened) { delete x.linkError; linkFresh(x); }
     });
     if (again) queueLinks(b.id);
     return cantOpen();
-  }
-  if (weakish && !append) {                                    // (v10: see weakish above)
-    const day = await api('dayRows', { day: b.day }), cur = (day.rows || []).find(r => +r.row === row);
-    if ((day.tab && b.tab && day.tab !== b.tab) || !cur || !holdsRow(b, cur, day.rows || [])) throw refused(`row ${row} doesn’t hold this box now (rows moved in the sheet?); it is looked for again at its day’s next sheet check`);
   }
   S.linking = b.id; render();
   try {
@@ -2661,59 +2594,86 @@ async function linkPhotos(b) {
       const lab = p.kind === 'label', label = lab ? `LABEL ${++nl}` : `INSIDE ${++ni}`;
       return toApiB64(p.blob, lab ? SIZE.label : SIZE.inside).then(b64 => ({ label, photoId: p.id, name: `intake ${b.id} ${p.id}.jpg`, b64 }));
     }));
-    // Checked against the tracking the sheet holds (what was sent): one corrected on the card isn't there until Update.
-    // And, for a tracking that can't tell its row (weakish above), against A–G as last synced (backend v11; an older one
-    // ignores it): a vendor's name or one BOL on two rows matches a neighbour's tracking too.
-    // Noted before it goes (kept across app starts): if its answer gets lost, the links it may have written at this row
-    // are told by their labels as this box's own, never another phone's (rowJudge) — until a save's answer names them.
-    // (Phone storage failing: the note stays in memory, and the save still goes.)
-    const had = (S.boxes.get(b.id) || {}).linkTry;
-    await patchBox(b.id, x => { const was = x.linkTry && +x.linkTry.row === row ? x.linkTry.labels || [] : []; x.linkTry = { row, labels: [...new Set([...was, ...photos.map(p => p.label)])] }; }).catch(() => {});
+    const keep = keepIds.map((id, i) => ({ id, label: `PHOTO ${i + 1}` }));
+    // By its code, never its row number: the backend finds the row carrying it inside its lock, right before the write,
+    // and checks it against what the box was last accepted with (expect: the gate).
     let result;
     try {
-      result = await api('photos', Object.assign({ row, expectTracking: (b.sentCells && b.sentCells[1]) || b.row.tracking, photos }, weakish ? { expectCells: b.sentCells.slice(0, 7) } : {}, drop.length ? { drop } : {}));
+      result = await api('photosId', { stamp: rid, tab: b.tab, row: +b.sheetRow, expect: b.accepted, photos, keep, drop });
     } catch (e) {
-      if (e.backend) await patchBox(b.id, x => { if (had) x.linkTry = had; else delete x.linkTry; }).catch(() => {});   // refused: this try wrote no link
+      if (e.backend && (e.code && e.code !== 'REPEAT' || /^Unknown request\./.test(e.message))) return await linkRefused(b, e);   // (never a retry count)
       throw e;
     }
-    const byLabel = new Map((result.saved || []).map(x => [x.label, x]));
-    const exact = Array.isArray(result.saved);
-    if (ordered.length && version >= 11 && !exact) throw new Error('Drive did not confirm every photo. Tap Save photos to retry.');
-    if (exact && ordered.some((p, i) => !byLabel.has(photos[i].label))) throw new Error('Drive did not confirm every photo. Tap Save photos to retry.');
-    // an older backend only answers links: their Drive file ids (it links the first 15)
-    const links = new Map((result.links || []).map(l => [l.label, (String(l.url || '').match(/\/d\/([\w-]{10,})/) || [])[1]]).filter(x => x[1]));
+    if (!Array.isArray(result.saved)) throw new Error('Drive did not confirm every photo. Tap Save photos to retry.');
+    const byLabel = new Map(result.saved.map(x => [x.label, x]));
+    if (ordered.some((p, i) => !byLabel.has(photos[i].label))) throw new Error('Drive did not confirm every photo. Tap Save photos to retry.');
+    MOVED_ONCE.delete(b.id);
     const newPics = [], gone = [], dropped = new Set(Array.isArray(result.dropped) ? result.dropped : []);
     for (let i = 0; i < ordered.length; i++) {
-      const p = ordered[i], fid = exact ? byLabel.get(photos[i].label).id : links.get(photos[i].label), now = S.boxes.get(b.id);
-      // Removed from the phone, or moved to another box, while it uploaded: never written back to the phone, and (v11)
-      // the link it just got leaves the row again with the next save.
-      if (S.photos.get(p.id) !== p || !now || !now.photos.includes(p.id)) { if (fid && append) gone.push(fid); continue; }
+      const p = ordered[i], fid = byLabel.get(photos[i].label).id, now = S.boxes.get(b.id);
+      // Removed from the phone, or moved to another box, while it uploaded: never written back to the phone, and the link
+      // it just got leaves the row again with the next save.
+      if (S.photos.get(p.id) !== p || !now || !now.photos.includes(p.id)) { if (fid) gone.push(fid); continue; }
       if (fid) { p.driveId = fid; await putPhoto(p).catch(() => {}); newPics.push({ id: fid, label: photos[i].label }); }   // (phone full: kept on the box, noteDriveIds)
-      else if (p.driveId) { delete p.driveId; await putPhoto(p); }
     }
     let pending = true;
     await patchBox(b.id, x => {
-      if (+x.sheetRow !== row) return;
-      noteDriveIds(x); delete x.linkTry;                    // (answered: the row's links of this box are known by their ids)
+      if (x.rid !== rid) return;
+      x.sheetRow = +result.row || x.sheetRow; x.rowLinkIds = Array.isArray(result.linkIds) ? result.linkIds.slice() : x.rowLinkIds;
+      noteDriveIds(x);
       if (full && !unopened) { delete x.fullSave; delete x.legacyPhotoLinks; delete x.legacySavedCount; delete x.legacyIds; }   // the new row holds every photo now
       const dl = [...new Set([...(x.dropLinks || []).filter(id => !dropped.has(id)), ...gone])];
-      if (append && dl.length) x.dropLinks = dl; else delete x.dropLinks;     // v10 wrote exactly these: nothing to drop
-      // (a backend that doesn't answer which links it dropped keeps them listed, without saving again for them)
-      pending = !unopened && (photosLeft(x) || gone.length > 0 || (Array.isArray(result.dropped) && dl.length > 0));
-      x.photosLinked = !pending && !unopened; x.linkedBv = exact ? Math.max(11, version) : version;
-      if (exact) { x.savedIds = [...new Set([...(x.savedIds || []), ...byLabel.values()].map(v => typeof v === 'string' ? v : v.id))]; if (!x.legacyPhotoLinks) delete x.legacySavedCount; }
-      else if (!append) { delete x.legacyPhotoLinks; delete x.legacySavedCount; delete x.legacyIds; }      // AV–BJ now holds exactly these
+      if (dl.length) x.dropLinks = dl; else delete x.dropLinks;
+      pending = !unopened && (photosLeft(x) || gone.length > 0 || dl.length > 0 || (!!x.fullSave && !full));   // (a resend since: its full set goes next)
+      x.photosLinked = !pending && !unopened; x.linkedBv = Math.max(11, S.bv);
+      x.savedIds = [...new Set([...(x.savedIds || []), ...result.saved.map(v => v.id), ...keep.filter(k => !(result.missing || []).includes(k.id)).map(k => k.id)])];
+      if (!x.legacyPhotoLinks) delete x.legacySavedCount;
       if (x.imported) {                                   // its row's links are these now: the sync doesn't load them again
-        x.pics = append ? [...(x.pics || []).filter(q => !dropped.has(q.id)), ...newPics] : newPics;
+        x.pics = [...(x.pics || []).filter(q => !dropped.has(q.id)), ...newPics];
         x.picsDone = [...new Set([...(x.picsDone || []), ...newPics.map(p => p.id)])];
       }
       if (!unopened) { delete x.linkError; linkFresh(x); }
     });
     if (pending) queueLinks(b.id);
-    if (exact) for (const p of ph) { B64.delete(p.blob); CROPS.delete(p.blob); }      // free memory only after exact Drive ids arrive
+    for (const p of ph) { B64.delete(p.blob); CROPS.delete(p.blob); }      // free memory only after exact Drive ids arrive
     cantOpen();
   } finally { S.linking = null; }
 }
+const MOVED_ONCE = new Set();                          // boxes whose last save was answered MOVED once (it goes once more)
+const movedText = (b, row) => `A row was inserted or deleted in the sheet at the moment box #${b.seq} was written (row ${row}). Check rows ${Math.max(2, row - 1)}–${row + 1} (File → Version history).`;
+/* A write by code refused by the backend: nothing was written. The box's state says why, and nothing goes again by
+   itself until the operator decides (or the next sheet check sees its row again). */
+async function linkRefused(b, e) {
+  if (e.code === 'MOVED') {
+    if (!MOVED_ONCE.has(b.id)) { MOVED_ONCE.add(b.id); queueLinks(b.id); return; }   // once more: the row may just have moved
+    MOVED_ONCE.delete(b.id);
+    notice(movedText(b, +(e.info || {}).row || +b.sheetRow), true);
+    return setState(b.id, 'check', { why: 'moved', row: +(e.info || {}).row || +b.sheetRow, cells: (b.accepted || []).slice() }, b.rid);
+  }
+  return refusedWrite(b, e);
+}
+/* A state the backend's answer gave for code rid (only while the box still has that code: "Send as a new row" or Attach
+   may have given it another meanwhile). */
+async function setState(id, st, info, rid) {
+  await patchBox(id, x => { if (rid && x.rid !== rid) return; x.rowState = st; x.stateInfo = Object.assign({ at: Date.now() }, info || {}); if (info && +info.row >= 2 && st !== 'gone') x.sheetRow = +info.row; });
+  render();
+}
+const goneState = (id, why, rid) => { const b = S.boxes.get(id); if (!b || (b.rowState === 'gone' && (b.stateInfo || {}).why === why)) return Promise.resolve();   // (already said: its hint stays)
+  return patchBox(id, x => { if (rid && x.rid !== rid) return; x.rowState = 'gone'; x.stateInfo = { why, at: Date.now(), row: x.sheetRow || null, cells: (x.accepted || x.sentCells || []).slice(0, 7) }; }).then(render); };
+async function refusedWrite(b, e) {
+  const i = e.info || {}, c = e.code, rid = b.rid;
+  if (c === 'NO_ROW' || c === 'CLEARED') return goneState(b.id, c === 'NO_ROW' ? 'deleted' : 'emptied', rid);
+  if (c === 'TWO_ROWS') {                              // which rows: located now, so the card can offer to keep one
+    let rs = (i.rows || []).map(n => ({ row: +n }));
+    try { const at = await locateBox(b); if (at.length > 1) rs = at.map(r => ({ row: +r.row, cells: r.cells.slice(0, 7) })); } catch (x) {}
+    return setState(b.id, 'dup', { why: 'two-rows', rows: rs }, rid);
+  }
+  if (c === 'CHECK') return setState(b.id, 'check', { why: 'changed', cells: (i.cells || []).slice(0, 7), row: +i.row || 0 }, rid);
+  if (c === 'OTHER_TAB') return setState(b.id, 'otherlog', { why: 'other-tab' }, rid);
+  if (c === 'BAD_STAMP') return patchBox(b.id, x => { if (x.rid !== rid) return; delete x.rid; x.rowState = 'legacy'; }).then(render);
+  // NO_IDS, "Unknown request.": WAIT mode (api) — the save waits on the phone
+}
+async function locateBox(b) { const j = await api('locate', { stamps: [b.rid], tab: b.tab }, 20000); return ((j.at || {})[b.rid] || []); }
 /* ================= label printing ==========   "Print label" sends the customer name (and piece, e.g. 1 / 2) to the backend; the print helper on the
    laptop prints the 700 Islands label on the D520 a few seconds later (tools/print_agent.py). */
 /* Every box's label says 1 / 1 (operator's rule: one box = one piece). A "2 OF 2" printed on the carrier's
@@ -2802,154 +2762,36 @@ function rowFromCells(c) {                // sheet cells → the box's row, in t
     shipper: String(c[4] || '').trim(), invoice: /INVOICE INCLUDED/i.test(c[5] || ''), contents: lines.join(' ///\n') };
 }
 const proofFrom = row => row.contents ? row.contents.split(' ///\n').map(line => ({ line, photos: [] })) : [];
-/* Boxes of days not on screen follow their rows too (a row moved or typed over overnight): after the day on screen, one
-   other day a round — one whose photo save was refused at its row since (at once), one with photos still to save or a
-   row lost here (every 2 minutes), or yesterday while it has boxes of this phone in the sheet (every 10). */
+/* Days not on screen are checked too, one a round after the day on screen: one with a box to check, a copied row or a
+   row gone that has something waiting, or photos still to save (every 2 minutes); yesterday while it has boxes of this
+   phone in the sheet (every 10). A box's day here is the day its row is listed under now (rowDay). */
 function otherDay() {
   const y = dayBefore(TODAY()), now = Date.now(), due = new Map();
   for (const b of allBoxes()) {
-    if (b.day === S.day || !b.sheetRow || b.wrongRow) continue;
-    const every = b.linkRefused && !b.photosLinked && (b.linkErrAt || 0) > (daySynced.get(b.day) || 0) ? 1 : b.rowLost || (!b.photosLinked && b.photos.length) ? 120000 : b.day === y && !b.imported ? 600000 : 0;
-    if (every && (!due.has(b.day) || every < due.get(b.day))) due.set(b.day, every);
+    const d = b.rowDay || b.day;
+    if (d === S.day) continue;
+    const every = ['check', 'dup', 'gone'].includes(b.rowState) && waits(b) ? 120000 : b.sheetRow && b.photos.length && !b.photosLinked ? 120000 : d === y && b.sheetRow && !b.imported ? 600000 : 0;
+    if (every && (!due.has(d) || every < due.get(d))) due.set(d, every);
   }
   return [...due].filter(([d, every]) => now - (daySynced.get(d) || 0) >= every).map(([d]) => d).sort().pop() || null;
 }
 let syncFor = null;                              // the day the next round reads, when not the one on screen (otherDay)
+const LOCATED = new Map();                       // box id → when its code was last looked for (locate)
+/* The sheet check: only what the screen shows changes. No write waits for it, and none uses what it decided. */
 async function syncDay() {
   if (!S.ready || syncBusy || S.busy || document.hidden || !S.cfg.url || !S.cfg.token) return;   // (not before this copy's boxes are loaded)
   syncBusy = true;
   const day = syncFor || S.day;
   let done = false;
   try {
-    // from (backend v11): the first row the backend looked at. A row above it was not looked at: neither seen nor missing.
-    const asked = Date.now(), wrote = rowWrites, { rows = [], tab, from = 0 } = await api('dayRows', { day });
+    const asked = Date.now(), wrote = rowWrites, j = await api('dayRows', { day }), { rows = [], tab, from = 0 } = j;
     readWaiting();                                        // the backend answers (no 'online' event when Wi-Fi had no internet): failed reads go again
     // A send on its way, or one that went (or a row written, or a box marked as sent) while these rows were read: they
     // may not have its row — the next round sees it with its box.
     if (S.busy || S.sending.size || rowWrites !== wrote) return;
     daySynced.set(day, Date.now());
-    const { key, once, gone, goneK, fixedThere, fit, near } = rowJudge(day, rows);   // (each box's row by its cells: see rowJudge)
-    const goneDone = new Set(lsList('goneNums')), goneNums = new Set(goneRows().filter(g => !g.includes('|') && !goneDone.has(g)));
-    const at = new Map(rows.map(r => [+r.row, r]));     // the day's rows by number (once: a tracking → its row, when on one row only)
-    const first = rows.length ? Math.min(...rows.map(r => +r.row)) : 0;
-    const unseen = b => !!from && +b.sheetRow < +from;
-    // A box sent to another log than the one these rows are from (the device was moved since): left as it is.
-    const here = b => !b.tab || !tab || b.tab === tab;
-    // (a box that gets its row while this round runs — a send that goes meanwhile — isn't in these rows: next round)
-    const inRows = new Set(allBoxes().filter(x => x.sheetRow).map(x => x.id));
-    const live = () => allBoxes().filter(x => x.day === day && here(x) && x.sheetRow && x.sentCells && !unseen(x) && inRows.has(x.id));
-    // A box whose tracking can't find its row (no number, or a number on two rows): its row is told by its cells, never
-    // just by the row now at its old number — that is a neighbour's after a row is deleted or inserted. So is one that
-    // lost its row (rowLost, rowUnseen) until a row holds it exactly: its tracking alone may be another pallet's now.
-    const weak = b => !!b.sentCells && (!!(b.rowLost || b.rowUnseen) || !key(b.sentCells) || once.get(key(b.sentCells)) === null);
-    const exact = (r, b) => !!r && sameCells(asSent(r.cells, day), asSent(b.sentCells, day));
-    // How well row r holds such a box: fit (rowJudge) — its cells or its own photo links anywhere (0); at its own row
-    // number only, a field or two typed over (1-2) or customer and tracking typed over in place (3).
-    // Each such box takes the row that holds it best (its own row number first, when that holds it as well as any): never
-    // a row a numbered box here has, nor one a box better held by it takes. Two other rows that hold it equally well (not
-    // exactly): it can't tell which, and takes neither. None: it takes no row over (rowLost: no photo goes there).
-    const place = new Map(), taken = new Set(live().filter(b => !weak(b)).map(b => once.get(key(b.sentCells))).filter(Boolean).map(r => +r.row)), pairs = [];
-    for (const b of live().filter(weak)) for (const r of rows) { const f = taken.has(+r.row) ? -1 : fit(b, r); if (f >= 0) pairs.push({ b, r: +r.row, f, d: Math.abs(r.row - b.sheetRow) }); }
-    pairs.sort((x, y) => x.f - y.f || x.d - y.d);
-    for (const p of pairs) {
-      if (place.has(p.b.id) || taken.has(p.r)) continue;
-      if (p.d && p.f && pairs.some(q => q !== p && q.b === p.b && q.f === p.f && !taken.has(q.r))) { place.set(p.b.id, 0); continue; }
-      place.set(p.b.id, p.r); taken.add(p.r);
-    }
-    for (const b of live().filter(weak)) {
-      const to = place.get(b.id);
-      if (to && to !== +b.sheetRow) await patchBox(b.id, x => { x.sheetRow = to; x.wrongRow = false; delete x.rowLost; delete x.rowUnseen; delete x.linkError; linkFresh(x); if (x.linkTry) x.linkTry.row = to; });   // (its links moved with it)
-    }
-    const holds = b => { const h = at.get(+b.sheetRow); return !h ? null : weak(b) ? place.get(b.id) === +b.sheetRow : key(h.cells) === key(b.sentCells); };   // null: no row of the day there
-    // A row deleted or inserted by hand moves every row below it: a box with a real number follows it to where its row
-    // is now (also when a field was typed over there since), never to a row another box here holds — nor, when another
-    // box here or a card deleted here has that number too, to one not holding exactly what it sent. Photos the backend
-    // refused at the old row go again there at once (retryLinks below).
-    for (const b of live().filter(x => !weak(x))) {
-      const k = key(b.sentCells), to = k && once.get(k);
-      if (!to || +to.row === +b.sheetRow) continue;
-      if (!exact(to, b) && (goneK.has(day + '|' + k) || allBoxes().some(o => o.id !== b.id && o.day === day && o.sentCells && key(o.sentCells) === k))) continue;
-      if (allBoxes().some(o => o.id !== b.id && o.day === day && +o.sheetRow === +to.row && holds(o) === true)) continue;
-      await patchBox(b.id, x => { x.sheetRow = +to.row; x.wrongRow = false; delete x.linkError; linkFresh(x); if (x.linkTry) x.linkTry.row = +to.row; });   // (its links moved with it)
-    }
-    // A weak box no row holds: rowLost (also when its number is past the day's rows, among those the backend looked at).
-    // Its number says nothing then: never "an earlier day's row" (wrongRow, below). No row of the day at its number at
-    // all (deleted; the live v10 doesn't say where it looked, so not lost for that alone): rowUnseen — a row there later
-    // is not known to be its own either (rowJudge).
-    for (const b of live()) {
-      const none = weak(b) && !place.get(b.id), unseenNow = none && !at.get(+b.sheetRow);
-      const lost = none && (!!at.get(+b.sheetRow) || (from ? +b.sheetRow >= +from : !!first && +b.sheetRow >= first));
-      if (!!b.rowLost !== lost || !!b.rowUnseen !== unseenNow || (lost && b.wrongRow)) await patchBox(b.id, x => {
-        if (lost) { x.rowLost = true; x.wrongRow = false; } else delete x.rowLost;
-        if (unseenNow) x.rowUnseen = true; else delete x.rowUnseen;
-      });
-    }
-    const lostCells = allBoxes().filter(b => b.day === day && here(b) && b.rowLost && b.sentCells);   // rows that may be theirs never come back as new cards either
-    // A box here whose row moved but can't be told apart yet (its tracking is on two of the day's rows): neither row
-    // comes back as a new card.
-    const moved = new Set(live().filter(b => holds(b) === false).map(b => key(b.sentCells)).filter(Boolean));
-    for (const r of rows.slice().sort((a, c) => a.row - c.row)) {
-      const row = rowFromCells(r.cells), sc = cells({ row, day }), k = trkId(row.tracking);
-      // The box on this row: a weak one placed here, or one that sent this tracking — or another one only when the
-      // customer is still its own and its own tracking isn't on another row of the day that no other box here holds nor
-      // a card deleted here had (a tracking fixed in the sheet), or the row is its own fixed in place (fixedThere). Two
-      // on one row: the one whose tracking it holds.
-      const away = b => { const k2 = key(b.sentCells), to = once.get(k2); return !!to && +to.row !== +r.row && !goneK.has(day + '|' + k2) && !allBoxes().some(o => o.id !== b.id && o.day === day && +o.sheetRow === +to.row && holds(o) === true); };
-      const on = allBoxes().filter(b => b.day === day && here(b) && +b.sheetRow === +r.row && (weak(b) ? holds(b) === true : !(b.sentCells && alnum(b.sentCells[1]) && alnum(row.tracking)
-        && alnum(b.sentCells[1]) !== alnum(row.tracking) && (caps(b.sentCells[0]) !== caps(row.customer) || away(b)) && !fixedThere(b, r))));
-      const mine = on.find(b => k && key(b.sentCells) === k) || on[0];
-      if (mine) {
-        const norm = v => caps(v).replace(/\s+/g, ' ');
-        const changed = !mine.sentCells || sc.slice(0, 7).some((v, i) => norm(v) !== norm(mine.sentCells[i]));
-        // Fields taken over from the sheet (or another phone) count as edited, so a later read here never puts the old
-        // reading back (contents keep the read's own rules for lines a photo or note adds).
-        if (changed && !isDirty(mine) && !S.active.has(mine.id)) await patchBox(mine.id, x => {
-          if (x.sentCells) FIELDS.forEach((f, i) => { if (f !== 'contents' && norm(sc[i]) !== norm(x.sentCells[i])) (x.edited = x.edited || {})[f] = true; });
-          x.row = row; x.sentCells = sc; x.proof = proofFrom(row);
-        });
-        // Another phone's box takes its row's links (see takePics) — not while this phone saves them (its own new links
-        // come with the reply), nor from a reply asked for before its last save, nor while the card is busy: next round.
-        if (mine.imported && S.linking !== mine.id && LINK.cur !== mine.id && !picsBusy(mine.id) && !(mine.picsAt > asked) && JSON.stringify(mine.pics || []) !== JSON.stringify(r.pics || [])) await takePics(mine.id, r.pics || [], asked);
-        continue;
-      }
-      // Deleted on this phone: noted by its day, tracking and cells (only that row stays hidden, wherever it moves). A card
-      // deleted before v40 was noted by its row number: that row is noted by its cells now (the number stays noted for
-      // the older app, and is never used here again).
-      const fp = goneFp(day, k, asSent(r.cells, day));
-      if (gone.has(fp) || (k && gone.has(day + '|' + k))) continue;
-      if (goneNums.has(String(r.row))) {
-        goneNums.delete(String(r.row)); goneDone.add(String(r.row)); gone.add(fp);
-        ls.set('goneFps', JSON.stringify([...new Set([...lsList('goneFps'), fp])].slice(-500))); ls.set('goneNums', JSON.stringify([...goneDone].slice(-500)));
-        continue;
-      }
-      if (lostCells.some(b => exact(r, b) || near(b, r))) continue;
-      // Its send went through but the reply got lost: only a row holding exactly what it sent (see isOwnLostRow), in the
-      // log it was sent to. A try noted by an older app (no cells) is never taken here: its retry decides (planSend).
-      const own = allBoxes().find(b => !b.sheetRow && b.day === day && b.sendTry && b.sendTry.cells && (!b.sendTry.tab || !tab || b.sendTry.tab === tab) && !S.sending.has(b.id) && isOwnLostRow(b, r.row, r));
-      if (own) { if (tab) await adoptRows([{ b: own, row: r.row, cells: r.cells, info: { tab, day } }], tab, true); continue; }
-      // A row that may still be such a lost send the rule can't confirm (changed in the sheet since) is no second card
-      // while its box waits — that box's retry and the repeat bar ("mark as sent") decide. A row with photo links is
-      // another phone's: photos only go once a phone knows its row.
-      if (k && !(r.pics || []).length && allBoxes().some(b => !b.sheetRow && b.day === day && b.sendTry && +r.row >= (b.sendTry.from || 0)
-        && [b.row.tracking, ...(b.sendTry.cells ? triedCells(b).map(c => c[1]) : [])].some(tk => trkId(tk) === k))) continue;
-      if (k && moved.has(k)) continue;
-      const seq = 1 + Math.max(0, ...allBoxes().filter(b => b.day === day).map(b => b.seq || 0));
-      await saveBox(Object.assign({ id: uid(), day, seq, createdAt: Date.now(), photos: [], note: '', status: 'sent', row, proof: proofFrom(row), flags: [], badges: [], read: null, readError: '',
-        edited: {}, ok: false, sheetRow: +r.row, sentCells: sc, sentAt: Date.now(), photosLinked: true, trk4s: [], imported: true, pics: r.pics || [] }, tab ? { tab } : {}));
-    }
-    // A box of this day that points at a row ABOVE the day's rows took over an earlier day's box by mistake.
-    if (rows.length) {
-      sheetEnd(tab, Math.max(...rows.map(r => +r.row)) + 1);
-      for (const b of allBoxes().filter(x => x.day === day && here(x) && x.sheetRow && !x.imported)) {
-        if (unseen(b)) continue;                          // the backend didn't look that far back: not known, never "wrong" (a flag stays)
-        if (b.rowLost) continue;                          // its row moved or went: its old number is no proof it never went in
-        // Only a backend that says where it looked (from, v11) shows a row is missing. Without it (the live v10 looks back
-        // 500 rows, the day may come back cut off at the top) the row may be above where it looked: a flag is kept, never
-        // newly set — "Send as a new row" is offered only for a row shown missing.
-        const wrong = +b.sheetRow < first && (!!from || !!b.wrongRow);
-        if (!!b.wrongRow !== wrong) await patchBox(b.id, x => { x.wrongRow = wrong; });
-      }
-    }
+    if (tab) seeTab(tab);
+    if (idMode()) await syncIds(day, rows, tab, from, asked); else await syncWait(day, rows, tab);
     for (const id of S.expanded) { const b = S.boxes.get(id); if (b) loadPics(b); }
     retryLinks();                                         // the backend answers: photos that didn't save go again
     if (S.sendOffline) { S.sendOffline = false; autoSend(); }   // and a box whose automatic send got no answer goes again
@@ -2958,6 +2800,152 @@ async function syncDay() {
   finally {
     syncBusy = false;
     if (done && day === S.day) { const od = otherDay(); if (od) { syncFor = od; syncDay(); syncFor = null; } }   // then one other day that needs it
+  }
+}
+/* Box b is shown on row r, the one row carrying its code (bid): the card shows what the sheet holds (unless it has a change
+   of its own still to update, or is being read), and the gate decides whether its writes may go (rowState). */
+async function bindRow(b, r, day, tab, bid, asked) {
+  const c7 = r.cells.slice(0, 7).map(v => String(v ?? '')), fresh = !b.sheetRow;
+  await patchBox(b.id, x => {
+    const base = (x.accepted || (x.sentCells || []).slice(0, 7)).map(v => String(v ?? '')), held = x.rowState === 'check' && (x.stateInfo || {}).why === 'moved';
+    x.sheetRow = +r.row; x.rid = bid; x.rowDay = day; if (tab) x.tab = tab; x.boundAt = x.boundAt || Date.now();
+    if (fresh) { x.status = 'sent'; x.sentAt = x.sentAt || Date.now(); delete x.sendError; delete x.mayBeIn; delete x.heldTrk; delete x.resendFresh; delete x.resendFrom; }
+    const row = rowFromCells(r.cells), sc = cells({ row, day: x.day }), norm = v => caps(v).replace(/\s+/g, ' ');
+    if (fresh) takeRowFix(x, r.cells);                 // (a send whose answer was lost: see takeRowFix)
+    const changed = !x.sentCells || sc.slice(0, 7).some((v, i) => norm(v) !== norm(x.sentCells[i]));
+    // Fields taken over from the sheet (or another phone) count as edited, so a later read here never puts the old
+    // reading back (contents keep the read's own rules for lines a photo or note adds).
+    if (changed && !isDirty(x) && !S.active.has(x.id)) {
+      if (x.sentCells) FIELDS.forEach((f, i) => { if (f !== 'contents' && norm(sc[i]) !== norm(x.sentCells[i])) (x.edited = x.edited || {})[f] = true; });
+      x.row = row; x.sentCells = sc; x.proof = proofFrom(row);
+    }
+    if (!x.sentCells) x.sentCells = sc;
+    delete x.sendTry;
+    if (held) return;                                   // (a write MOVED twice: the operator looks first)
+    if (!base.length || gateOk(c7, base) || (x.imported && !waits(x))) { x.rowState = 'ok'; x.accepted = c7; delete x.stateInfo; }   // (another phone's card with nothing of its own: a view of its row)
+    else { x.rowState = 'check'; x.stateInfo = { why: 'changed', cells: c7, row: +r.row, at: Date.now() }; x.accepted = base; }
+  });
+  const x = S.boxes.get(b.id);
+  // Another phone's box takes its row's links (see takePics) — not while this phone saves them (its own new links come with
+  // the reply), nor from a reply asked for before its last save, nor while the card is busy: next round.
+  if (x && x.imported && r.pics && S.linking !== x.id && LINK.cur !== x.id && !picsBusy(x.id) && !(x.picsAt > asked) && JSON.stringify(x.pics || []) !== JSON.stringify(r.pics || [])) await takePics(x.id, r.pics || [], asked);
+  if (fresh && x && !x.imported) { autoLabel([x.id]); queueLinks(x.id); }   // its send's answer got lost: in the sheet now
+}
+async function markDup(b, rs, bid, tab) {
+  await patchBox(b.id, x => { x.rid = bid; if (tab) x.tab = tab; x.rowState = 'dup'; x.sheetRow = x.sheetRow || +rs[0].row; if (!x.sentCells) x.sentCells = sentFrom(x, rs[0].cells); if (x.status !== 'sent') { x.status = 'sent'; x.sentAt = x.sentAt || Date.now(); delete x.sendTry; }
+    x.stateInfo = { why: 'two-rows', rows: rs.map(r => ({ row: +r.row, cells: r.cells.slice(0, 7).map(v => String(v ?? '')) })), at: Date.now() }; });
+}
+/* Another phone's box (a code no box here holds), or a row typed by hand (no code): a card of its own. */
+async function importCard(day, tab, r, extra) {
+  const row = rowFromCells(r.cells), sc = cells({ row, day }), seq = 1 + Math.max(0, ...allBoxes().filter(b => b.day === day).map(b => b.seq || 0));
+  await saveBox(Object.assign({ id: uid(), day, seq, createdAt: Date.now(), photos: [], note: '', status: 'sent', row, proof: proofFrom(row), flags: [], badges: [], read: null, readError: '',
+    edited: {}, ok: false, sheetRow: +r.row, sentCells: sc, sentAt: Date.now(), photosLinked: true, trk4s: [], imported: true, pics: r.pics || [], rowDay: day }, tab ? { tab } : {}, extra));
+}
+const ownStuff = b => (b.photos || []).some(id => (S.photos.get(id) || {}).src !== 'drive') || isDirty(b);
+async function removeQuiet(id) {                       // a card that showed a row no longer there, with nothing of its own
+  const b = S.boxes.get(id); if (!b) return;
+  for (const pid of b.photos) if (!allBoxes().some(o => o.id !== id && o.photos.includes(pid))) await dropPhoto(pid).catch(() => {});
+  await delBoxDb(id); S.boxes.delete(id); trkIdx = null; S.expanded.delete(id);
+}
+async function syncIds(day, rows, tab, from, asked) {
+  const here = b => !b.tab || !tab || b.tab === tab;
+  const byBid = new Map(), byBox = new Map();
+  for (const r of rows) if (r.bid) byBid.set(r.bid, [...(byBid.get(r.bid) || []), r]);
+  for (const k of byBid.keys()) byBox.set(idPart(k), [...(byBox.get(idPart(k)) || []), k]);
+  // A box on another log than these rows' (the device was moved since): nothing is written for it from here.
+  for (const b of allBoxes().filter(x => x.sheetRow && x.tab && tab && x.tab !== tab && x.rowState !== 'otherlog' && (x.rid || x.rowState === 'legacy'))) await patchBox(b.id, x => { x.rowState = 'otherlog'; x.stateInfo = { why: 'other-tab', at: Date.now() }; });
+  // 3. each box takes the rows carrying its code (a box with none yet: its id's — a send whose answer got lost, a box an
+  // older app sent and backend v11 coded)
+  const seen = new Set();
+  for (const b of allBoxes()) {
+    if (S.sending.has(b.id) || !here(b) || b.rowState === 'otherlog') continue;
+    let bid = b.rid, rs = bid ? byBid.get(bid) : null;
+    if (!bid) { const k = byBox.get(b.id) || []; if (k.length === 1) { bid = k[0]; rs = byBid.get(bid); } }
+    if (!rs || !rs.length) continue;
+    seen.add(bid);
+    if (rs.length > 1) await markDup(b, rs, bid, tab); else await bindRow(b, rs[0], day, tab, bid, asked);
+  }
+  // 4. a code no box here holds: another phone's box (a card deleted here stays away: goneBids)
+  const goneB = new Set(lsList('goneBids')), mine = new Set(allBoxes().map(b => b.id));
+  for (const [bid, rs] of byBid) {
+    if (seen.has(bid) || goneB.has(bid) || mine.has(idPart(bid))) continue;
+    if (rs.length > 1) await importCard(day, tab, rs[0], { rid: bid, rowState: 'dup', accepted: rs[0].cells.slice(0, 7), stateInfo: { why: 'two-rows', rows: rs.map(r => ({ row: +r.row, cells: r.cells.slice(0, 7) })), at: Date.now() } });
+    else await importCard(day, tab, rs[0], { rid: bid, rowState: 'ok', accepted: rs[0].cells.slice(0, 7).map(v => String(v ?? '')) });
+  }
+  // 5. rows with no code: typed by hand (or written before codes)
+  const typed = allBoxes().filter(b => b.day === day && here(b) && b.rowState === 'typed'), byKey = new Map(typed.map(b => [b.typedKey, b])), seenT = new Set();
+  const legacyK = new Set(allBoxes().filter(b => b.day === day && !b.imported && b.rowState === 'legacy' && b.sentCells).map(b => keyOf(b.sentCells)));
+  const unsentK = new Set(allBoxes().filter(b => b.day === day && !b.sheetRow && b.sendTry).map(b => keyOf(cells(b))));
+  const isGone = goneCheck(day);
+  for (const r of rows.filter(x => !x.bid).sort((a, c) => a.row - c.row)) {
+    const t = byKey.get(typedKeyOf(day, r.cells));
+    if (t && !seenT.has(t.id)) {
+      seenT.add(t.id);
+      if (+t.sheetRow !== +r.row) await patchBox(t.id, x => { x.sheetRow = +r.row; });
+      if (S.linking !== t.id && LINK.cur !== t.id && !picsBusy(t.id) && !(t.picsAt > asked) && JSON.stringify(t.pics || []) !== JSON.stringify(r.pics || [])) await takePics(t.id, r.pics || [], asked);
+      continue;
+    }
+    const c = keyOf(r.cells);
+    if (legacyK.has(c) || unsentK.has(c)) continue;      // this phone's own box sent before codes, or a send on its way
+    if (isGone(r)) continue;
+    await importCard(day, tab, r, { rowState: 'typed', typedKey: typedKeyOf(day, r.cells) });
+    seenT.add(allBoxes().find(b => b.typedKey === typedKeyOf(day, r.cells) && +b.sheetRow === +r.row).id);
+  }
+  // A typed card whose row is no longer there as it was: gone if it holds nothing of its own, else kept (typed-changed).
+  for (const t of typed) if (!seenT.has(t.id) && (!from || +t.sheetRow >= +from)) {
+    if (!ownStuff(t)) await removeQuiet(t.id);
+    else if ((t.stateInfo || {}).why !== 'typed-changed') await patchBox(t.id, x => { x.stateInfo = { why: 'typed-changed', at: Date.now() }; });
+  }
+  // 6. a box bound (or sent) before this check whose code isn't among these rows: where is it now? (20 a request; a box
+  // at most every 2 minutes while something of it waits, else every 10)
+  const inAnswer = new Set(byBid.keys()), now = Date.now();
+  const want = allBoxes().filter(b => b.rid && b.sheetRow && here(b) && b.tab === tab && b.rowState !== 'otherlog' && (b.rowDay || b.day) === day && !inAnswer.has(b.rid)
+    && Math.min(b.boundAt || Infinity, b.sentAt || Infinity) < asked && now - (LOCATED.get(b.id) || 0) >= (waits(b) ? 120000 : 600000)).slice(0, 20);
+  if (want.length) {
+    want.forEach(b => LOCATED.set(b.id, now));
+    const j = await api('locate', { stamps: want.map(b => b.rid), tab });
+    for (const b of want) await located(S.boxes.get(b.id), (j.at || {})[b.rid] || [], tab, asked);
+  }
+  // A box gone whose row was moved and lost its code (cut A:G, typed again): one row of the day with no code holds
+  // exactly what it was accepted with — the card offers it (Attach: the operator decides).
+  for (const b of allBoxes().filter(x => x.day === day && here(x) && x.rowState === 'gone' && x.accepted)) {
+    const m = rows.filter(r => !r.bid && sameKeys(r.cells, b.accepted)), hint = m.length === 1 ? +m[0].row : 0;
+    if (((b.stateInfo || {}).hint || 0) !== hint) await patchBox(b.id, x => { x.stateInfo = Object.assign({}, x.stateInfo, { hint }); });
+  }
+}
+/* A row (no code) whose card was deleted on this phone: noted by its day, tracking and cells. A card deleted before v40
+   was noted by its row number: that row is noted by its cells now (the number stays noted for the older app, and is
+   never used here again). */
+function goneCheck(day) {
+  const gone = new Set(goneFps()), goneDone = new Set(lsList('goneNums')), goneNums = new Set(goneRows().filter(g => !g.includes('|') && !goneDone.has(g)));
+  return r => {
+    const k = trkId(rowFromCells(r.cells).tracking), fp = goneFp(day, k, asSent(r.cells, day));
+    if (gone.has(fp) || (k && gone.has(day + '|' + k))) return true;
+    if (!goneNums.has(String(r.row))) return false;
+    goneNums.delete(String(r.row)); goneDone.add(String(r.row)); gone.add(fp);
+    ls.set('goneFps', JSON.stringify([...new Set([...lsList('goneFps'), fp])].slice(-500))); ls.set('goneNums', JSON.stringify([...goneDone].slice(-500)));
+    return true;
+  };
+}
+/* Where a box's code is now (locate): nowhere — gone (deleted); on an emptied row — gone; on one row — bound there (under
+   that row's day: ELSEWHERE when not its own); on two or more — dup. */
+async function located(b, at, tab, asked) {
+  if (!b || !b.rid) return;
+  if (!at.length) return goneState(b.id, 'deleted');
+  if (at.length > 1) return markDup(b, at, b.rid, tab);
+  if (at[0].empty) return goneState(b.id, 'emptied');
+  return bindRow(b, at[0], at[0].day || b.rowDay || b.day, tab, b.rid, asked || Date.now());
+}
+/* Below box codes (WAIT): the sheet check changes no box here. A row holding what no box here holds shows as a card
+   (typed), so another phone's or the office's rows are still seen. */
+async function syncWait(day, rows, tab) {
+  const local = new Set(allBoxes().filter(b => b.day === day).flatMap(b => [b.sentCells, cells(b)].filter(Boolean).map(keyOf)));
+  const isGone = goneCheck(day);
+  for (const r of rows.slice().sort((a, c) => a.row - c.row)) {
+    if (r.bid) continue;
+    const c = keyOf(r.cells);
+    if (local.has(c) || isGone(r)) continue;
+    await importCard(day, tab, r, { rowState: 'typed', typedKey: typedKeyOf(day, r.cells) }); local.add(c);
   }
 }
 /* Photos of a box that was shot on another device, from the Drive files linked in its sheet row. */
@@ -3062,30 +3050,31 @@ $('#ppGo').addEventListener('click', async () => {
   ppClose();
   if (b) { if (numbered && n > 1) await patchBox(b.id, x => { x.lastPrintTotal = n; }); printLabel(b, false, n, numbered, from, to); }
 });
-const waitsV11 = b => !!b.imported && S.bvLive && S.bv < 11;    // another phone's row: photos shot here wait for backend v11 (a tap can't help)
-const unlinked = () => allBoxes().filter(b => b.sheetRow && !b.photosLinked && !b.rowLost && b.photos.length && !LINK.q.includes(b.id) && S.linking !== b.id && !waitsV11(b));   // (a row lost: no save is offered)
+const unlinked = () => allBoxes().filter(b => b.sheetRow && !b.photosLinked && b.photos.length && canWrite(b) && !LINK.q.includes(b.id) && S.linking !== b.id);   // (only boxes bound by their code)
+/* Update sheet row (and Undo): by the box's code, never its row number. Its row is located first (exactly one filled
+   row carries the code), checked against what the box was last accepted with (the gate), merged with hand edits as
+   before, then written by code — refused, nothing is written (the box's state says why). */
 async function updateRows(onlyId, isUndo) {
-  const list = dirtyBoxes().filter(b => !onlyId || b.id === onlyId); if (!list.length || S.busy) return;
+  const list = allBoxes().filter(b => (onlyId ? b.id === onlyId : b.day === S.day) && b.sheetRow && isDirty(b) && (canWrite(b) || (idMode() && b.rowState === 'typed' && !(b.stateInfo || {}).why)));
+  if (!list.length || S.busy) return;
   S.busy = true; render();
   let done = 0, declined = 0;
-  const noAnswer = [], notFound = [];                  // rows that couldn't be read back first: nothing is written to them
+  const noAnswer = [], held = [];                      // rows that couldn't be read back first, or need checking: nothing written
   try {
-    const sheetNow = new Map();                        // day -> that day's rows as the sheet has them right now
-    for (const b of list) {
+    for (const b0 of list) {
+      let b = b0;
+      if (b.rowState === 'typed') { if (!(await claimTyped(b))) { held.push(b); continue; } b = S.boxes.get(b.id); }   // (a typed row: attached first)
+      if (!b || !canWrite(b)) { if (b) held.push(b); continue; }
       barMsg(`Updating sheet row ${b.sheetRow}…`);
       const mine = cells(b).slice(0, 7), base = (b.sentCells || []).slice(0, 7);
       let wrote = false;
       for (let attempt = 0; attempt < 2 && !wrote; attempt++) {
-        try {
-          if (attempt || !sheetNow.has(b.day)) { const j = await api('dayRows', { day: b.day }); sheetNow.set(b.day, Object.assign(j.rows || [], { tab: j.tab })); }
-        } catch (e) { noAnswer.push(b); break; }
-        // Not among the rows the backend gave (moved, or too far back for it): never written blind either. Nor a row that
-        // isn't this box's (its tracking has no number or is on two rows, and the row holds other cells: a neighbour's),
-        // nor one in another log than the box was sent to (the device was moved since: the backend writes to its log now).
-        const cur = sheetNow.get(b.day).find(r => +r.row === +b.sheetRow), inTab = sheetNow.get(b.day).tab;
-        if (!cur || b.rowLost || (b.tab && inTab && b.tab !== inTab) || (weakTrk(b, sheetNow.get(b.day)) && !holdsRow(b, cur, sheetNow.get(b.day)))) { notFound.push(b); break; }
+        let at;
+        try { at = await locateBox(b); } catch (e) { if (e.backend && e.code) { await refusedWrite(b, e); held.push(b); } else noAnswer.push(b); break; }
+        if (at.length !== 1 || at[0].empty) { await located(b, at, b.tab); held.push(b); break; }
+        const cur = at[0], expectCells = cur.cells.slice(0, 7).map(v => String(v ?? ''));
+        if (!gateOk(expectCells, b.accepted)) { await setState(b.id, 'check', { why: 'changed', cells: expectCells, row: +cur.row }); held.push(b); break; }
         const names = ['Customer', 'Tracking', 'Pieces', 'Weight', 'Shipper', 'Invoice', 'Contents'];
-        const expectCells = cur.cells.slice(0, 7).map(v => String(v ?? ''));
         const conflicts = [];
         const out = mine.map((v, i) => {
           const now = expectCells[i], was = String(base[i] ?? '');
@@ -3095,15 +3084,19 @@ async function updateRows(onlyId, isUndo) {
           if (!isUndo && String(v ?? '').trim() === '' && now.trim() !== '') return now;
           return v;
         });
-        if (conflicts.length && !confirm(`Row ${b.sheetRow} has hand edits that conflict with this box.\n\n${conflicts.join('\n\n')}\n\nOK overwrites these cells with the card. Cancel keeps the sheet values.`)) { declined++; break; }
+        if (conflicts.length && !confirm(`Row ${cur.row} has hand edits that conflict with this box.\n\n${conflicts.join('\n\n')}\n\nOK overwrites these cells with the card. Cancel keeps the sheet values.`)) { declined++; break; }
+        let res;
         try {
-          await api('update', { row: b.sheetRow, expectTracking: b.sentCells[1], expectCells, cells: out });
+          res = await api('updateId', { stamp: b.rid, tab: b.tab, expect: b.accepted, expectCells, cells: out });
         } catch (e) {
-          // The sheet may change after dayRows returns. Read it again and let the worker review any new conflict.
-          if (!attempt && /changed while it was being checked/.test(e.message)) continue;
-          throw e;
+          // The sheet may change after the row was read. Read it again and let the worker review any new conflict.
+          if (!attempt && e.code === 'CHANGED') continue;
+          if (e.backend && e.code === 'MOVED') { notice(movedText(b, +(e.info || {}).row || +b.sheetRow), true); await setState(b.id, 'check', { why: 'moved', row: +(e.info || {}).row || +b.sheetRow, cells: (b.accepted || []).slice() }); held.push(b); break; }
+          if (e.backend && e.code && e.code !== 'REPEAT' && e.code !== 'CHANGED') { await refusedWrite(b, e); held.push(b); break; }
+          throw e;                                       // (a repeated tracking, no answer: said as before)
         }
         await patchBox(b.id, x => {
+          x.accepted = (res.cells || out).slice(0, 7).map(v => String(v ?? '')); if (+res.row >= 2) x.sheetRow = +res.row;
           // The sheet now holds `out`. A cell changed on the card during the round trip stays (it shows as "Changed",
           // its line keeps its photos); one taken from the sheet counts as edited, so a later read never puts the old
           // reading back (contents keep the read's own rules).
@@ -3123,11 +3116,11 @@ async function updateRows(onlyId, isUndo) {
         if (nb && !nb.photosLinked && nb.photos.length) { await patchBox(b.id, x => { delete x.linkError; }); queueLinks(b.id); }   // its photos go right after
       }
     }
-    const held = noAnswer.length + notFound.length;
-    barMsg(done ? `Updated ${done} row${done === 1 ? '' : 's'}${held ? ` · ${held} need checking` : ''}` : '');
+    const nHeld = noAnswer.length + held.length;
+    barMsg(done ? `Updated ${done} row${done === 1 ? '' : 's'}${nHeld ? ` · ${nHeld} need checking` : ''}` : '');
     const rs = l => `row${l.length > 1 ? 's' : ''} ${l.map(b => b.sheetRow).join(', ')}`, it = l => l.length > 1 ? 'they weren’t' : 'it wasn’t';
     const why = [noAnswer.length && `Couldn’t check ${rs(noAnswer)} in the sheet, so ${it(noAnswer)} changed — try again.`,
-      notFound.length && `Couldn’t find ${rs(notFound)} among the sheet’s rows of ${capsDate(notFound[0].day)} (moved, or too far back), so ${it(notFound)} changed — type the change into the sheet by hand.`].filter(Boolean);
+      held.length && `${rs(held)} ${held.length > 1 ? 'need' : 'needs'} checking first (see ${held.length > 1 ? 'their cards' : 'its card'}), so ${it(held)} changed.`].filter(Boolean);
     if (why.length) notice(why.join(' '), true);
     else if (declined) notice('Update cancelled. Sheet values were kept.', false);
   } catch (e) { barMsg(''); notice(e.message, true); }
@@ -3219,6 +3212,75 @@ function lineSame(id, i) {          // the upper line's name and count stay: it'
   setProof(id, p => { if (i > 0 && p[i]) { p[i - 1] = { ...p[i - 1], photos: [...new Set([...(p[i - 1].photos || []), ...(p[i].photos || [])])] }; p.splice(i, 1); } return p; }, [i - 1, i]);
 }
 const notePhrases = ['Damaged box', 'Count by colour', 'Opened by customs'];
+/* ================= a box's row by its code: what the card says ================= */
+const WAIT_TEXT = 'Photos and Update wait for the backend update (v11 with box codes). Everything stays on this phone.';
+const gShort = c => { const g = String((c || [])[6] ?? '').replace(/\s*\/\/\/\s*/g, ' / ').replace(/\s+/g, ' ').trim(); return g.length > 30 ? g.slice(0, 28) + '…' : g; };
+const rowAt = c => [(c || [])[0], (c || [])[1], (c || [])[3]].map(v => String(v ?? '').trim()).concat(gShort(c)).filter(Boolean).join(' / ');   // A / B / D / G short
+const STATE_CHIP = { check: 'ROW CHANGED — CHECK IT', dup: 'ROW COPIED — KEEP ONE', gone: 'ROW NOT IN SHEET', legacy: 'CONFIRM ITS ROW', typed: 'CHECK THIS CARD' };
+const stateChip = b => b.rowState === 'typed' && !needsCheck(b) ? '<span class="chip">typed in sheet</span>' : needsCheck(b) ? `<span class="chip bad">${STATE_CHIP[b.rowState] || 'CHECK IT'}</span>` : '';
+const claimText = (e, row, b) => ({
+  NOT_EXACT: `Row ${row} changed in the sheet since it was shown. Nothing was attached — open the list again.`,
+  TWINS: `Two rows of ${capsDate((b && (b.rowDay || b.day)) || S.day)} hold exactly this, so the app can’t tell which is this box. Nothing was attached.`,
+  TAKEN: `Row ${row} already belongs to another box. Nothing was attached.`,
+  MOVED: b ? movedText(b, +((e.info || {}).row) || row) : e.message })[e.code] || e.message;
+/* The amber or red panel shows only while something of the box waits (photos, a change, a resend); otherwise one muted line. */
+function stateHtml(b) {
+  const st = b.rowState, si = b.stateInfo || {}, w = waits(b), n = (b.photos || []).length, kept = `${n} photo${n === 1 ? '' : 's'} kept on this phone.`;
+  const btn = (act, text, data = '') => `<button type="button" class="btn small" data-act="${act}"${data}>${esc(text)}</button>`;
+  let h = '';
+  if (b.mayBeIn && !b.sheetRow) h += `<div class="reasons">Box #${b.seq} may already be in the sheet. ${esc(b.mayBeIn)}<div class="row-actions">${btn('attach', 'Already in the sheet: attach…')}</div></div>`;
+  if (!b.sheetRow && st !== 'gone') return h + attachHtml(b);
+  if (!idMode()) return h + (b.sheetRow && w ? `<div class="reasons">${esc(WAIT_TEXT)}</div>` : '');
+  const del = btn('del', 'Delete card'), row = b.sheetRow;
+  if (st === 'check') {
+    const was = b.accepted || [], now = si.cells || [], names = ['customer', 'tracking', 'pieces', 'weight', 'shipper', 'invoice', 'contents'];
+    const diffs = names.map((f, i) => cellKey(was[i], i) !== cellKey(now[i], i) ? { f, a: String(was[i] ?? ''), z: String(now[i] ?? '') } : null).filter(Boolean);
+    const say = si.why === 'moved' ? movedText(b, si.row || row) + ' Its photos and changes wait until you check it.'
+      : `Row ${si.row || row} was changed in the sheet: ${diffs.map(d => `${d.f} ${d.a || '(empty)'} → ${d.z || '(empty)'}`).join('; ') || 'its cells'}. Its photos and changes wait until you check it.`;
+    if (!w) return h + `<div class="muted">Row ${si.row || row} changed in the sheet (${diffs.map(d => d.f).join(', ') || 'moved'}).</div>`;
+    return h + `<div class="reasons">${esc(say)}<div class="row-actions">${btn('still', 'Still this box')}${btn('notthis', 'Not this box')}</div></div>`;
+  }
+  if (st === 'gone') {
+    const c = si.cells || b.accepted || (b.sentCells || []).slice(0, 7);
+    const say = si.why === 'removed-before-answer' ? `Its row went into the sheet but was removed before this phone got the answer. Nothing is written for this box. ${kept}`
+      : si.why === 'released' ? `Row ${si.row || row} is not this box (you said so; its box code was taken off). Nothing is written for this box. ${kept}`
+      : `Its row is no longer in the sheet — deleted or emptied by hand (it was row ${si.row || row}: ${rowAt(c)}). Nothing is written for this box. ${kept}`;
+    if (!w) return h + `<div class="muted">${esc(say)}</div>`;
+    const hint = si.hint ? `<div style="margin-top:6px">Row ${si.hint} holds exactly this box (moved by hand?) ${btn('attach-hint', `Attach to row ${si.hint}`, ` data-row="${si.hint}"`)}</div>` : '';
+    return h + `<div class="err">${esc(say)}${hint}<div class="row-actions">${b.imported ? '' : btn('resend', 'Send as a new row')}${btn('attach', 'Attach to a row…')}${del}</div></div>` + attachHtml(b);
+  }
+  if (st === 'dup') {
+    const rs = si.rows || [], nums = rs.map(r => r.row);
+    const say = `Rows ${nums.slice(0, -1).join(', ')}${nums.length > 1 ? ' and ' : ''}${nums[nums.length - 1] || row} both carry this box’s code (row copied in the sheet?). Nothing is written until you keep one.`;
+    if (!w) return h + `<div class="muted">${esc(say)}</div>`;
+    return h + `<div class="err">${esc(say)}<div class="row-actions">${rs.filter(r => r.cells).map(r => btn('keep', `Keep row ${r.row}: ${[r.cells[0], r.cells[3], gShort(r.cells)].filter(Boolean).join(' / ')}`, ` data-row="${r.row}"`)).join('')}</div></div>`;
+  }
+  if (st === 'otherlog') return h + `<div class="muted">${esc(`Its row is in ${b.tab || 'another log'}; this phone now logs into ${S.tabLive || 'another log'}. Nothing is written for it from here.`)}</div>`;
+  if (st === 'legacy') {
+    const say = `Sent before the sheet kept box codes (it was row ${row}). Its photos and changes wait until you confirm its row.`;
+    if (!w) return h;
+    return h + `<div class="reasons">${esc(say)}<div class="row-actions">${btn('attach', 'This is its row…')}</div></div>` + attachHtml(b);
+  }
+  if (st === 'typed' && si.why) {
+    const say = `Row ${row} changed in the sheet since this phone read it, so nothing was attached. Check the card and try again.`;
+    if (!w) return h + `<div class="muted">${esc(say)}</div>`;
+    return h + `<div class="reasons">${esc(say)}<div class="row-actions">${btn('attach', 'Attach to a row…')}${del}</div></div>` + attachHtml(b);
+  }
+  if (st === 'ok' && b.rowDay && b.rowDay !== b.day) h += `<div class="muted">Row ${row} — now listed under ${esc(capsDate(b.rowDay))} in the sheet</div>`;
+  return h;
+}
+/* "Attach to a row…": the day's rows that carry no box code, read fresh; the one holding exactly this box first. */
+function attachHtml(b) {
+  const A = S.attach; if (!A || A.id !== b.id) return '';
+  const close = '<button type="button" class="btn small" data-act="attach-close">Cancel</button>';
+  if (A.loading) return `<div class="muted">Reading the sheet’s rows of ${esc(capsDate(A.day))}…</div>`;
+  if (A.error) return `<div class="err">${esc(A.error)} ${close}</div>`;
+  const base = b.rowState === 'legacy' || !b.accepted ? (b.sentCells || cells(b)).slice(0, 7) : b.accepted, exact = A.rows.filter(r => sameKeys(r.cells, base));
+  const order = exact.length === 1 ? [exact[0], ...A.rows.filter(r => r !== exact[0])] : A.rows;
+  return `<div class="reasons"><div>${exact.length === 1 ? `Row ${exact[0].row} holds exactly this box.` : `Rows of ${esc(capsDate(A.day))} with no box code — tap the one that is this box:`}</div><div class="row-actions">` +
+    order.map(r => `<button type="button" class="btn small" data-act="attach-row" data-row="${r.row}">Row ${r.row}: ${esc(rowAt(r.cells))}</button>`).join('') +
+    (A.rows.length ? '' : '<span class="muted">No row of that day is without a box code.</span>') + close + '</div></div>';
+}
 function cardHtml(b) {
   const vs = viewStatus(b), row = b.row, ex = S.expanded.has(b.id);
   const last4 = row.tracking ? '…' + String(row.tracking).replace(/\s/g, '').slice(-4) : '';
@@ -3227,7 +3289,7 @@ function cardHtml(b) {
   const watch = watchHits(b), rs = b.imported && vs === 'sent' ? [] : reasons(b);
   const noteChip = b.note ? [`<span class="chip note">NOTE: ${esc(b.note.length > 90 ? b.note.slice(0, 88) + '…' : b.note)}</span>`] : [];
   const unsaved = b.sheetRow && !b.photosLinked && b.linkError ? ['<span class="chip bad">PHOTOS NOT SAVED YET</span>'] : [];
-  const chips = [...watch.map(w => `<span class="chip bad">${esc(w)}</span>`), ...unsaved, ...noteChip, ...b.flags.map(f => `<span class="chip flag">${esc(f)}</span>`), ...(ex ? b.badges.map(x => `<span class="chip">${esc(x)}</span>`) : [])].join('');
+  const chips = [...watch.map(w => `<span class="chip bad">${esc(w)}</span>`), stateChip(b), ...unsaved, ...noteChip, ...b.flags.map(f => `<span class="chip flag">${esc(f)}</span>`), ...(ex ? b.badges.map(x => `<span class="chip">${esc(x)}</span>`) : [])].join('');
   let h = `<article class="card" data-id="${esc(b.id)}"><button type="button" class="card-top" data-act="toggle" aria-expanded="${ex}">
     <span class="no">#${b.seq}</span><span class="who"><b>${esc(row.customer || (vs === 'reading' ? 'Reading…' : 'Box ' + b.seq))}</b><span>${esc(sub)}</span></span>
     <span class="st ${vs}">${esc(st)}</span></button>`;
@@ -3237,7 +3299,7 @@ function cardHtml(b) {
   const labels = ph.filter(p => p.kind === 'label'), items = ph.filter(p => p.kind !== 'label');
   h += `<div class="detail">`;
   if (b.readError) h += `<div class="err">${esc(b.readError)}</div>`;
-  if (b.wrongRow) h += `<div class="err">Row ${b.sheetRow} in the sheet is a box from an earlier day, so this box never went into the sheet. <button type="button" class="btn small primary" data-act="resend">Send as a new row</button></div>`;
+  h += stateHtml(b);                                  // its row by its code: check, gone, copied, another log, sent before codes
   if (rs.length && ['check', 'dirty', 'sent'].includes(vs)) h += `<div class="reasons"><b>Check before sending</b><ul>${rs.map(r => `<li>${esc(r)}</li>`).join('')}</ul></div>`;
   h += `<div class="proof"><div class="thumbs">${labels.map(p => thumbHtml(p.id)).join('') || '<span class="muted">No label photo</span>'}</div>
     <div class="fields">
@@ -3263,13 +3325,13 @@ function cardHtml(b) {
   h += `<div class="card-actions">${b.sendError ? `<div class="err">Automatic send failed: ${esc(b.sendError)}. This box is held; fix it and tap Send.</div>` : ''}
     ${vs === 'ready' && !S.busy ? '<button type="button" class="btn primary card-primary" data-act="send1">Send to sheet</button>' : ''}
     ${vs === 'check' || ((vs === 'sent' || vs === 'dirty') && b.flags.some(f => /^NOT IN CONTENTS — |^NOTE CHANGED AFTER THE CONTENTS/.test(f))) ? '<button type="button" class="btn tape card-primary" data-act="ok">Looks good</button>' : ''}
-    ${vs === 'dirty' && !b.rowLost ? '<button type="button" class="btn tape card-primary" data-act="upd">Update sheet row</button>' : ''}
+    ${vs === 'dirty' && (canWrite(b) || (idMode() && b.rowState === 'typed' && !(b.stateInfo || {}).why)) ? '<button type="button" class="btn tape card-primary" data-act="upd">Update sheet row</button>' : ''}
     <div class="card-pair"><button type="button" class="btn" data-act="cam">+ Camera</button><button type="button" class="btn" data-act="print" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>${S.printing.has(b.id) ? 'Printing…' : 'Print label'}</button></div>
     <div class="card-more"><div class="more-label">MORE</div><div class="row-actions">
     <button type="button" class="btn" data-act="reread" ${ph.length ? '' : 'disabled'}>Read again</button>
     <button type="button" class="btn" data-act="totals">${b.noTotals ? 'Add (TOTAL)' : 'No (TOTAL)'}</button>
     <button type="button" class="btn" data-act="printn" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>Print 1/N…</button>
-    ${b.undoUpdate && b.undoUpdate.until > Date.now() && !b.rowLost ? '<button type="button" class="btn" data-act="upd-undo">Undo update</button>' : ''}
+    ${b.undoUpdate && b.undoUpdate.until > Date.now() && canWrite(b) ? '<button type="button" class="btn" data-act="upd-undo">Undo update</button>' : ''}
     </div></div>
     <div class="card-delete"><button type="button" class="btn danger" data-act="del">Delete box</button></div></div>`;
   const unsure = S.confirmDel === b.id && b.sheetRow ? ph.length - driveSavedIds(b).size : 0;   // deleting the card erases them: Drive never confirmed them
@@ -3279,10 +3341,7 @@ function cardHtml(b) {
   if (m) h += `<div class="muted">Read in ${(m.total / 1000).toFixed(1)} s after you finished the box${b.read.ahead ? ' (read ahead while shooting)' : ''} — sorting ${((m.sort || 0) / 1000).toFixed(1)} · reading + tracking check ${((m.read || 0) / 1000).toFixed(1)}` +
     ` · ${b.read.escalated ? 'medium, then high (something looked unsure)' : (b.read.effort || 'high') + ' effort'}${b.read.careful ? ' · careful model' : ''}</div>`;
   if (b.sheetRow && b.photosPurged) h += '<div class="muted">Older photos of this box were already cleared.</div>';
-  // (its tracking can't tell its row, and no row of its day holds it for sure: the operator decides — see rowJudge. The
-  // app takes a row back only when it holds exactly what the box last had, so the card says what that is.)
-  if (b.sheetRow && b.rowLost) h += `<div class="err">This box’s row can’t be found for sure in the sheet now (rows moved, deleted or typed over by hand), so no photo and no Update goes to row ${b.sheetRow} meanwhile. To fix it, make its row in the sheet (${esc(capsDate(b.day))}) read exactly, A to G: <b>${esc((b.sentCells || []).slice(0, 7).join(' · '))}</b> — the next sheet check finds it there and its photos save (type a correction again after that). Or, if this box isn’t in the sheet any more, delete this card.</div>`;
-  if (b.sheetRow) { const saved = driveSavedIds(b), lg = legacySet(b), legacy = b.photos.filter(id => lg.has(id) && !saved.has(id)).length, missed = Math.max(0, b.photos.length - saved.size - legacy), more = b.photos.length > 15 && !missed ? ` · ${b.photos.length - 15} more in the Drive photo folder` : ''; h += `<div class="muted">✓ In the sheet at row ${b.sheetRow} · ${b.photosLinked ? 'photos linked in AV–BJ' : (S.linking === b.id || LINK.q.includes(b.id) ? 'saving photos…' : (waitsV11(b) ? 'photos shot here wait on this phone for backend v11' : b.linkError ? 'photos not saved yet — tap “Save photos” below' : 'photos waiting to save'))}${legacy ? ` · ${legacy} photo${legacy === 1 ? '' : 's'} saved by the previous app version (kept on this phone: Drive can’t confirm ${legacy === 1 ? 'it' : 'them'} one by one)` : ''}${missed ? ` · ${missed} photo${missed === 1 ? '' : 's'} not saved to Drive` : more}.</div>`; }
+  if (b.sheetRow && b.rowState !== 'gone') { const saved = driveSavedIds(b), lg = legacySet(b), legacy = b.photos.filter(id => lg.has(id) && !saved.has(id)).length, missed = Math.max(0, b.photos.length - saved.size - legacy), more = b.photos.length > 15 && !missed ? ` · ${b.photos.length - 15} more in the Drive photo folder` : ''; h += `<div class="muted">✓ In the sheet at row ${b.sheetRow} · ${b.photosLinked ? 'photos linked in AV–BJ' : (S.linking === b.id || LINK.q.includes(b.id) ? 'saving photos…' : (!idMode() ? 'photos wait on this phone for the backend update (v11 with box codes)' : !mayLink(b) ? 'photos wait on this phone (see above)' : b.linkError ? 'photos not saved yet — tap “Save photos” below' : 'photos waiting to save'))}${legacy ? ` · ${legacy} photo${legacy === 1 ? '' : 's'} saved by the previous app version (kept on this phone: Drive can’t confirm ${legacy === 1 ? 'it' : 'them'} one by one)` : ''}${missed ? ` · ${missed} photo${missed === 1 ? '' : 's'} not saved to Drive` : more}.</div>`; }
   return h + `</div></article>`;
 }
 const sig = new Map();
@@ -3291,12 +3350,14 @@ const dayStatusFilters = [
   { key: 'sent', label: 'in sheet', matches: ['sent'] },
   { key: 'check', label: 'to check', matches: ['check', 'dirty', 'error', 'wrong'] },
   { key: 'reading', label: 'reading', matches: ['reading', 'queued', 'sending', 'unread'] },
-  { key: 'missing', label: 'not in sheet', matches: ['wrong'] }
+  { key: 'missing', label: 'not in sheet', matches: ['wrong'] },
+  { key: 'needs', label: 'need checking', matches: [] }
 ];
 function boxMatchesFilter(b, key) {
   const status = viewStatus(b);
   if (!key) return true;
   if (key === 'missing') return status === 'wrong';
+  if (key === 'needs') return needsCheck(b);
   return dayStatusFilters.find(x => x.key === key).matches.includes(status);
 }
 $('#daySearch').addEventListener('input', e => { cardSearch = e.target.value.trim().toLocaleLowerCase(); renderList(); });
@@ -3373,26 +3434,27 @@ function leftElsewhere() {
   for (const b of S.boxes.values()) {
     if (b.day === S.day || b.id === S.current) continue;
     if (!b.imported && !b.sheetRow && b.photos.length) add(b.day, 'n');
-    else if (b.sheetRow && !b.wrongRow && isDirty(b)) add(b.day, 'c');
+    else if (b.sheetRow && canWrite(b) && isDirty(b)) add(b.day, 'c');      // (only one Update can write: see canWrite)
   }
   const day = [...by.keys()].sort().pop();
   return day ? Object.assign({ day }, by.get(day)) : null;
 }
 function renderBar() {
-  const n = sendable().length, d = dirtyBoxes().length, u = unlinked().length, btn = $('#sendBtn');
+  const n = sendable().length, d = dirtyBoxes().length, u = unlinked().length, c = allBoxes().filter(b => b.day === S.day && needsCheck(b)).length, btn = $('#sendBtn');
   if (!S.ready) { btn.textContent = 'Loading…'; btn.disabled = true; btn.dataset.mode = ''; return; }
   const sentToday = allBoxes().some(b => b.day === S.day && b.sheetRow);
   // Nothing to send or update on this day, but boxes of another day aren't in the sheet: never "✓ All sent" then — a tap
   // opens that day. That comes before photos still to save (they go again by themselves), never before Send or Update.
-  const away = S.busy || n || d ? null : leftElsewhere();
-  const mode = S.busy ? '' : (n ? 'send' : (d ? 'update' : (away ? 'day' : (u ? 'photos' : ''))));
+  const away = S.busy || n || d || c ? null : leftElsewhere();
+  const mode = S.busy ? '' : (n ? 'send' : (d ? 'update' : (c ? 'check' : (away ? 'day' : (u ? 'photos' : '')))));
+  const waitV11 = !mode && !S.busy && !idMode() && !!S.cfg.url && allBoxes().some(b => b.day === S.day && b.sheetRow && waits(b));   // WAIT: nothing to tap
   const when = away && (away.day.slice(0, 4) === TODAY().slice(0, 4) ? capsDate(away.day).slice(0, -5) : capsDate(away.day));
   btn.textContent = S.busy ? `Sending ${S.sending.size || ''}…`.replace('  ', ' ')
     : away ? (away.n ? `${away.n} box${away.n === 1 ? '' : 'es'} of ${when} not in the sheet${away.c ? `, ${away.c} changed` : ''}` : `${away.c} changed row${away.c === 1 ? '' : 's'} of ${when} not updated`) + ' — tap to open that day'
-    : ({ send: `Send ${n} to sheet`, update: `Update ${d} changed row${d === 1 ? '' : 's'}`, photos: `Save photos for ${u} row${u === 1 ? '' : 's'}` }[mode]
-      || (sentToday ? '✓ All sent' : 'Nothing ready to send'));
+    : ({ send: `Send ${n} to sheet`, update: `Update ${d} changed row${d === 1 ? '' : 's'}`, check: `${c} box${c === 1 ? '' : 'es'} need${c === 1 ? 's' : ''} checking — tap to see them`, photos: `Save photos for ${u} row${u === 1 ? '' : 's'}` }[mode]
+      || (waitV11 ? WAIT_TEXT : sentToday ? '✓ All sent' : 'Nothing ready to send'));
   btn.disabled = !mode;
-  btn.classList.toggle('done', !mode && !S.busy && sentToday);
+  btn.classList.toggle('done', !mode && !S.busy && sentToday && !waitV11);
   btn.dataset.mode = mode; btn.dataset.day = away ? away.day : '';
   // Ready boxes that would go by themselves, but the watch list couldn't load yet: the bar says why they wait (autoSend).
   $('#watchMsg').hidden = !(mode === 'send' && S.autoSend && !Array.isArray(S.watch) && S.watchFailed && S.cfg.url && S.cfg.token);
@@ -3410,69 +3472,77 @@ const stillWaiting = l => l.map(b => S.boxes.get(b.id)).filter(b => b && !b.shee
 function renderPlan() {
   const el = $('#plan');
   if (!S.plan) { el.hidden = true; el.innerHTML = ''; return; }
-  const { list, dupes } = S.plan;
+  const { dupes } = S.plan;
+  // Whose row the repeat is, by its code (read with the repeat, under the append's lock): this phone's own box — no
+  // button; another phone's box — this box becomes that box; no code — attached by a claim (exactly the cells shown).
+  const line = (d, i) => {
+    const s = d.b.seq, info = d.info || {}, c = info.cells || [], bid = info.bid || '';
+    if (!info.tab || !S.plan.tab || info.tab !== S.plan.tab || info.day !== d.b.day)
+      return `<span class="muted">#${s}: ${!info.tab ? 'log tab could not be confirmed' : info.tab !== S.plan.tab ? `row is in ${esc(info.tab)}` : `row ${d.row}, ${!validDay(info.day) ? 'day could not be confirmed' : `${info.day < d.b.day ? 'an earlier' : 'a later'} day’s (${capsDate(info.day)})`}`}; not safe to mark here</span>`;
+    const mine = ownerHere(bid, d.b);
+    if (mine) return `<span class="muted">#${s}: row ${d.row} is box #${mine.seq}’s on this phone — this box is a repeat of it. Skip, or delete this card.</span>`;
+    const what = c.length ? [c[0], ...(bid ? [] : [c[3]]), gShort(c)].filter(Boolean).join(' — ') : (info.name || '');
+    return `<button type="button" class="btn small primary" data-adopt="${i}">#${s} is row ${d.row}${what ? ` (${esc(what)})` : ''} — ${bid && idPart(bid) !== d.b.id ? 'another phone’s box — mark as that box' : 'mark as sent'}</button>`;
+  };
   el.innerHTML = `<b>${dupes.length} of these ${dupes.length === 1 ? 'is' : 'are'} already in the sheet:</b> ` + dupes.map(d => `#${d.b.seq} ${esc(d.b.row.customer)} (row ${d.row}${d.info && d.info.tab ? ` · ${esc(d.info.tab)}` : ''})`).join(', ') +
     `<div class="muted" style="margin-top:6px">Mark as sent is available only when the matching row is confirmed in this log and on this day.</div>` +
-    `<div class="row-actions" style="margin-top:8px">` +
-    dupes.map((d, i) => d.info && d.info.tab && d.info.day === d.b.day && S.plan.tab && d.info.tab === S.plan.tab
-      ? `<button type="button" class="btn small primary" data-adopt="${i}">#${d.b.seq} is row ${d.row}${d.info.name ? ` (${esc(d.info.name)})` : ''} · mark as sent</button>`
-      : `<span class="muted">#${d.b.seq}: ${!d.info || !d.info.tab ? 'log tab could not be confirmed' : d.info.tab !== S.plan.tab ? `row is in ${esc(d.info.tab)}` : d.info.day !== d.b.day ? `row ${d.row}, ${!validDay(d.info.day) ? 'day could not be confirmed' : `${d.info.day < d.b.day ? 'an earlier' : 'a later'} day’s (${capsDate(d.info.day)})`}` : `row is in ${esc(d.info.tab)}`}; not safe to mark here</span>`).join('') +
+    `<div class="row-actions" style="margin-top:8px">` + dupes.map(line).join('') +
     `<button type="button" class="btn small" id="planSkip">Skip</button><button type="button" class="btn small" id="planCancel">Cancel</button></div>`;
   el.hidden = false;
   el.querySelectorAll('[data-adopt]').forEach(btn => btn.onclick = async () => {
-    const d = dupes[+btn.dataset.adopt]; if (!d) return;
-    try { if (!(await adoptOk(d))) return; await adoptRows([d]); } catch (e) { notice(e.message || 'Could not mark this repeat as sent.', true); return; }
-    S.plan.dupes = dupes.filter(x => x !== d); S.plan.list = list.filter(b => b.id !== d.b.id);
-    if (!S.plan.dupes.length) { const rest = stillWaiting(S.plan.list); S.plan = null; renderPlan(); if (rest.length) executeSend(rest); else { render(); autoSend(); } }
+    const P0 = S.plan, d = P0 && P0.dupes[+btn.dataset.adopt]; if (!d || d.busy) return;
+    d.busy = true; btn.disabled = true;
+    let ok = false;
+    try { ok = await markSent(d, P0.tab); } catch (e) { notice(e.message || 'Could not mark this repeat as sent.', true); }
+    d.busy = false;
+    const P = S.plan;                                   // (as it is now: another tap may have changed it meanwhile)
+    if (!P) { render(); return; }
+    if (ok) { P.dupes = P.dupes.filter(x => x.b.id !== d.b.id); P.list = P.list.filter(b => b.id !== d.b.id); }
+    if (!P.dupes.length) { const rest = stillWaiting(P.list); S.plan = null; renderPlan(); if (rest.length) executeSend(rest, false, P.retry); else { render(); autoSend(); } }
     else renderPlan();
-    syncDay();
+    if (ok) syncDay();
   });
   $('#planSkip').onclick = () => {
-    for (const d of dupes) S.held.add(d.b.id);
-    undoResend(dupes.map(d => d.b.id));
-    const rest = stillWaiting(list.filter(b => !dupes.some(d => d.b.id === b.id)));
-    S.plan = null; renderPlan(); if (rest.length) executeSend(rest); else { render(); autoSend(); }
+    const P = S.plan; if (!P) return;
+    for (const d of P.dupes) S.held.add(d.b.id);
+    undoResend(P.dupes.map(d => d.b.id));
+    const rest = stillWaiting(P.list.filter(b => !P.dupes.some(d => d.b.id === b.id)));
+    S.plan = null; renderPlan(); if (rest.length) executeSend(rest, false, P.retry); else { render(); autoSend(); }
   };
-  $('#planCancel').onclick = () => { undoResend(list.map(b => b.id)); S.plan = null; renderPlan(); autoSend(); };
+  $('#planCancel').onclick = () => { const P = S.plan; if (P) undoResend(P.list.map(b => b.id)); S.plan = null; renderPlan(); autoSend(); };
 }
-/* "Mark as sent" from the repeat bar: never onto a row another box here already has (another phone's card the sync
-   brought in, or one of this phone's own), nor one with photo links (photos go only once a phone knows its row: some
-   phone's box owns it). The button names who the row is for, so a row of another customer is seen before the tap. */
-async function adoptOk(d) {
-  const no = who => { notice(`Row ${d.row} is ${who}. Box #${d.b.seq} was not marked as sent — tap Skip, then check its tracking.`, true); return false; };
-  // (a box that lost its row there doesn't count: its old number may hold this box's own lost send now — see hasRow)
-  const other = allBoxes().find(o => o.id !== d.b.id && o.day === d.b.day && hasRow(o, d.row));
-  if (other) return no(`box #${other.seq}’s`);
-  // What the row holds is read at the tap: a first try's repeat check never read it, and another phone's photo links can
-  // land after the bar opened. Can't read it: nothing is marked.
-  if (d.checking) return false;
-  d.checking = true;
-  let m = null;
-  try { m = await api('dayRows', { day: d.b.day }, 20000); } catch (e) { m = null; } finally { d.checking = false; }
-  if (!S.plan || !S.plan.dupes.includes(d)) return false;              // the bar was closed (Skip, Cancel) meanwhile
-  const at = m && (m.rows || []).find(r => +r.row === +d.row);
-  if (!m || (m.tab && d.info && d.info.tab && m.tab !== d.info.tab)) { notice(`Row ${d.row} couldn’t be checked in the sheet. Box #${d.b.seq} was not marked as sent — check your signal and tap it again.`, true); return false; }
-  if (!at) return no(`not one of this day’s rows in the sheet now`);
-  // It must still be the repeat the check found: the tracking it matched, the customer the button names, and every cell
-  // as it was read when the bar opened (planSend). A row deleted or inserted above it since, or the row typed over: that
-  // number may hold another box's row now — nothing is marked. Not read then (no signal): a tracking on two of the day's
-  // rows (pallets of one BOL, one customer) can't tell them apart either — nothing is marked.
-  const name = d.info && d.info.name, k = repKey(d.trk ?? d.b.row.tracking);
-  const twins = !d.cells && !!k && (m.rows || []).filter(r => repKey(String((r.cells || [])[1] ?? '')) === k).length > 1;
-  if (twins) { notice(`Row ${d.row}’s tracking is on more than one row of this day (pallets of one delivery?), and the row couldn’t be read when this bar opened. Box #${d.b.seq} was not marked as sent — tap Cancel, then Send again to check it again.`, true); return false; }
-  if (!k || repKey(at.cells[1]) !== k || (name && caps(at.cells[0]) !== caps(name)) || (d.cells && !sameCells(asSent(at.cells, d.b.day), asSent(d.cells, d.b.day)))) {
-    notice(`Row ${d.row} changed in the sheet since the repeat check (rows moved or typed over?). Box #${d.b.seq} was not marked as sent — tap Cancel, then Send again to check it again.`, true);
-    return false;
-  }
-  d.cells = at.cells; d.pics = at.pics || [];
-  const again = allBoxes().find(o => o.id !== d.b.id && o.day === d.b.day && hasRow(o, d.row));   // (a sync meanwhile)
-  if (again) return no(`box #${again.seq}’s`);
-  if (d.pics.length) return no('another box’s (it has photo links)');
+/* The box on this phone whose row carries code bid (its own box, or one it became by "mark as sent") — not box b itself,
+   and not another phone's card here (that one makes way: see markSent). */
+const ownerHere = (bid, b) => !bid ? null : allBoxes().find(o => o.id !== b.id && ((o.rid === bid && !o.imported) || (o.id === idPart(bid) && idPart(bid) !== b.id))) || null;
+/* "Mark as sent" from the repeat bar. Its row carries a code: another phone's box (this box is that box from now on; its
+   photos go beside that phone's), or this box's own. No code: a claim attaches it, only while that row of the day still
+   holds exactly what the repeat check read (and no other row does). Below box codes: noted at that row as sent before
+   codes (legacy: nothing is written for it until its row is confirmed). → true when marked. */
+async function markSent(d, tab) {
+  const b = S.boxes.get(d.b.id), info = d.info || {};
+  if (!b) return true;
+  if (b.sheetRow) return true;                         // (sent or found meanwhile)
+  if (!info.tab || !tab || info.tab !== tab) throw refused('This repeat is in another person’s tab and cannot be marked as sent here.');
+  if (info.day !== b.day) throw refused('This repeat is from another day and cannot be marked as this box.');
+  const c7 = (info.cells || []).slice(0, 7).map(v => String(v ?? '')), bid = info.bid || '';
+  const other = ownerHere(bid, b);
+  if (other) { notice(`#${b.seq}: row ${d.row} is box #${other.seq}’s on this phone — this box is a repeat of it. Skip, or delete this card.`, true); return false; }
+  if (bid) {
+    await bindTo(b, { rid: bid, row: d.row, cells: c7, tab, day: b.day });
+    for (const o of allBoxes().filter(o => o.id !== b.id && o.imported && o.rid === bid && !ownStuff(o))) await removeQuiet(o.id);   // one card per box
+  } else if (idMode()) {
+    let res;
+    try { res = await api('claim', { mode: 'attach', tab, boxId: b.id, day: b.day, expectCells: c7 }); }
+    catch (e) { if (e.backend && e.code) { notice(claimText(e, d.row, b), true); return false; } throw e; }
+    await bindTo(b, { rid: res.stamp, row: res.row, cells: (res.cells || c7).slice(0, 7), tab, day: b.day });
+  } else await bindTo(b, { rid: null, row: d.row, cells: c7.length ? c7 : null, tab, day: b.day });
+  notice(`✓ Box #${b.seq} was already in the sheet at row ${d.row} — marked as sent, nothing written twice.`);
+  render();
   return true;
 }
 /* "Send as a new row" set aside (Skip) or cancelled: the box keeps the row it had, so no sync takes that row for another card. */
 async function undoResend(ids) {
-  for (const id of ids) await patchBox(id, x => { const r = x.resendFrom; delete x.resendFrom; if (r && r.sheetRow && !x.sheetRow) Object.assign(x, r); });
+  for (const id of ids) await patchBox(id, x => { const r = x.resendFrom; delete x.resendFrom; if (r && !x.sheetRow && !x.rid) { Object.assign(x, r); delete x.resendFresh; } });
   render();
 }
 function renderCurrent() {
@@ -3516,6 +3586,7 @@ $('#sendBtn').addEventListener('click', () => {
   if (!m) return;
   $('#sendBtn').dataset.mode = ''; $('#sendBtn').disabled = true;     // one tap only: locked until this finishes
   if (m === 'day') { S.day = $('#sendBtn').dataset.day || S.day; render(); syncDay(); return; }   // that day's boxes on screen
+  if (m === 'check') { statusFilter = 'needs'; render(); return; }                                // the boxes that need checking
   if (m === 'update') updateRows(); else if (m === 'photos') unlinked().forEach(b => queueLinks(b.id)); else planSend();
 });
 $('#copyBtn').addEventListener('click', () => {
@@ -3551,16 +3622,26 @@ document.addEventListener('click', e => {
       }
       planSend([b]); break;
     case 'resend':
-      // A tracking with no real number: the repeat check can't stop a second row, and the row may still be this box (its
-      // date changed in the sheet by hand). The operator checks that row first.
+      // "Send as a new row": only for this phone's own box whose row backend v11 said is gone. A tracking with no real
+      // number: the repeat check can't stop a second row, and the row may still be this box. The operator checks first.
+      if (b.rowState !== 'gone' || b.imported || !idMode()) break;
       if (!trkId(b.row.tracking) || !trkId((b.sentCells || [])[1] ?? '')) {
-        if (!confirm(`Box #${b.seq}: its tracking (${b.row.tracking || 'none'}) has no number, so the sheet can’t check for a repeat. Look at row ${b.sheetRow} in the sheet first: if it is this box (its date changed), don’t send it again.\n\nOK sends it as a new row.`)) break;
+        if (!confirm(`Box #${b.seq}: its tracking (${b.row.tracking || 'none'}) has no number, so the sheet can’t check for a repeat. Look at ${b.sheetRow ? `row ${b.sheetRow}` : 'its day'} in the sheet first: if it is this box (its date changed), don’t send it again.\n\nOK sends it as a new row.`)) break;
       }
-      patchBox(id, x => { x.resendFrom = { sheetRow: x.sheetRow, sentCells: x.sentCells, wrongRow: !!x.wrongRow, status: x.status, photosLinked: !!x.photosLinked, fullSave: x.fullSave, dropLinks: x.dropLinks, rowUnseen: !!x.rowUnseen, linkTry: x.linkTry };   // Skip / Cancel put it back
-        x.sheetRow = null; x.sentCells = null; x.wrongRow = false; x.status = 'read'; x.ok = true; x.photosLinked = false; delete x.sendTry; delete x.rowUnseen; delete x.linkTry;   // (the old row's)
-        x.fullSave = true; delete x.dropLinks; })   // its photos' Drive ids are the old row's links: the new row gets every photo (linkPhotos)
+      patchBox(id, x => { x.resendFrom = { sheetRow: x.sheetRow, sentCells: x.sentCells, status: x.status, photosLinked: !!x.photosLinked, fullSave: x.fullSave, dropLinks: x.dropLinks, rid: x.rid, accepted: x.accepted, rowState: x.rowState, stateInfo: x.stateInfo, rowDay: x.rowDay };   // Skip / Cancel put it back
+        x.sheetRow = null; x.sentCells = null; x.status = 'read'; x.ok = true; x.photosLinked = false; delete x.sendTry; delete x.rid; delete x.accepted; delete x.rowState; delete x.stateInfo; delete x.rowDay;
+        x.fullSave = true; x.resendFresh = true; delete x.dropLinks; })   // the new row gets every photo (linkPhotos: uploads plus keep)
         .then(() => planSend([S.boxes.get(id)]));
       break;
+    case 'still':                                     // the row as it is now is still this box: its writes go again
+      if (b.rowState === 'check') patchBox(id, x => { const si = x.stateInfo || {}; if (si.cells && si.cells.length >= 7) x.accepted = si.cells.slice(0, 7).map(v => String(v ?? '')); x.rowState = 'ok'; delete x.stateInfo; MOVED_ONCE.delete(id); }).then(() => { queueLinks(id); render(); });
+      break;
+    case 'notthis': notThisBox(id); break;
+    case 'keep': keepRow(id, +a.dataset.row); break;
+    case 'attach': openAttach(id); break;
+    case 'attach-close': S.attach = null; render(); break;
+    case 'attach-row': attachTo(id, +a.dataset.row); break;
+    case 'attach-hint': openAttach(id).then(() => attachTo(id, +a.dataset.row)); break;
     case 'print': openPrintPrompt(b); break;
     case 'printn': openPrintPrompt(b, true); break;
     case 'lineqty': lineStep(id, +a.dataset.i, +a.dataset.d); break;
@@ -3633,7 +3714,7 @@ function saveFieldRaw(id, field, value) {
       else noteRead(id);
     });
   }
-  else patchBox(id, x => { x.row[field] = v; x.edited[field] = true; if (field === 'contents') handFixed(x); });
+  else patchBox(id, x => { x.row[field] = v; x.edited[field] = true; if (field === 'contents') handFixed(x); }).then(() => typedIntent(id));
 }
 document.addEventListener('input', e => {
   const f = e.target.closest('[data-field]'); if (!f) return;
@@ -3674,7 +3755,7 @@ document.addEventListener('change', e => {
     return;
   }
   v = normalField(field, v);
-  patchBox(card.dataset.id, x => { x.row[field] = v; x.edited[field] = true; if (field === 'contents') handFixed(x); });
+  patchBox(card.dataset.id, x => { x.row[field] = v; x.edited[field] = true; if (field === 'contents') handFixed(x); }).then(() => typedIntent(card.dataset.id));
 });
 async function deleteBox(id) {
   const b = S.boxes.get(id); S.confirmDel = null; S.sendAfter.delete(id); if (!b) return;
@@ -3685,6 +3766,8 @@ async function deleteBox(id) {
     const c = asSent(b.sentCells || cells(b), b.day), n = String(b.sheetRow), add = (k, v) => ls.set(k, JSON.stringify([...lsList(k).filter(g => g !== v), v].slice(-500)));
     add('goneFps', goneFp(b.day, trkId(c[1]), c)); add('goneNums', n); add('goneRows', n);
   }
+  if (b.rid) ls.set('goneBids', JSON.stringify([...lsList('goneBids').filter(g => g !== b.rid), b.rid].slice(-500)));   // its row's code: that card stays away
+  if (S.attach && S.attach.id === id) S.attach = null;
   // A photo another box also lists stays with that box (it now points at it); only the rest leave the phone.
   for (const pid of b.photos) {
     const other = allBoxes().find(o => o.id !== id && o.photos.includes(pid)), p = S.photos.get(pid);
@@ -3794,7 +3877,7 @@ async function saveCfg(url, token, first) {
   const st = $('#setStatus'); st.textContent = first + 'Testing…';
   try {
     const j = await api('ping');
-    S.bv = j.v || 1; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv));
+    idsSeen(j);
     tabSeen(j);
     st.textContent = first + `Connected. Model: ${j.model}` + (j.fastModel ? `, sorting with ${j.fastModel}` : ' (old backend: update Code.gs for full speed)') +
       `. Sheet tab: ${j.tab}, next row about ${j.nextRow}.` + (j.hasKey ? '' : ' The Anthropic API key is NOT set in the backend yet.');
@@ -3885,7 +3968,7 @@ $('#pairInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('#pa
    the tab when it links a new device, and can move a linked device in Linked devices. */
 const TABS = { list: [], main: '' };
 function tabSeen(j) {                                     // ping/tabs answer → the header says which tab this device logs into
-  if (j && j.tab) sheetEnd(j.tab, +j.nextRow || 0, !!j.nextRow);
+  if (j && j.tab) seeTab(j.tab);
   if (!j || !j.tabs && !j.mainTab) return;
   if (j.mainTab) TABS.main = j.mainTab;                   // (a sheet check then tells a log change: api)
   ls.set('sheetTab:' + S.cfg.url, j.tab && j.tab !== j.mainTab ? j.tab : '');
@@ -3955,12 +4038,22 @@ function driveSavedIds(b) {
 }
 /* Only what Drive confirmed leaves the phone: a photo with its exact Drive file (a save's answer, or a copy loaded from
    that file for another phone's row) — whenever it was shot. A photo the old app saved has no such id and stays. */
+/* A photo leaves the phone only when its box is bound to its row by its code with nothing to check, all its photos saved
+   (no resend waiting), and that photo's Drive file was answered by a v11 save AND is linked in the row carrying the code
+   (rowLinkIds). Another phone's box bound by its code: the copies loaded from Drive too. Nothing from a box sent before
+   codes, typed, gone, copied or to check. */
+function purgeSafe(b) {
+  const out = new Set();
+  if (!b.rid || b.rowState !== 'ok') return out;
+  if (b.imported) for (const id of b.photos || []) { const p = S.photos.get(id); if (p && p.src === 'drive') out.add(id); }
+  if (!b.photosLinked || b.fullSave) return out;
+  const saved = new Set(b.savedIds || []), linked = new Set(b.rowLinkIds || []);
+  for (const id of b.photos || []) { const p = S.photos.get(id); if (p && p.driveId && saved.has(p.driveId) && linked.has(p.driveId)) out.add(id); }
+  return out;
+}
 function purgeCandidates() {
   const cutoff = Date.now() - 7 * 86400000, out = [];
-  for (const b of allBoxes()) if (b.sheetRow && !b.wrongRow && b.createdAt <= cutoff) {
-    const saved = driveSavedIds(b);
-    for (const id of b.photos || []) if (saved.has(id)) out.push({ b, id });
-  }
+  for (const b of allBoxes()) if (b.sheetRow && b.createdAt <= cutoff) for (const id of purgeSafe(b)) out.push({ b, id });
   return out;
 }
 $('#purgeBtn').addEventListener('click', async () => {
@@ -3975,7 +4068,7 @@ $('#purgeBtn').addEventListener('click', async () => {
   // box by box, inside its write lock and on the box as it is now: a photo added, moved or no longer confirmed meanwhile stays
   for (const [bid, ids] of byBox) await withBoxWrite(bid, async () => {
     const b = S.boxes.get(bid); if (!b) return;
-    const saved = driveSavedIds(b), gone = [];
+    const saved = purgeSafe(b), gone = [];
     for (const id of ids) if (b.photos.includes(id) && saved.has(id)) { gone.push((S.photos.get(id) || {}).driveId); await dropPhoto(id); n++; }
     b.photos = (b.photos || []).filter(id => S.photos.has(id));
     // another phone's box loads them from Drive again if they're needed (its card opened); an own box notes it was cleared
@@ -4063,6 +4156,110 @@ function oneCopy() {
     else ask();
   });
 }
+/* ================= box codes: binding by hand and by claim ================= */
+/* A box from before box codes: the marks of the likeness rules go; one in the sheet with no code is 'legacy' (this
+   phone's own: nothing is written for it until its row is confirmed) or 'typed' (another phone's or a typed row's card). */
+function migrateBox(b) {
+  delete b.rowLost; delete b.rowUnseen; delete b.wrongRow; delete b.linkTry;
+  if (b.sendTry) { delete b.sendTry.from; delete b.sendTry.cells; delete b.sendTry.later; }
+  if (b.sheetRow && !b.rid && !b.rowState) {
+    if (b.imported) { b.rowState = 'typed'; b.typedKey = typedKeyOf(b.day, b.sentCells || cells(b)); }
+    else b.rowState = 'legacy';
+  }
+}
+/* A card of a row typed by hand (no code): its first photo saved, change or Update attaches it (owner question 3) —
+   only while the row still holds exactly what the card shows and no other row of its day does. Refused: the card says
+   so, and its photos and changes stay on the phone. */
+async function claimTyped(b) {
+  if (!idMode() || !b || b.rowState !== 'typed' || (b.stateInfo || {}).why || !b.sheetRow) return false;
+  const c7 = (b.sentCells || []).slice(0, 7).map(v => String(v ?? ''));
+  let res;
+  try { res = await api('claim', { mode: 'attach', tab: b.tab || S.tabLive, boxId: b.id, day: b.rowDay || b.day, expectCells: c7 }); }
+  catch (e) { if (e.backend && e.code) { await patchBox(b.id, x => { x.stateInfo = { why: 'typed-changed', code: e.code, at: Date.now() }; }); render(); return false; } throw e; }
+  await patchBox(b.id, x => { x.rid = res.stamp; x.rowState = 'ok'; x.sheetRow = +res.row; x.tab = x.tab || S.tabLive; x.accepted = (res.cells || c7).slice(0, 7).map(v => String(v ?? '')); delete x.typedKey; delete x.stateInfo; });
+  render();
+  return true;
+}
+const typedIntent = id => { const b = S.boxes.get(id); if (b && b.rowState === 'typed' && b.sheetRow && idMode() && !(b.stateInfo || {}).why) claimTyped(b).catch(() => {}); };
+/* "Attach to a row…" / "This is its row…": that day's rows with no box code, read fresh. A tap asks first, then a claim
+   puts this box's code on that row — only while it holds exactly the cells shown, and no other row of the day does. */
+async function openAttach(id) {
+  const b = S.boxes.get(id); if (!b) return;
+  if (!idMode()) { notice(WAIT_TEXT, true); return; }
+  S.attach = { id, day: b.day, loading: true, rows: [] }; S.expanded.add(id); render();
+  try {
+    const j = await api('dayRows', { day: b.day }, 20000);
+    if (S.attach && S.attach.id === id) S.attach = { id, day: b.day, tab: j.tab || null, rows: (j.rows || []).filter(r => !r.bid).map(r => ({ row: +r.row, cells: r.cells.slice(0, 7).map(v => String(v ?? '')) })) };
+  } catch (e) { if (S.attach && S.attach.id === id) S.attach = { id, day: b.day, rows: [], error: `The sheet’s rows couldn’t be read: ${e.message}` }; }
+  render();
+}
+async function attachTo(id, row) {
+  const b = S.boxes.get(id), A = S.attach, r = A && A.id === id && (A.rows || []).find(x => +x.row === +row);
+  if (!b || !r) return;
+  if (!confirm(`Attach box #${b.seq} to row ${row} (${rowAt(r.cells)})? Its photos and changes will go to that row.`)) return;
+  let res;
+  try { res = await api('claim', { mode: 'attach', tab: A.tab || b.tab || S.tabLive, boxId: b.id, day: A.day, expectCells: r.cells }); }
+  catch (e) { notice(e.backend && e.code ? claimText(e, row, b) : e.message, true); return; }
+  S.attach = null;
+  await bindTo(b, { rid: res.stamp, row: res.row, cells: (res.cells || r.cells).slice(0, 7), tab: A.tab || b.tab || S.tabLive, day: A.day });
+  notice(`✓ Box #${b.seq} is attached to row ${res.row}.`);
+  render(); syncDay();
+}
+/* "Not this box": this phone's own box gives its code back (release: only while the row holds what the card showed);
+   another phone's card only lets go of it here. Either way the card shows what it was accepted with, and is gone. */
+async function notThisBox(id) {
+  const b = S.boxes.get(id); if (!b || b.rowState !== 'check') return;
+  const si = b.stateInfo || {};
+  if (!b.imported && b.rid) {
+    try { await api('claim', { mode: 'release', tab: b.tab, stamp: b.rid, expectCells: (si.cells || []).slice(0, 7) }); }
+    catch (e) {
+      if (!(e.backend && e.code === 'NO_ROW')) { notice(e.backend && e.code === 'NOT_EXACT' ? `Row ${si.row || b.sheetRow} changed in the sheet since it was shown. Nothing was changed — it is shown again at the next sheet check.` : e.message, true); syncDay(); return; }
+    }
+  }
+  if (b.imported && b.rid) ls.set('goneBids', JSON.stringify([...lsList('goneBids').filter(g => g !== b.rid), b.rid].slice(-500)));   // (that row doesn't come back as a card)
+  await patchBox(id, x => {
+    const acc = (x.accepted || []).slice(0, 7);
+    if (acc.length >= 7) { const row = rowFromCells(acc); if (!isDirty(x)) { x.row = row; x.proof = proofFrom(row); } x.sentCells = cells({ row, day: x.day }); }
+    delete x.rid; x.rowState = 'gone'; x.stateInfo = { why: 'released', at: Date.now(), row: x.sheetRow, cells: acc };
+  });
+  render(); syncDay();
+}
+/* "Keep row N" (its code is on two rows): the row shown keeps it, the others lose it; the next sheet check binds it. */
+async function keepRow(id, row) {
+  const b = S.boxes.get(id), r = b && ((b.stateInfo || {}).rows || []).find(x => +x.row === +row);
+  if (!b || !r || !r.cells || !b.rid) return;
+  try { await api('claim', { mode: 'keep', tab: b.tab, stamp: b.rid, keepRow: row, expectCells: r.cells.slice(0, 7) }); }
+  catch (e) { notice(e.backend && e.code === 'NOT_EXACT' ? `Row ${row} changed in the sheet since it was shown. Nothing was changed — check the rows again.` : e.message, true); return; }
+  await patchBox(id, x => { x.sheetRow = +row; });
+  LOCATED.delete(id);
+  notice(`✓ Row ${row} keeps box #${b.seq}’s code.`); syncDay();
+}
+/* Into box-code mode (a ping or sheet check says v11 with codes): this phone's boxes sent before codes with a real
+   tracking number find their row by it — exactly as this phone wrote it, once (claim byTracking). The rest wait for a
+   tap ("This is its row…"). Then the photos waiting go. */
+let idModeBusy = false;
+async function onIdMode() {
+  if (idModeBusy || !idMode()) return;
+  idModeBusy = true;
+  try {
+    for (const b0 of allBoxes().filter(x => !x.imported && x.rowState === 'legacy' && x.sheetRow && Array.isArray(x.wrote) && strongTrk(x.wrote[1]) && !x.claimTried && ownTab(x))) {
+      await patchBox(b0.id, x => { x.claimTried = Date.now(); });
+      const b = S.boxes.get(b0.id);
+      try { const res = await api('claim', { mode: 'byTracking', tab: b.tab, boxId: b.id, expectCells: b.wrote }); await bindTo(b, { rid: res.stamp, row: res.row, cells: (res.cells || b.wrote).slice(0, 7), tab: b.tab, day: b.day }); }
+      catch (e) { if (!e.backend) { await patchBox(b0.id, x => { delete x.claimTried; }); break; } }   // (no answer: tried again next time)
+    }
+  } finally { idModeBusy = false; }
+  retryLinks(true); render();
+}
+/* WAIT mode with something waiting: the backend is asked every 5 minutes whether box codes are on now. */
+let waitPingAt = 0;
+function waitPing(force) {
+  if (!S.ready || !S.cfg.url || !S.cfg.token || idMode() || (!force && document.hidden)) return;
+  if (!force && (!allBoxes().some(b => b.sheetRow && waits(b)) || Date.now() - waitPingAt < 300000)) return;
+  waitPingAt = Date.now();
+  api('ping').then(j => { idsSeen(j); tabSeen(j); }).catch(() => {});
+}
+setInterval(waitPing, 30000);
 /* ================= boot ================= */
 (async () => {
   render();                                            // draw immediately; saved boxes fill in a moment later
@@ -4072,7 +4269,7 @@ function oneCopy() {
     const [photos, boxes] = await Promise.all([allPhotosMeta(), allBoxesDb()]);
     bootPhotos = photos;
     for (const p of photos) S.photos.set(p.id, p);
-    for (const b of boxes) { if (b.status === 'reading' || b.status === 'queued') { b.status = 'new'; S.resume = (S.resume || []).concat(b); } S.boxes.set(b.id, b); }
+    for (const b of boxes) { if (b.status === 'reading' || b.status === 'queued') { b.status = 'new'; S.resume = (S.resume || []).concat(b); } migrateBox(b); S.boxes.set(b.id, b); }
     // a Drive id the photo's own record couldn't take (phone full) is on its box (noteDriveIds) — not one whose link
     // leaves the row (the photo was moved away and back)
     for (const b of boxes) if (b.driveIds) for (const id of b.photos || []) { const p = S.photos.get(id), fid = b.driveIds[id]; if (p && fid && !p.driveId && !(b.dropLinks || []).includes(fid)) p.driveId = fid; }
@@ -4115,7 +4312,7 @@ function oneCopy() {
   tabShow();
   if (S.cfg.url && S.cfg.token) {
     api('ping').then(async j => {
-      S.bv = +j.v || 1; S.bvLive = true; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv));
+      idsSeen(j);                                       // the version, and whether box codes are on (WAIT mode if not)
       tabSeen(j);                                       // refresh old cached phones after a backend deployment
       readWaiting();                                    // reads that failed offline (or were cut off on a box in the sheet) go again
       // Boxes saved by an older app or backend: noted once, each inside its write lock on the box as it is then (a photo

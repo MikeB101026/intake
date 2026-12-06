@@ -1,7 +1,7 @@
 // R2: two phones, one sheet. A photo save must never lose the row's other links: phone B's photo on phone A's box ends up
 // in AV–BJ beside A's, whatever B's last sync saw. (v38 against backend v10, which rewrote AV–BJ with exactly what was
-// sent. v40 needs backend v11, which adds the photos sent to the row's links and says which Drive file each one is: the
-// fake below does the same, so B only sends its own photo.)
+// sent. v40 needs backend v11, which adds the photos sent to the row's links and says which Drive file each one is:
+// backend/Code.gs itself here (box codes on), so B only sends its own photo, by A's box code.)
 //  1) Phone A sends box #1 (label + 2 contents); its photo save is still under way when B's sync shows the row (no
 //     links yet). A's save lands, and before B's next sync B's operator adds a photo to that card (+ Camera, DONE).
 //     AV–BJ must link A's 3 and B's 1 (v38 wrote B's photo only: A's 3 lost their links).
@@ -14,20 +14,9 @@ const G = require('./lib_g2.js'), L = G.L;
 const NAME = 'r_R2_stale_links';
 const PORT = +process.env.PORT || 10200;
 (async () => {
-  const ctl = {}, gates = {}, offB = new Set(), v10 = G.makeBackend2(ctl), avbj = new Map();
-  // backend v11 (Code.gs savePhotos_): new links are added after the row's links, at most 15; each photo's Drive id is returned
-  const base = async (op, body, calls) => {
-    const r = await v10(op, body, calls);
-    if (op === 'ping' && r && typeof r === 'object') return Object.assign({}, r, { v: 11 });
-    if (op !== 'photos' || !r || !Array.isArray(r.links) || !r.links.length) return r;
-    const row = ctl.sheet.rows.find(x => x.row === +body.row);
-    const mine = r.links.map(l => ({ id: /\/d\/([^/]+)/.exec(l.url)[1], label: l.label })), prev = avbj.get(+body.row) || [];
-    const all = [...prev, ...mine.filter(m => !prev.some(p => p.id === m.id))].slice(0, 15);
-    avbj.set(+body.row, all); if (row) row.pics = all;
-    return Object.assign({}, r, { saved: mine.map((m, i) => ({ label: m.label, id: m.id, url: r.links[i].url })) });
-  };
+  const ctl = { v: 11 }, gates = {}, offB = new Set(), base = G.makeBackend2(ctl);   // (backend/Code.gs, both phones one sheet)
   const hold = row => { let open; gates[row] = { p: new Promise(r => { open = r; }), open: () => { delete gates[row]; open(); } }; };
-  const forA = async (op, body, calls) => { if (op === 'photos' && gates[+body.row]) await gates[+body.row].p; return base(op, body, calls); };
+  const forA = async (op, body, calls) => { if (op === 'photosId' && gates[+body.row]) await gates[+body.row].p; return base(op, body, calls); };
   const forB = async (op, body, calls) => offB.has(op) ? 'ABORT' : base(op, body, calls);
   const repo = process.env.REPO || require('path').resolve(__dirname, '..');
   const A = await start({ repo, port: PORT, backend: forA });
@@ -75,7 +64,7 @@ const PORT = +process.env.PORT || 10200;
     if (linked(101) !== '?,C,D,L2') fail(`2) row 101 links ${linked(101)} (expected A's 3 and B's photo)`);
     // 3) B's save fails while A's is under way; A's lands; B's 30-s sync retries
     await aSends(['L3', 'E', 'F'], 102);
-    offB.add('photos'); offB.add('photoGet');
+    offB.add('photosId'); offB.add('photoGet');
     const c = await bShoots(102);
     await L.waitFor(B, `!!S.boxes.get(${JSON.stringify(c)}).linkError`, 60000); await G.idle(B, 60000);
     offB.clear();

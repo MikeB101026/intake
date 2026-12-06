@@ -7,7 +7,7 @@ const NAME = 'v40_rows_edit_retry';
   let ok = true, why = '', t;
   const fail = m => { ok = false; why += m + '; '; };
   try {
-    const ctl = { start: 99 };
+    const ctl = { start: 99, v: 11 };                // (backend v11 with box codes: Code.gs itself)
     t = await G.begin(ctl);
     await G.setLs(t, { autoSend: '0', nextRowSeen: '100' });
     await G.seed(t, [G.readyBox({ id: 'a', seq: 1, row: { customer: 'ANNA LEE', tracking: 'TBA111111111111' } }),

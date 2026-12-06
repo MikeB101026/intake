@@ -1,78 +1,62 @@
-// ROWS (recheck 4, items 19 and 20): a device's log tab changes (moved from the main log to MARC, or MARC to another
-// person's log, in Linked devices).
-//  1) "Where the sheet ended" kept from the main log (row 8481) on a phone now writing to MARC (ends at 1270): a send's
-//     answer is lost; the retry must find its row (1271) and write nothing again (v40 before: every MARC row was below
-//     that old 8481, so a tracking with no number was written twice).
-//  2) A box sent to MARC, its photos not saved yet, then the device moved to KEVIN's log, which has a row of the same
-//     customer at the same number: the box keeps its own cells (it never binds to KEVIN's row), no photo save and no
-//     Update goes to that row; a box whose MARC send got no answer is held, never written into KEVIN's log.
-// (v40 before: boxes and tries didn't know their tab — the box took KEVIN's row over, its photos and Update went there.)
-const G = require('./lib_g4.js'), L = G.L;
+// ROWS (recheck 4 items 19 and 20; box codes, v40 fix 8): a device's log tab changes (Linked devices, from another phone).
+//  1) a phone on MARC's small log (its rows end near 20, the main log's near 100): a send's answer is lost; Send again
+//     gets its row back by its code (again) — never written twice (recheck 4 item 20: a number kept from the main log).
+//  2) a box sent to the main log (photos waiting), then the device moved to MARC: the box's row is in the other log —
+//     OTHER LOG: no photo save, no Update, no write in either log (recheck 4 item 19).
+//  3) a box whose append reached the main log with its answer lost, then the device moved to MARC: Send again names it a
+//     retry; the backend finds its code in the main log (elsewhere) and writes nothing in MARC; the card says where.
+//  4) a box sent to MARC, then the device moved to KEVIN's log, which has a row of the same customer at the same number:
+//     the box keeps its own cells — it never binds to KEVIN's row — and nothing is written.
+const I = require('./lib_ids.js'), { G } = I;
 const NAME = 'v40_rows_tabs';
-// lib_g4's backend, answering with ctl.tabName as the device's tab
-function tabbed(ctl) {
-  const base = G.makeBackend4(ctl);
-  return async (op, body, calls) => {
-    const r = await base(op, body, calls);
-    if (r && typeof r === 'object' && (r.tab || op === 'ping' || op === 'dayRows')) return Object.assign({}, r, { tab: ctl.tabName }, op === 'ping' ? { mainTab: 'MAIN LOG (MBS)', tabs: true } : {});
-    return r;
-  };
-}
 (async () => {
-  let ok = true, why = '';
+  let ok = true, why = '', T;
   const fail = m => { ok = false; why += m + '; '; };
-  const day = G.today();
-  // 1)
-  let t;
   try {
-    const ctl = { start: 1270, tabName: 'MARC' };
-    t = await G.begin(ctl, { backend: tabbed(ctl) });
-    const v = G.readyBox({ id: 'v', seq: 1, row: { customer: 'KAY MOSS', tracking: 'DELIVERED BY ACME FURNITURE', weight: '20' } });
-    await G.setLs(t, { autoSend: '0', nextRowSeen: '8481' });
-    await G.seed(t, [v]);
-    ctl.lose.append = 1;                                 // written, the answer lost
-    await t.ev('planSend([S.boxes.get("v")]).then(() => 1)'); await G.idle(t);
-    if ((await G.box(t, 'v')).sheetRow) throw new Error('1) setup: the answer wasn\'t lost');
-    await t.ev('planSend([S.boxes.get("v")]).then(() => 1)'); await G.idle(t);
-    const rows = G.rowsWith(ctl, v.row.tracking), b = await G.box(t, 'v');
-    if (JSON.stringify(rows) !== '[1271]') fail('1) KAY MOSS on rows ' + JSON.stringify(rows) + ' (written twice)');
-    if (b.sheetRow !== 1271) fail('1) the box is at row ' + b.sheetRow);
-    if (G.pageErrors(t).length) fail('1) page errors ' + JSON.stringify(G.pageErrors(t)));
-  } catch (e) { fail('1) exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
-  finally { if (t) await t.close(); t = null; }
-  // 2)
-  try {
-    const ctl = { start: 1254, tabName: 'MARC', fail: ['photos'] };
-    t = await G.begin(ctl, { backend: tabbed(ctl) });
-    const m5 = G.readyBox({ id: 'm5', seq: 5, row: { customer: 'ACME CO', tracking: '1Z999AA10123456701', weight: '12', contents: 'DESK (1 TOTAL)' } });
-    const v9 = G.readyBox({ id: 'v9', seq: 9, row: { customer: 'LIZ PARK', tracking: 'DELIVERED BY ACME FURNITURE', weight: '30' } });
-    await G.setLs(t, { autoSend: '0', nextRowSeen: '1255' });
-    await G.seed(t, [m5, v9]);
-    await t.ev('planSend([S.boxes.get("m5")]).then(() => 1)'); await G.idle(t);
-    if ((await G.box(t, 'm5')).sheetRow !== 1255) throw new Error('2) setup: m5 not at 1255: ' + JSON.stringify(ctl.writes));
-    ctl.lose.append = 1;
-    await t.ev('planSend([S.boxes.get("v9")]).then(() => 1)'); await G.idle(t);   // v9's row goes into MARC, the answer is lost
-    // the device is moved to KEVIN's log: its row 1255 is today's, same customer, another number
-    ctl.tabName = 'KEVIN';
-    const marc = ctl.sheet;
-    ctl.sheet = new Map([[1255, G.sheetRow(day, ['ACME CO', '1Z999AA10123456702', '1', '40', 'AMAZON', 'NO INVOICE', 'TABLE (1 TOTAL)'], [])]]);
-    const kevin0 = JSON.stringify(ctl.sheet.get(1255));
-    await t.ev('syncDay()'); await G.idle(t);
-    const b = await G.box(t, 'm5');
-    if (b.row.tracking !== '1Z999AA10123456701' || b.row.weight !== '12') fail(`2) m5 took KEVIN's row: ${b.row.tracking} / ${b.row.weight}`);
-    ctl.fail = []; const ops0 = ctl.ops.length, ups0 = ctl.uploads.length, w0 = ctl.writes.length;
-    await t.ev('patchBox("m5", x => linkFresh(x)).then(() => { retryLinks(true); return 1; })'); await G.idle(t);
-    if (ctl.uploads.slice(ups0).length || (ctl.sheet.get(1255).pics || []).length) fail('2) m5\'s photos went into KEVIN\'s row 1255');
-    await t.ev('patchBox("m5", x => { x.row.weight = "13"; x.edited.weight = true; }).then(() => updateRows("m5")).then(() => 1)'); await G.idle(t);
-    if (ctl.writes.slice(w0).some(w => w.op === 'update')) fail('2) Update wrote KEVIN\'s row 1255');
-    if (JSON.stringify(ctl.sheet.get(1255)) !== kevin0) fail('2) KEVIN\'s row changed: ' + JSON.stringify(ctl.sheet.get(1255)));
-    // v9's lost MARC send: automatic sending never writes it into KEVIN's log
-    await t.ev('planSend([S.boxes.get("v9")], true).then(() => 1)'); await G.idle(t);
-    if (ctl.writes.slice(w0).some(w => w.op === 'append')) fail('2) v9 written into KEVIN\'s log: ' + JSON.stringify(ctl.writes.slice(w0)));
-    if ((await G.box(t, 'v9')).sheetRow) fail('2) v9 marked sent in KEVIN\'s log');
-    if (![...marc.values()].some(r => r.cells[0] === 'LIZ PARK')) fail('2) setup: v9 never reached MARC');
-    if (G.pageErrors(t).length) fail('2) page errors ' + JSON.stringify(G.pageErrors(t)));
-  } catch (e) { fail('2) exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
-  finally { if (t) await t.close(); }
-  L.report(NAME, ok, why);
+    T = await I.open({ device: 'MARC', props: { LOGS: 'MARC|KEVIN', 'NEXT_ROW:MARC': '20' } });
+    const marc = T.be.ss.getSheetByName('MARC'), kevin = T.be.ss.getSheetByName('KEVIN'), main = T.sh;
+    I.G6.sepRow(marc, 19, T.day);
+    const move = tab => T.be.call({ op: 'setTab', id: T.dev.id, tab });
+    // 1) MARC, a lost answer, Send again
+    await G.seed(T.t, [G.readyBox({ id: 'marcbox1', row: { customer: 'MIA', tracking: 'DELIVERED BY VENDOR', weight: '2', shipper: 'UPS', contents: 'M (1 TOTAL)' } })]);
+    T.ctl.lose = { append: 1 };
+    await T.t.ev('planSend([S.boxes.get("marcbox1")]).then(() => 1)'); await G.idle(T.t, 60000);
+    await T.t.ev('planSend([S.boxes.get("marcbox1")]).then(() => 1)'); await G.idle(T.t, 60000);
+    const m1 = await I.st(T.t, 'marcbox1'), mr = marc.findRows(x => x[0] === 'MIA');
+    if (mr.length !== 1 || m1.row !== mr[0] || m1.state !== 'ok') fail('1) ' + JSON.stringify({ rows: mr, row: m1.row, state: m1.state }));
+    // 2) and 3): the device on the main log first
+    move('MAIN LOG (MBS)'); await T.t.ev('waitPing(true), syncDay().then(() => 1)'); await G.idle(T.t, 60000);
+    await I.sync(T);
+    const r2 = await I.sendBoxes(T, [{ id: 'mainbox2', row: { customer: 'NOEL', tracking: 'DELIVERED BY ACME', weight: '3', contents: 'N (1 TOTAL)' } }], { holdPhotos: true });
+    await G.seed(T.t, [G.readyBox({ id: 'mainbox3', seq: 3, row: { customer: 'OTTO', tracking: 'DELIVERED BY CARGO', weight: '4', shipper: 'UPS', contents: 'O (1 TOTAL)' } })]);
+    T.ctl.lose = { append: 1 };
+    await T.t.ev('planSend([S.boxes.get("mainbox3")]).then(() => 1)'); await G.idle(T.t, 60000);
+    if (!r2.mainbox2 || main.findRows(x => x[0] === 'OTTO').length !== 1) throw new Error('setup 2/3: ' + JSON.stringify(r2));
+    move('MARC');
+    await I.sync(T);
+    const before = [main, marc].map(sh => JSON.stringify([...sh.rows].map(([k, m]) => [k, [...m]]))), w0 = I.mark(T);
+    await T.t.ev('patchBox("mainbox2", x => { x.row.weight = "5"; x.edited.weight = true; x.photosLinked = false; x.savedIds = []; }).then(() => updateRows("mainbox2")).then(() => 1)'); await G.idle(T.t, 60000);   // (a change and a photo of its own wait)
+    await I.save(T);
+    const b2 = await I.st(T.t, 'mainbox2');
+    if (b2.state !== 'otherlog' || b2.linked) fail('2) ' + JSON.stringify({ state: b2.state, linked: b2.linked }));
+    if (!/Its row is in MAIN LOG \(MBS\); this phone now logs into MARC\. Nothing is written for it from here\./.test(await I.cardText(T.t, 'mainbox2'))) fail('2) card: ' + (await I.cardText(T.t, 'mainbox2')).slice(0, 300));
+    await T.t.ev('planSend([S.boxes.get("mainbox3")]).then(() => 1)'); await G.idle(T.t, 60000);
+    const b3 = await I.st(T.t, 'mainbox3');
+    if (b3.state !== 'otherlog' || marc.findRows(x => x[0] === 'OTTO').length) fail('3) ' + JSON.stringify({ state: b3.state, marc: marc.findRows(x => x[0] === 'OTTO') }));
+    const after = [main, marc].map(sh => JSON.stringify([...sh.rows].map(([k, m]) => [k, [...m]])));
+    if (after[0] !== before[0] || after[1] !== before[1]) fail('2/3) a log changed: ' + JSON.stringify(I.writes(T, w0).map(x => [x.op, x.tab])));
+    // 4) MARC → KEVIN: KEVIN's row of the same customer at the box's number
+    const n1 = m1.row;
+    I.G6.sepRow(kevin, n1 - 1, T.day); I.G6.boxRow(kevin, n1, T.day, ['MIA', 'DELIVERED BY VENDOR', '1', '9', 'UPS', 'NO INVOICE', 'KEVIN THING (1 TOTAL)']);
+    await T.t.ev('patchBox("marcbox1", x => { x.photosLinked = false; x.savedIds = []; }).then(() => 1)');
+    move('KEVIN');
+    const kv = I.snap(kevin, n1);
+    await I.settle(T);
+    const b4 = await I.st(T.t, 'marcbox1');
+    if (b4.w !== '2' || b4.state !== 'otherlog' || I.snap(kevin, n1) !== kv) fail('4) ' + JSON.stringify({ w: b4.w, state: b4.state }));
+    if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
+    if (G.pageErrors(T.t).length) fail('page errors ' + JSON.stringify(G.pageErrors(T.t)));
+  } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
+  finally { if (T) await T.t.close(); }
+  I.report(NAME, ok, why);
 })();

@@ -1,62 +1,41 @@
-// F10: today's rows are JOHN (107), MARY (108, photos not saved yet) and PETER (109); KAY's card (110) was deleted on
-// this phone. Someone deletes an old row above them in the sheet, so every row moves up one. Each card must follow its
-// tracking to its row: no card takes its neighbour's data, no row comes back as an extra card, KAY's stays hidden, and
-// MARY's photos go to MARY's row (v37: by row number — JOHN's card turned into MARY, MARY's into PETER, JOHN came back
-// as a new card, and MARY's photos replaced PETER's links). Then a row is inserted above them: nothing is flagged
-// "Not in sheet" (v37 flagged the day's first box).
-const G = require('./lib_g4.js'), L = G.L;
+// F10 (box codes, v40 fix 8): today's rows are JOHN, MARY (photos not saved yet), PETER and KAY; KAY's card was deleted on
+// this phone. Someone deletes an old row above them, so every row moves up one. Each card follows its row by its code:
+// no card takes its neighbour's data, no row comes back as an extra card, KAY stays hidden (its code noted when its
+// card was deleted), and MARY's photos go to MARY's row. Then a row is inserted above them: nothing is "Not in sheet".
+// (v37: by row number — JOHN's card turned into MARY, MARY's photos replaced PETER's links, JOHN came back as a card.)
+const I = require('./lib_ids.js'), { G } = I;
 const NAME = 'g4_row_shift';
 (async () => {
-  const ctl = { start: 110 };
-  const t = await G.begin(ctl);
-  let ok = true, why = '';
+  let ok = true, why = '', T;
   const fail = m => { ok = false; why += m + '; '; };
   try {
-    const day = G.today(), who = { j: ['JOHN SMITH', 'TBA111111111111', 107], m: ['MARY JONES', 'TBA222222222222', 108], p: ['PETER PAN', 'TBA333333333333', 109], k: ['KAY MOSS', 'TBA444444444444', 110] };
-    const pics = id => [{ id: id.toUpperCase() + 'LINKEDPHOTOxxxxxxxxxxxx', label: 'LABEL 1' }];
-    ctl.sheet.set(100, G.sheetRow(G.daysAgo(3), ['OLD DUPLICATE', 'TBA999999999999', '1', '1', 'AMAZON', 'NO INVOICE', ''], []));
-    const bx = [];
-    let seq = 0;
-    for (const [id, [customer, tracking, row]] of Object.entries(who)) {
-      const b = G.G2.sentBox({ id, seq: ++seq, sheetRow: row, row: { customer, tracking, weight: String(seq + 3) }, photosLinked: id !== 'm' });
-      if (id === 'm') Object.assign(b, { linkError: 'No connection to the backend. Check your signal and try again.', linkErrAt: Date.now() });
-      bx.push(b);
-      ctl.sheet.set(row, G.sheetRow(day, b.sentCells.slice(0, 7), id === 'm' ? [] : pics(id)));
+    T = await I.open();
+    I.G6.boxRow(T.sh, 100, G.daysAgo(3), ['OLD ROW', 'TBA999999999999', '1', '1', 'AMAZON', 'NO INVOICE', 'X (1 TOTAL)']); T.be.props.set('NEXT_ROW', '101');
+    const r = await I.sendBoxes(T, [{ id: 'john', row: { customer: 'JOHN SMITH', tracking: 'TBA111111111111', weight: '4', contents: 'A (1 TOTAL)' } },
+      { id: 'mary', row: { customer: 'MARY JONES', tracking: 'TBA222222222222', weight: '7', contents: 'B (1 TOTAL)' } },
+      { id: 'peter', row: { customer: 'PETER PAN', tracking: 'TBA333333333333', weight: '9', contents: 'C (1 TOTAL)' } },
+      { id: 'kaym', row: { customer: 'KAY MOSS', tracking: 'TBA444444444444', weight: '2', contents: 'D (1 TOTAL)' } }], { holdPhotos: true });
+    await I.hold(T, true);
+    await T.t.ev('deleteBox("kaym").then(() => 1)');
+    await T.t.ev('Promise.all(["john", "peter"].map(id => patchBox(id, x => { x.photosLinked = true; }))).then(() => 1)');   // (only MARY's photos wait)
+    T.sh.deleteRows(100, 1);
+    const peterRow = I.snap(T.sh, r.peter - 1);
+    await I.hold(T, false);
+    await I.settle(T);
+    for (const [id, c] of [['john', 'JOHN SMITH'], ['mary', 'MARY JONES'], ['peter', 'PETER PAN']]) {
+      const b = await I.st(T.t, id);
+      if (b.row !== r[id] - 1 || b.c !== c || b.state !== 'ok') fail(`${id}: ${JSON.stringify({ row: b.row, c: b.c, state: b.state })}`);
     }
-    ctl.fail = ['photos'];                             // MARY's photos can't be saved yet
-    await G.setLs(t, { autoSend: '0', nextRowSeen: '111' });
-    await G.seed(t, bx);
-    await G.idle(t);
-    await t.ev('deleteBox("k")'); await G.idle(t);
-    // the office deletes the old row 100: every row below moves up one
-    G.deleteRow(ctl, 100);
-    await t.ev('syncDay()'); await G.idle(t);
-    const all = await G.boxes(t), by = id => all.find(b => b.id === id);
-    for (const id of ['j', 'm', 'p']) {
-      const b = by(id), [customer, , row] = who[id];
-      if (b.customer !== customer) fail(`card ${id} now shows ${b.customer}`);
-      if (b.sheetRow !== row - 1) fail(`card ${id} (${customer}) points at row ${b.sheetRow}, its row is ${row - 1}`);
-    }
-    const extra = all.filter(b => b.imported);
-    if (extra.length) fail('extra cards: ' + extra.map(b => `#${b.seq} ${b.customer} row ${b.sheetRow}`).join(', '));
-    // MARY's photos are saved now
-    ctl.fail = [];
-    await t.ev('unlinked().forEach(b => { delete b.linkError; queueLinks(b.id); }), 1');
-    await G.idle(t);
-    if (!ctl.uploads.some(u => u.row === 107) || ctl.sheet.get(107).cells[0] !== 'MARY JONES') fail('MARY\'s photos not saved to her row 107: ' + JSON.stringify(ctl.uploads));
-    if (JSON.stringify(ctl.sheet.get(108).pics) !== JSON.stringify(pics('p'))) fail('PETER\'s links (row 108) replaced');
-    // a row is inserted above them: every row moves down one
-    G.insertRow(ctl, 101, null);
-    await t.ev('syncDay()'); await G.idle(t);
-    const all2 = await G.boxes(t);
-    for (const id of ['j', 'm', 'p']) {
-      const b = all2.find(x => x.id === id), [customer, , row] = who[id];
-      if (b.wrongRow || b.view === 'wrong') fail(`card ${id} flagged "Not in sheet" after the insert`);
-      if (b.customer !== customer || b.sheetRow !== row) fail(`after the insert card ${id} shows ${b.customer} at row ${b.sheetRow}`);
-    }
-    if (all2.some(b => b.imported)) fail('extra cards after the insert');
-    if (G.pageErrors(t).length) fail('page errors ' + JSON.stringify(G.pageErrors(t)));
-  } catch (e) { fail('exception ' + String(e.message).split('\n')[0]); }
-  finally { await t.close(); }
-  L.report(NAME, ok, why);
+    const cs = await I.cards(T.t, T.day);
+    if (cs.length !== 3) fail('cards: ' + JSON.stringify(cs.map(x => [x.c, x.row])));
+    const m = await I.st(T.t, 'mary');
+    if (!m.linked || I.linksAt(T.sh, r.mary - 1).length !== 2 || I.snap(T.sh, r.peter - 1) !== peterRow) fail('MARY\'s photos: ' + JSON.stringify({ linked: m.linked, links: I.linksAt(T.sh, r.mary - 1) }));
+    T.sh.insertRowsBefore(100, 1);
+    await I.settle(T);
+    for (const id of ['john', 'mary', 'peter']) { const b = await I.st(T.t, id); if (b.view === 'wrong' || b.state !== 'ok' || b.row !== r[id]) fail(`${id} after the insert: ${JSON.stringify({ view: b.view, state: b.state, row: b.row })}`); }
+    if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
+    if (G.pageErrors(T.t).length) fail('page errors ' + JSON.stringify(G.pageErrors(T.t)));
+  } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
+  finally { if (T) await T.t.close(); }
+  I.report(NAME, ok, why);
 })();

@@ -5,7 +5,7 @@ const NAME = 'r_R6_imported_note';
 const PORT = +process.env.PORT || 10620;
 (async () => {
   L.LABELS.L1 = { customer: 'JOHN SMTIH', tracking: 'TBA111111111111', weight: '4' };   // what Claude reads off the label
-  const ctl = { start: 149 };
+  const ctl = { start: 149, v: 11 };                  // (Update needs backend v11 with box codes: Code.gs itself)
   const t = await G.start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), port: PORT, backend: makeBackend5(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
@@ -17,7 +17,7 @@ const PORT = +process.env.PORT || 10620;
       const fid = `R6Tx${i}xxxxxxxxxxxxxxxxxxxxxxx`, lab = /^L/.test(s) ? 'LABEL 1' : `INSIDE ${i}`;
       ctl.drive.set(fid, { b64: (await L.jpeg(t.page, s)).toString('base64'), label: lab }); pics.push({ id: fid, label: lab });
     }
-    ctl.sheet.set(150, G.sheetRow(G.today(), ['JOHN SMITH', 'TBA111111111111', '1', '4', 'AMAZON', 'NO INVOICE', 'ALPHA SHOE (1 TOTAL)'], pics));
+    ctl.sheet.set(150, G.sheetRow(G.today(), ['JOHN SMITH', 'TBA111111111111', '1', '4', 'AMAZON', 'NO INVOICE', 'ALPHA SHOE (1 TOTAL)'], pics, 'phonetwobox1.beef'));   // (another phone's box: its code)
     await t.ev('syncDay()'); await G.idle(t);
     const id = await t.ev(`(allBoxes().find(b => b.imported) || {}).id`);
     if (!id) throw new Error('setup: no imported card');

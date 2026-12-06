@@ -7,7 +7,7 @@ const FOLDER = '1LVsQwAzpHMGiKzrJL0Cw1Q-l9LkalZ-w', COL = 48;
 const v10src = () => cp.execFileSync('git', ['-C', path.resolve(__dirname, '..'), 'show', '258f790:backend/Code.gs'], { encoding: 'utf8' });
 // → { t, be, ctl }: ctl.ops / ctl.bodies (every request), ctl.hook(op, body) (awaited first; 'ABORT' loses it)
 async function boot({ v10 = false, day = G.today(), port, props } = {}) {
-  const be = G6.loadBackend(Object.assign(v10 ? { src: v10src() } : {}, { props: Object.assign({ NEXT_ROW: '120', LAST_SEP: JSON.stringify({ row: 99, day }) }, props || {}) }));
+  const be = G6.loadBackend(Object.assign(v10 ? { src: v10src() } : {}, { props: Object.assign({ NEXT_ROW: '120', LAST_SEP: JSON.stringify({ row: 99, day }) }, v10 ? {} : { ID_READY: '1' }, props || {}) }));   // (v11: box codes on)
   G6.sepRow(be.sh, 99, day);
   const ctl = {}, backend = G6.harnessBackend(be, ctl);
   const t = await start({ repo: process.env.REPO || path.resolve(__dirname, '..'), backend, port });
@@ -60,4 +60,12 @@ const stored = (t, store, id) => t.page.evaluate(async ([store, id]) => {
   const v = await new Promise((res, rej) => { const r = d.transaction(store, 'readonly').objectStore(store).get(id); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   d.close(); if (v) delete v.blob; return v || null;
 }, [store, id]);
-module.exports = { G, L, G6, boot, injectP, driveFile, link, rowLinks, linked, shapeOf, hold, newPhoto, stored, FOLDER, COL, v10src };
+// Box codes: a box lib_g2's sentBox seeded as sent by v40 on v11 logs into this backend's main tab, and its row carries
+// its code. → the box (changed in place).
+const TAB = 'MAIN LOG (MBS)';
+function coded(be, b, row = b.sheetRow) {
+  if (b.imported && !b.rid) Object.assign(b, { rid: G.ridFor(b.id, 'another phone'), rowState: 'ok', accepted: (b.sentCells || []).slice(0, 7), rowDay: b.day });   // another phone's box
+  if (b.rid) { b.tab = TAB; if (row) be.sh.set(row, 63, b.rid); }
+  return b;
+}
+module.exports = { coded, TAB, G, L, G6, boot, injectP, driveFile, link, rowLinks, linked, shapeOf, hold, newPhoto, stored, FOLDER, COL, v10src };

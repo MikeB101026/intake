@@ -6,7 +6,7 @@ const { start } = require('./h.js');
 const G = require('./lib_g2.js'), L = G.L;
 const NAME = 'g2_cam_on_sent';
 (async () => {
-  const ctl = {};
+  const ctl = { v: 11 };
   const t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), backend: G.makeBackend2(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
@@ -29,7 +29,8 @@ const NAME = 'g2_cam_on_sent';
     await G.idle(t);
     const b = await G.box(t, id), last = ctl.uploads.filter(u => u.row === row).pop();
     if (during !== 1) fail(`uploads while the camera was still open: ${during - 1}`);
-    if (!last || last.n !== 4 || !last.who.includes('L1') || !last.who.includes('A')) fail('the new shots did not go to Drive with the box: ' + JSON.stringify(ctl.uploads.map(u => u.who)));
+    // backend v11 (v40 saves photos only there): the new shots are added beside the row's links; the earlier ones stay
+    if (!last || last.n !== 2 || last.who.includes('L1') || last.who.includes('A')) fail('the new shots did not go to Drive with the box: ' + JSON.stringify(ctl.uploads.map(u => u.who)));
     if (ctl.uploads.length !== 2) fail('expected one save at DONE, got uploads ' + JSON.stringify(ctl.uploads.map(u => u.n)));
     if (!b.linked || b.n !== 4) fail('box ' + JSON.stringify(b));
     await G.expand(t, id);
@@ -41,9 +42,9 @@ const NAME = 'g2_cam_on_sent';
     await t.page.click('#gearBtn'); await t.page.click('#purgeBtn'); await t.page.click('#purgeBtn');   // v40: "Tap again" confirms
     await L.waitFor(t, '/Deleted/.test(document.querySelector("#storeInfo").textContent)', 10000);
     const left = await t.ev(`JSON.stringify(S.boxes.get(${JSON.stringify(id)}).photos)`).then(JSON.parse);
-    const deleted = before.filter(pid => !left.includes(pid)).length, inDrive = last ? last.n : 0;
+    const deleted = before.filter(pid => !left.includes(pid)).length, inDrive = ctl.uploads.filter(u => u.row === row).reduce((n, u) => n + u.n, 0);
     if (deleted > inDrive) fail(`the purge deleted ${deleted} photos but only ${inDrive} are in Drive`);
-    if (t.errs.length) fail('page errors ' + JSON.stringify(t.errs));
+    if (t.errs.filter(e => !/Failed to load resource/.test(e)).length) fail('page errors ' + JSON.stringify(t.errs));   // (a thumbnail of a photo the purge just deleted)
   } catch (e) { fail('exception ' + e.message); }
   finally { await t.close(); }
   L.report(NAME, ok, why);

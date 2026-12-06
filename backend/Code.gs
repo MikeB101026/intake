@@ -1,6 +1,14 @@
 /**
  * 700 Islands Intake — backend v10 (Google Apps Script web app).
  *
+ * v11 box codes: every row the app writes carries its box's code (its "stamp", <box id>.<device tag>) in the hidden column
+ * ID_COL (default BK, right after the photo links). Every write after the send names that stamp, never a row number:
+ * the backend finds the row by its stamp inside the lock, right before it writes (photosId, updateId, claim). A row moved
+ * by hand (inserted, deleted, dragged, cut and pasted as a whole row, sorted) keeps its stamp; a copied row gives two
+ * rows with one stamp (nothing is written until one is kept); an emptied row or a stamp gone with its row means the box
+ * has no row (nothing is written). The sheet cells only ever pause a write (gate_) or, in a claim, stamp an unstamped
+ * row the operator was shown, exactly as shown. setup() turns box codes on (ID_READY) once column ID_COL is empty.
+ *
  * v10: one log per person. A device is linked to a log (a tab): MAIN LOG (MBS) unless another one from the
  * Script property LOGS (default "MARC") is picked when it is linked; the main access code always writes to
  * MAIN LOG (MBS). append, dupes, dayRows, update and photos all work on the device's own tab; the watch list
@@ -64,15 +72,17 @@ const DEFAULTS = {
   PHOTO_FOLDER_ID: '1LVsQwAzpHMGiKzrJL0Cw1Q-l9LkalZ-w',
   PHOTO_COL: '48',                                     // AV
   LOGS: 'MARC',                                        // other tabs a device can be linked to, '|' between names
+  ID_COL: '63',                                        // BK: each row's box code (hidden; setup() turns it on)
 };
 const PROPS = PropertiesService.getScriptProperties();
 const prop = k => PROPS.getProperty(k) || DEFAULTS[k] || '';
 const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const VERSION = 11;
 
-function doGet() { return out({ ok: true, app: '700 Islands Intake backend', v: VERSION }); }
+function doGet() { idsMemo_ = null; return out({ ok: true, app: '700 Islands Intake backend', v: VERSION, ids: ids_() ? 1 : 0 }); }
 
 function doPost(e) {
+  idsMemo_ = null;                                       // (read again for each request: setup() may have run meanwhile)
   try {
     const req = JSON.parse(e.postData.contents);
     const token = PROPS.getProperty('INTAKE_TOKEN');
@@ -90,7 +100,7 @@ function doPost(e) {
       // The app's "Logs into tab" picker (1 DEC 2026): the logs a new device may be linked to, main first.
       case 'tabs': { const t = tabOf_(who); return out({ tabs: isMain_(t) ? logTabs_() : [t], tab: t, mainTab: mainTab_() }); }
       case 'setTab': return out(setTab_(req, who));
-      case 'ping': return out({ ok: true, v: VERSION, model: model_(), fastModel: fastModel_(), tab: tabOf_(who), mainTab: mainTab_(), tabs: true, logs: logTabs_(), nextRow: +prop(key_('NEXT_ROW', tabOf_(who))), hasKey: !!PROPS.getProperty('ANTHROPIC_API_KEY') });
+      case 'ping': return out({ ok: true, v: VERSION, ids: ids_() ? 1 : 0, model: model_(), fastModel: fastModel_(), tab: tabOf_(who), mainTab: mainTab_(), tabs: true, logs: logTabs_(), nextRow: +prop(key_('NEXT_ROW', tabOf_(who))), hasKey: !!PROPS.getProperty('ANTHROPIC_API_KEY') });
       case 'claude': return out(callClaude_(req));
       case 'warm': return out(warm_(req));
       case 'watch': return out({ names: watchList_() });
@@ -99,6 +109,11 @@ function doPost(e) {
       case 'update': return out(updateRow_(req, who));
       case 'photos': return out(savePhotos_(req, who));
       case 'dayRows': return out(dayRows_(req, who));
+      // Box codes (v11): every write after the send names the box's stamp, never a row number.
+      case 'locate': return out(needIds_(() => locate_(req, who)));
+      case 'photosId': return out(needIds_(() => photosId_(req, who)));
+      case 'updateId': return out(needIds_(() => updateId_(req, who)));
+      case 'claim': return out(needIds_(() => claim_(req, who)));
       case 'photoGet': return out(photoGet_(req));
       case 'printAdd': return out(printAdd_(req, who));
       case 'printTake': return out(printTake_());
@@ -107,7 +122,7 @@ function doPost(e) {
     }
     return out({ error: 'Unknown request.' });
   } catch (err) {
-    return out({ error: String(err && err.message || err) });
+    return out(Object.assign({ error: String(err && err.message || err) }, err && err.info || {}));   // a coded refusal: {code, ...}
   }
 }
 function out(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
@@ -514,11 +529,17 @@ function nextFree_(sh, row, n, stop, tab) {
     (sh.getParent().getRangeByName('WATCH_LIST') ? '.' : ', then name the watch list cells WATCH_LIST (Data → Named ranges).'));
 }
 
-/** Every row logged on one day, from any device or typed by hand (read-only; pages back up to 3,000 rows). */
+/** Every row logged on one day, from any device or typed by hand (read-only; pages back up to 3,000 rows). With box codes
+ *  each row also gives its stamp (bid, '' for none), and the answer says the version and whether codes are on. */
 function dayRows_(req, who) {
   const day = String(req.day || '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('Bad day.');
-  const tab = tabOf_(who), sh = sheetOf_(tab), end = findEnd_(sh, tab), floor = Math.max(2, end.L - 3000);
+  const tab = tabOf_(who), b = dayBlock_(sheetOf_(tab), tab, day), on = ids_();
+  return { rows: b.rows.map(r => on ? r : { row: r.row, cells: r.cells, pics: r.pics }), tab, from: b.from, v: VERSION, ids: on ? 1 : 0 };
+}
+/** A day's block of rows → {rows: [{row, cells: A–H as shown, pics, bid}], from} (bid read only with box codes on). */
+function dayBlock_(sh, tab, day) {
+  const end = findEnd_(sh, tab), floor = Math.max(2, end.L - 3000);
   const to = Math.min(end.L + 50, stopOf_(sh, tab));                     // a few past the end: rows typed without a tracking number
   let from = Math.max(2, end.L - 500), vals = sh.getRange(from, 1, to - from + 1, 8).getDisplayValues();
   // Another person's log: a row's day is the separator above it, and a late box for an earlier day X adds "sep X, its
@@ -544,8 +565,11 @@ function dayRows_(req, who) {
     const rowDay = isMain_(tab) ? dayOf_(r[7]) : (separatorDay || dayOf_(r[7]));
     if (rowDay === day && !freeRow_(r, tab)) hit.push(i);
   });
-  const links = hit.length ? sh.getRange(from + hit[0], +prop('PHOTO_COL'), hit[hit.length - 1] - hit[0] + 1, 15).getFormulas() : [];
-  const rows = hit.map(i => ({ row: from + i, cells: vals[i].slice(0, 8), pics: picsIn_(links[i - hit[0]]) }));
+  const span = hit.length ? hit[hit.length - 1] - hit[0] + 1 : 0;
+  const links = span ? sh.getRange(from + hit[0], idCfg_().photo, span, 15).getFormulas() : [];
+  const bids = span && ids_() ? sh.getRange(from + hit[0], idCol_(), span, 1).getValues() : [];
+  const bidOf = i => bids.length ? String(bids[i - hit[0]][0] == null ? '' : bids[i - hit[0]][0]).trim() : '';
+  const rows = hit.map(i => ({ row: from + i, cells: vals[i].slice(0, 8), pics: picsIn_(links[i - hit[0]]), bid: bidOf(i) }));
   return { rows, tab, from };
 }
 /** The photo links a box's row holds in AV… → [{id, label}] of the Drive files. */
@@ -557,6 +581,246 @@ function picsIn_(formulas) {
   });
   return pics;
 }
+/* ---------------- Box codes (v11) ----------------
+   A row's box code (stamp) is "<box id>.<device tag>" in column ID_COL. Only the backend writes or clears one: it writes
+   one when it appends a row and when a claim succeeds; it clears one on keep and release, on a separator row, and when
+   "Send as a new row" finds the box's old stamp on an emptied row. It is an ordinary cell, so it moves with its row (a
+   whole row inserted, deleted, dragged, cut and pasted, or sorted) and is copied with a copied row (two rows, one code:
+   nothing is written until one is kept). A part of a row moved (A:G only) leaves it behind: the gate catches that. */
+let idsMemo_ = null;
+function idCfg_() {                                    // once per request (doPost resets it): no Properties read per row
+  if (idsMemo_) return idsMemo_;
+  const all = PROPS.getProperties() || {}, get = k => all[k] || DEFAULTS[k] || '';
+  return (idsMemo_ = { ready: get('ID_READY') === '1', col: +get('ID_COL') || 63, photo: +get('PHOTO_COL') || 48 });
+}
+const ids_ = () => idCfg_().ready;
+const idCol_ = () => idCfg_().col;
+const STAMP_RE_ = /^[0-9a-z]{4,40}\.[0-9a-f]{4}$/, BOXID_RE_ = /^[0-9a-z]{4,40}$/;
+/** The device part of a stamp: a device's own code (the main access code: 'main'), so every phone's boxes differ. */
+const devTag_ = who => sha_((who && who.id) || 'main').slice(0, 4);
+const stampOf_ = (boxId, who) => boxId + '.' + devTag_(who);
+const idPart_ = s => String(s).split('.')[0];
+function needIds_(fn) {
+  if (!ids_()) refuse_('NO_IDS', 'Box codes are not set up: run setup() in the script editor.');
+  return fn();
+}
+/** A refusal the app acts on: {error, code, ...extra}. Nothing was written. */
+function refuse_(code, msg, extra) { const e = new Error(msg); e.info = Object.assign({ code }, extra || {}); throw e; }
+/** Column ID_COL from row 2 to the last row the app may write (one read) → trimmed strings; index i is row i + 2. Read it
+ *  again inside the lock right before a write: a row moved by hand meanwhile makes an earlier read wrong. */
+function readIds_(sh, tab) {
+  const last = Math.min(sh.getLastRow(), stopOf_(sh, tab));
+  if (last < 2) return [];
+  return sh.getRange(2, idCol_(), last - 1, 1).getValues().map(r => String(r[0] == null ? '' : r[0]).trim());
+}
+const rowsWith_ = (ids, stamp) => ids.reduce((a, s, i) => (s === stamp ? a.concat(i + 2) : a), []);
+const rowsOfBox_ = (ids, boxId) => ids.reduce((a, s, i) => (s && idPart_(s) === boxId ? a.concat(i + 2) : a), []);
+/** A real tracking number: it alone tells a box's row from its neighbours'. A vendor's name or a freight BOL (pallets of
+ *  one delivery share it) doesn't. */
+const strongTrk_ = t => !!dupKey_(t) && !/^(DELIVERED BY|PICK ?UP BY|PICKED UP)/.test(caps_(t));
+/** Does the row still look like the box the operator last accepted (exp7, A–G)? '' = yes, 'CHECK' = the write waits for a
+ *  tap on the phone. A real tracking number: only the tracking counts (a weight fixed by hand is fine). Otherwise A–G. */
+function gate_(live7, exp7) {
+  if (!Array.isArray(exp7) || exp7.length !== 7) return 'CHECK';
+  if (strongTrk_(exp7[1])) return dupKey_(live7[1]) !== dupKey_(exp7[1]) ? 'CHECK' : '';
+  return live7.slice(0, 7).some((v, i) => cellKey_(v, i) !== cellKey_(exp7[i], i)) ? 'CHECK' : '';
+}
+const exact_ = (a, b) => Array.isArray(b) && b.length === 7 && a.slice(0, 7).every((v, i) => cellKey_(v, i) === cellKey_(b[i], i));
+const empty_ = (row8, tab) => freeRow_(row8, tab);
+function seven_(a, what) {
+  if (!Array.isArray(a) || a.length !== 7) throw new Error('Missing ' + what + '.');
+  return a.map(v => String(v == null ? '' : v));
+}
+const idAt_ = (sh, row) => { const v = sh.getRange(row, idCol_()).getValue(); return String(v == null ? '' : v).trim(); };
+function rowLog_(line) {                               // the last 20 writes a hand insert or delete may have shifted (MOVED)
+  const was = String(PROPS.getProperty('ROWLOG') || '').split('\n').filter(Boolean);
+  PROPS.setProperty('ROWLOG', was.concat(line).slice(-20).join('\n'));
+}
+function moved_(sh, R, stamp, what) {                  // after the write: still the stamp's row? (never prevented, always said)
+  if (idAt_(sh, R) === stamp) return;
+  rowLog_('MOVED ' + stamp + ' ' + R + ' ' + nowText_());
+  refuse_('MOVED', 'A row was inserted or deleted in the sheet at the moment row ' + R + ' was ' + what + '. Check rows ' + Math.max(2, R - 1) + '–' + (R + 1) + ' (File → Version history).', { row: R });
+}
+function tabCheck_(req, who) {
+  const tab = tabOf_(who);
+  if (String(req.tab || '') !== tab) refuse_('OTHER_TAB', 'This box’s row is in ' + (req.tab || 'another log') + ', but this device logs into ' + tab + '. Nothing was written.', { tab });
+  return tab;
+}
+function stampCheck_(stamp) {
+  if (!STAMP_RE_.test(String(stamp || ''))) refuse_('BAD_STAMP', 'This box has no valid box code. Nothing was written.');
+  return String(stamp);
+}
+/** The one row carrying the stamp, read now → its number; none: NO_ROW, two or more: TWO_ROWS. */
+function oneRow_(sh, tab, stamp) {
+  const hit = rowsWith_(readIds_(sh, tab), stamp);
+  if (!hit.length) refuse_('NO_ROW', 'This box’s row is no longer in the sheet (deleted, or its box code was removed). Nothing was written.');
+  if (hit.length > 1) refuse_('TWO_ROWS', 'Rows ' + hit.join(' and ') + ' both carry this box’s code (a row copied in the sheet?). Nothing was written.', { rows: hit });
+  return hit[0];
+}
+/** The day of a row: its column H on the main log, the separator above it in another person's log. */
+const rowDay_ = (sh, tab, row, h) => isMain_(tab) ? dayOf_(h) : ((sepAbove_(sh, row) || {}).day || dayOf_(h));
+
+/** locate {stamps (20 at most), tab}: where each box's row is now → {at: {stamp: [{row, cells, day, empty, linkIds}]}}
+ *  (5 rows at most each). Writes nothing. */
+function locate_(req, who) {
+  const tab = tabCheck_(req, who), sh = sheetOf_(tab), ids = readIds_(sh, tab), col = idCfg_().photo;
+  const stamps = (Array.isArray(req.stamps) ? req.stamps : []).map(String).filter(s => STAMP_RE_.test(s)).slice(0, 20), at = {};
+  stamps.forEach(st => {
+    at[st] = rowsWith_(ids, st).slice(0, 5).map(row => {
+      const v = sh.getRange(row, 1, 1, 8).getDisplayValues()[0];
+      return { row, cells: v.slice(0, 7), day: rowDay_(sh, tab, row, v[7]) || '', empty: empty_(v, tab), linkIds: picsIn_(sh.getRange(row, col, 1, 15).getFormulas()[0]).map(p => p.id) };
+    });
+  });
+  return { at, tab };
+}
+
+/** photosId {stamp, tab, row (a hint for messages only), expect: A–G accepted, photos: [{label, photoId, name, b64}], keep:
+ *  [{id, label}] (Drive files the box has already), drop: [driveId]}: the photos go to Drive (one already there by its name
+ *  is reused, so a retry makes no new file), then their links go into the row that carries the stamp, found inside the
+ *  lock right before the write, beside the links already there. → {ok, row, saved, links, dropped, missing, linkIds}. */
+function photosId_(req, who) {
+  const tab = tabCheck_(req, who), stamp = stampCheck_(req.stamp), sh = sheetOf_(tab);
+  const expect = seven_(req.expect, 'the cells this box was accepted with');
+  const photos = Array.isArray(req.photos) ? req.photos : [];
+  const keep = (Array.isArray(req.keep) ? req.keep : []).filter(k => k && /^[\w-]{10,}$/.test(String(k.id)));
+  const drop = (Array.isArray(req.drop) ? req.drop : []).map(String).filter(id => /^[\w-]{10,}$/.test(id));
+  oneRow_(sh, tab, stamp);                             // no row, or two: nothing is uploaded
+  const folderId = prop('PHOTO_FOLDER_ID'), folder = DriveApp.getFolderById(folderId);
+  const saved = photos.map(p => {
+    const name = String(p.name || 'photo.jpg');
+    const found = p.photoId ? folder.getFilesByName(name) : { hasNext: () => false };
+    let file = null;
+    while (found.hasNext()) { const candidate = found.next(); if (!candidate.isTrashed()) { file = candidate; break; } }
+    if (!file) file = folder.createFile(Utilities.newBlob(Utilities.base64Decode(p.b64), 'image/jpeg', name));
+    return { label: p.label, id: file.getId(), url: file.getUrl() };
+  });
+  const missing = [], kept = [];                       // files the box had already: only ones in the photo folder
+  keep.forEach(k => {
+    try {
+      const f = DriveApp.getFileById(String(k.id)), parents = f.getParents();
+      let inFolder = false;
+      while (parents.hasNext()) if (parents.next().getId() === folderId) inFolder = true;
+      if (inFolder && !f.isTrashed()) kept.push({ label: String(k.label || ''), id: f.getId(), url: f.getUrl() }); else missing.push(String(k.id));
+    } catch (e) { missing.push(String(k.id)); }
+  });
+  const links = kept.concat(saved).slice(0, 15), col = idCfg_().photo;
+  return withLock_(() => {
+    const R = oneRow_(sh, tab, stamp), live = sh.getRange(R, 1, 1, 8).getDisplayValues()[0];
+    if (empty_(live, tab)) refuse_('CLEARED', 'Row ' + R + ', which carries this box’s code, was emptied in the sheet. Nothing was written.', { row: R });
+    if (gate_(live.slice(0, 7), expect)) refuse_('CHECK', 'Row ' + R + ' was changed in the sheet. Its photos wait until the box is checked.', { row: R, cells: live.slice(0, 7) });
+    const range = sh.getRange(R, col, 1, 15), formulas = range.getFormulas()[0], values = range.getValues()[0];
+    // A cell with a plain value (typed or pasted by hand) stays taken and is never written: only formulas are links,
+    // and only the cells that change are written.
+    const cells = formulas.slice(), taken = i => !!cells[i] || (!formulas[i] && values[i] !== '' && values[i] != null), changed = new Set();
+    for (let i = 0; i < 15; i++) if (formulas[i] && drop.some(id => formulas[i].includes('/d/' + id))) { cells[i] = ''; changed.add(i); }
+    let slot = 0;
+    for (const l of links) {
+      if (cells.some(f => String(f).includes('/d/' + l.id))) continue;
+      while (slot < 15 && taken(slot)) slot++;
+      if (slot < 15) { cells[slot] = '=HYPERLINK("' + l.url + '","' + l.label + '")'; changed.add(slot++); }
+    }
+    changed.forEach(i => sh.getRange(R, col + i).setValue(cells[i]));
+    SpreadsheetApp.flush();
+    moved_(sh, R, stamp, 'written');
+    const linkIds = picsIn_(sh.getRange(R, col, 1, 15).getFormulas()[0]).map(p => p.id);
+    return { ok: true, row: R, saved, links, dropped: drop, missing, linkIds };
+  });
+}
+
+/** updateId {stamp, tab, expect: A–G accepted, expectCells: A–G as read just before, cells: A–G to write}: rewrites A–G of
+ *  the row that carries the stamp. A corrected tracking already logged (in any log) is refused, as Update always was. */
+function updateId_(req, who) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const tab = tabCheck_(req, who), stamp = stampCheck_(req.stamp), sh = sheetOf_(tab);
+    const expect = seven_(req.expect, 'the cells this box was accepted with');
+    const expectCells = seven_(req.expectCells, 'the sheet values checked before this update'), c = seven_(req.cells, 'the cells to write');
+    const R = oneRow_(sh, tab, stamp), live = sh.getRange(R, 1, 1, 8).getDisplayValues()[0], live7 = live.slice(0, 7);
+    if (empty_(live, tab)) refuse_('CLEARED', 'Row ' + R + ', which carries this box’s code, was emptied in the sheet. Nothing was written.', { row: R });
+    if (gate_(live7, expect)) refuse_('CHECK', 'Row ' + R + ' was changed in the sheet. The change waits until the box is checked.', { row: R, cells: live7 });
+    if (live7.some((v, i) => String(v == null ? '' : v) !== expectCells[i])) refuse_('CHANGED', 'Sheet row ' + R + ' changed while it was being checked. Try again.', { row: R, cells: live7 });
+    const k = dupKey_(c[1]);
+    if (k && k !== dupKey_(live7[1])) {
+      const d = dupesAll_([String(c[1] || '')], tab, sh, findEnd_(sh, tab).L);
+      if (Object.keys(d.hits).length) return { error: dupMsg_(d.info, 'Row ' + R + ' was not changed.'), code: 'REPEAT', dupes: d.hits, dupeInfo: d.info, tab };
+    }
+    sh.getRange(R, 2).setNumberFormat('@');
+    const wt = c[3] === '' || c[3] == null || isNaN(Number(c[3])) ? (c[3] || '') : Number(c[3]);
+    sh.getRange(R, 1, 1, 7).setValues([[caps_(c[0]), String(c[1] || ''), Number(c[2]) || 1, wt, caps_(c[4]), c[5], String(c[6] || '')]]);
+    SpreadsheetApp.flush();
+    moved_(sh, R, stamp, 'written');
+    return { ok: true, row: R, cells: sh.getRange(R, 1, 1, 7).getDisplayValues()[0] };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** claim {mode, tab, ...}: the one place a stamp goes onto a row the app didn't write, or comes off one.
+ *  attach {boxId, day, expectCells}: the one row of that day holding exactly expectCells (what the operator was shown), with
+ *    no stamp, gets this box's. byTracking {boxId, expectCells}: the same, found by a real tracking number among the last
+ *    3,000 rows. Either: a box already on a filled row gets that row back (again).
+ *  keep {stamp, expectCells}: of the rows carrying the stamp, the one holding exactly expectCells keeps it; the rest lose it.
+ *  release {stamp, expectCells}: the stamp comes off its one row (which holds exactly expectCells). */
+function claim_(req, who) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const tab = tabCheck_(req, who), sh = sheetOf_(tab), col = idCol_(), mode = String(req.mode || '');
+    const cellsAt = row => sh.getRange(row, 1, 1, 8).getDisplayValues()[0];
+    if (mode === 'keep' || mode === 'release') {
+      const stamp = stampCheck_(req.stamp), exp = seven_(req.expectCells, 'the cells shown'), hit = rowsWith_(readIds_(sh, tab), stamp);
+      if (mode === 'release') {
+        if (!hit.length) refuse_('NO_ROW', 'This box’s row is no longer in the sheet. Nothing was changed.');
+        if (hit.length > 1) refuse_('TWO_ROWS', 'Rows ' + hit.join(' and ') + ' both carry this box’s code. Nothing was changed.', { rows: hit });
+        if (!exact_(cellsAt(hit[0]), exp)) refuse_('NOT_EXACT', 'Row ' + hit[0] + ' changed in the sheet since it was shown. Nothing was changed.', { row: hit[0] });
+        sh.getRange(hit[0], col).setValue('');
+        return { ok: true, row: hit[0] };
+      }
+      const same = hit.filter(r => exact_(cellsAt(r), exp));
+      if (!same.length) refuse_('NOT_EXACT', 'No row carrying this box’s code holds what was shown (changed in the sheet since?). Nothing was changed.');
+      if (same.length > 1) refuse_('TWINS', 'Rows ' + same.join(' and ') + ' hold exactly the same, so the app can’t tell which to keep. Nothing was changed.', { rows: same });
+      hit.filter(r => r !== same[0]).forEach(r => { if (idAt_(sh, r) === stamp) sh.getRange(r, col).setValue(''); });
+      return { ok: true, row: same[0], stamp };
+    }
+    if (mode !== 'attach' && mode !== 'byTracking') throw new Error('Unknown claim.');
+    const boxId = String(req.boxId || '');
+    if (!BOXID_RE_.test(boxId)) refuse_('BAD_STAMP', 'This box has no valid box code. Nothing was attached.');
+    const exp = seven_(req.expectCells, 'the cells shown'), s = stampOf_(boxId, who), ids = readIds_(sh, tab);
+    const own = rowsOfBox_(ids, boxId), filled = own.filter(r => !empty_(cellsAt(r), tab));
+    if (filled.length > 1) refuse_('TWO_ROWS', 'Rows ' + filled.join(' and ') + ' both carry this box’s code. Nothing was attached.', { rows: filled });
+    if (filled.length === 1) return { row: filled[0], stamp: ids[filled[0] - 2], again: true, cells: cellsAt(filled[0]).slice(0, 7) };
+    let cand;
+    if (mode === 'attach') {
+      const day = String(req.day || '');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('Bad day.');
+      cand = dayBlock_(sh, tab, day).rows.filter(r => exact_(r.cells, exp)).map(r => r.row);
+      if (!cand.length) refuse_('NOT_EXACT', 'No row of ' + capsDay_(day) + ' holds exactly what was shown (changed in the sheet since?). Nothing was attached.');
+    } else {
+      if (!strongTrk_(exp[1])) refuse_('NOT_STRONG', 'This box’s tracking can’t find its row by itself. Nothing was attached.');
+      const end = findEnd_(sh, tab), lo = Math.max(2, end.L - 3000), k = dupKey_(exp[1]), same = [];
+      sh.getRange('B' + lo + ':B' + end.L).getDisplayValues().forEach((r, i) => { if (dupKey_(r[0]) === k) same.push(lo + i); });
+      if (!same.length) refuse_('NOT_FOUND', 'This box’s tracking is not in the sheet’s last 3,000 rows. Nothing was attached.');
+      cand = same.filter(r => exact_(cellsAt(r), exp));
+      if (!cand.length) refuse_('NOT_EXACT', 'Its tracking is in row ' + same.join(', ') + ', but that row changed since this phone sent it. Nothing was attached.', { rows: same });
+    }
+    if (cand.length > 1) refuse_('TWINS', 'Rows ' + cand.join(' and ') + ' hold exactly this, so the app can’t tell which is this box. Nothing was attached.', { rows: cand });
+    const R = cand[0], had = idAt_(sh, R);
+    if (had) refuse_('TAKEN', 'Row ' + R + ' already belongs to another box. Nothing was attached.', { row: R, bid: had });
+    own.forEach(r => { const v = idAt_(sh, r); if (v && idPart_(v) === boxId) sh.getRange(r, col).setValue(''); });   // its old code on an emptied row
+    sh.getRange(R, col).setValue(s);
+    SpreadsheetApp.flush();
+    if (!exact_(cellsAt(R), exp) || idAt_(sh, R) !== s) {
+      if (idAt_(sh, R) === s) sh.getRange(R, col).setValue('');
+      rowLog_('MOVED ' + s + ' ' + R + ' ' + nowText_());
+      refuse_('MOVED', 'A row was inserted or deleted in the sheet at the moment row ' + R + ' was attached, so nothing was attached. Check rows ' + Math.max(2, R - 1) + '–' + (R + 1) + '.', { row: R });
+    }
+    return { row: R, stamp: s, cells: cellsAt(R).slice(0, 7) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 /** One photo of a box, by Drive file id. Only files in the intake photo folder are handed out. */
 function photoGet_(req) {
   const file = DriveApp.getFileById(String(req.id || ''));
@@ -628,7 +892,8 @@ function dupesAll_(trackings, ownTab, ownSh, ownL) {
       let day = isMain_(tab) ? dayOf_(r[7]) : null;                  // other logs: the separator above says the day, not H
       for (let j = i - 1; !day && j >= 0; j--) day = dayOf_(B[j][0]);
       if (!day && !isMain_(tab)) { const s = sepAbove_(sh, lo); day = s && s.day; }
-      want[k].forEach(t => { hits[t] = row; info[t] = { tab, row, name: caps_(r[0]), day: day || dayOf_(r[7]) || String(r[7] || '') }; });
+      const bid = ids_() ? idAt_(sh, row) : undefined;               // box codes: whose row it is (the phone's "mark as sent")
+      want[k].forEach(t => { hits[t] = row; info[t] = Object.assign({ tab, row, name: caps_(r[0]), day: day || dayOf_(r[7]) || String(r[7] || ''), cells: r.slice(0, 7) }, bid === undefined ? {} : { bid }); });
     });
   });
   return { hits, info };
@@ -642,6 +907,7 @@ function findDupes_(trackings, who) {
 function sepRow_(sh, L, day, stop, tab) {
   const r = nextFree_(sh, L + 1, 1, stop, tab), d = dateOf_(day);
   sh.getRange(r, 1, 1, 8).setValues([['', d, '', '', '', '', '', d]]);
+  if (ids_()) sh.getRange(r, idCol_()).setValue('');            // a separator is no box's row (a code left on an emptied row)
   sh.getRange(r, 2).setNumberFormat('d mmm yyyy');
   sh.getRange(r, 8).setNumberFormat('d mmm yyyy');
   return r;
@@ -655,6 +921,10 @@ function sepRow_(sh, L, day, stop, tab) {
  *  its number) gets that row back and nothing is written twice. */
 function appendRows_(rows, checkDupes, who, cv) {
   if (!rows.length) return { placed: [] };
+  // Box codes (v11, ids_()): rows[i] may carry retry (the phone tried this box before) and fresh ("Send as a new row").
+  // A box whose code is on a filled row gets that row back (again, whatever was done to the row by hand), one whose code
+  // is on an emptied row is gone (or, fresh, written anew), one whose code is on two rows is twoRows, and one tried before
+  // that went to another log is elsewhere: nothing is written for any of them.
   const inBatch = {};
   for (const r of rows) {
     const k = dupKey_(r.cells && r.cells[1]); if (!k) continue;
@@ -665,9 +935,9 @@ function appendRows_(rows, checkDupes, who, cv) {
   lock.waitLock(30000);
   try {
     const tab = tabOf_(who), sh = sheetOf_(tab), stop = stopOf_(sh, tab), main = isMain_(tab), c = cache_();
-    const end = findEnd_(sh, tab);
+    const end = findEnd_(sh, tab), idsOn = ids_(), gone = [], twoRows = {}, elsewhere = {};
     const again = [];                                                  // [{id, row}] written by an earlier try
-    const todo = rows.filter(r => {
+    const todo = idsOn ? againIds_(rows, who, tab, sh, c, again, gone, twoRows, elsewhere) : rows.filter(r => {
       const p = JSON.parse(c.get('sent:' + r.id) || 'null');
       if (p && p.tab === tab && p.row >= 2) {        // its row must still hold exactly what was written there (A–G),
         const was = sh.getRange(p.row, 1, 1, 7).getDisplayValues()[0];   // not just the same text: "DELIVERED BY VENDOR"
@@ -682,11 +952,12 @@ function appendRows_(rows, checkDupes, who, cv) {
       const d = dupesAll_(todo.map(r => String(r.cells[1] || '')), tab, sh, end.L), hit = Object.keys(d.hits);
       if (hit.length) {
         const other = hit.some(t => d.info[t].tab !== tab);
-        if (checkDupes && (cv >= 38 || !other)) return { dupes: d.hits, dupeInfo: d.info, tab, placed: [] };
-        return { error: dupMsg_(d.info, 'Not sent.'), dupes: d.hits, dupeInfo: d.info, tab, placed: [] };
+        const more = idsOn ? Object.assign({ placed: again }, idsAnswer_(gone, twoRows, elsewhere)) : { placed: [] };   // (codes: what was found is said too)
+        if (checkDupes && (cv >= 38 || !other)) return Object.assign({ dupes: d.hits, dupeInfo: d.info, tab }, more);
+        return Object.assign({ error: dupMsg_(d.info, 'Not sent.'), dupes: d.hits, dupeInfo: d.info, tab }, more);
       }
     }
-    if (!todo.length) return { placed: again, nextRow: +prop(key_('NEXT_ROW', tab)) || end.L + 1, tab };
+    if (!todo.length) return Object.assign({ placed: again, nextRow: +prop(key_('NEXT_ROW', tab)) || end.L + 1, tab }, idsOn ? idsAnswer_(gone, twoRows, elsewhere) : {});
     let L = end.L;
     // Another person's log is also typed by hand, so its last separator is looked up in the sheet itself.
     let sep = lastSep_(end.vals, end.from) || (main ? JSON.parse(prop('LAST_SEP') || 'null') : sepAbove_(sh, end.from));
@@ -707,12 +978,14 @@ function appendRows_(rows, checkDupes, who, cv) {
         return [caps_(c[0]), String(c[1] || ''), pcs, wt, caps_(c[4]), c[5], String(c[6] || ''), dateOf_(day)];
       }));
       sh.getRange(L + 1, 8, k, 1).setNumberFormat('d mmm yyyy');
+      const stamps = group.map(g => BOXID_RE_.test(String(g.id || '')) ? stampOf_(String(g.id), who) : '');   // (codes: each row its box's)
+      if (idsOn) sh.getRange(L + 1, idCol_(), k, 1).setValues(stamps.map(x => [x]));
       SpreadsheetApp.flush();
-      const back = sh.getRange(L + 1, 1, k, 7).getDisplayValues();
+      const back = sh.getRange(L + 1, 1, k, 7).getDisplayValues(), backIds = idsOn ? sh.getRange(L + 1, idCol_(), k, 1).getValues() : [];
       group.forEach((g, i) => {
-        if (caps_(back[i][0]) !== caps_(g.cells[0]) || alnum_(back[i][1]) !== alnum_(g.cells[1]))
+        if (caps_(back[i][0]) !== caps_(g.cells[0]) || alnum_(back[i][1]) !== alnum_(g.cells[1]) || (idsOn && String(backIds[i][0] == null ? '' : backIds[i][0]).trim() !== stamps[i]))
           throw new Error('Sheet row ' + (L + 1 + i) + ' didn’t read back as written. Check the sheet.');
-        placed.push({ id: g.id, row: L + 1 + i });
+        placed.push(idsOn && stamps[i] ? { id: g.id, row: L + 1 + i, stamp: stamps[i] } : { id: g.id, row: L + 1 + i });
         fps[g.id] = back[i].join('\u0001'); rqs[g.id] = JSON.stringify(g.cells);
       });
       L += k;
@@ -720,11 +993,55 @@ function appendRows_(rows, checkDupes, who, cv) {
     }
     PROPS.setProperty(key_('NEXT_ROW', tab), String(L + 1));
     PROPS.setProperty(key_('LAST_SEP', tab), JSON.stringify(sep));
-    placed.forEach(p => c.put('sent:' + p.id, JSON.stringify({ tab, row: p.row, fp: fps[p.id], rq: rqs[p.id] }), 21600));   // a lost answer: see above
-    return { placed: placed.concat(again), nextRow: L + 1, tab };
+    placed.forEach(p => c.put('sent:' + p.id, JSON.stringify(Object.assign({ tab, row: p.row, fp: fps[p.id], rq: rqs[p.id] }, p.stamp ? { stamped: true } : {})), 21600));   // a lost answer: see above
+    return Object.assign({ placed: placed.concat(again), nextRow: L + 1, tab }, idsOn ? idsAnswer_(gone, twoRows, elsewhere) : {});
   } finally {
     lock.releaseLock();
   }
+}
+/** Box codes: what an append found for boxes it didn't write, besides again (in placed) — each only when non-empty. */
+function idsAnswer_(gone, twoRows, elsewhere) {
+  const o = { ids: 1 };
+  if (gone.length) o.gone = gone;
+  if (Object.keys(twoRows).length) o.twoRows = twoRows;
+  if (Object.keys(elsewhere).length) o.elsewhere = elsewhere;
+  return o;
+}
+/** Box codes (appendRows_, under its lock): which boxes of this send are in the sheet already, by their code → the rest
+ *  (to write). again: [{id, row, stamp, again, cells}]; gone: [id]; twoRows: {id: [{row, stamp, cells}]}; elsewhere:
+ *  {id: {tab, row}}. A box sent before codes (backend v10, or before setup) is found by the cache as before; its row then
+ *  gets its code. */
+function againIds_(rows, who, tab, sh, c, again, gone, twoRows, elsewhere) {
+  const ids = readIds_(sh, tab), col = idCol_();
+  let others = null;
+  return rows.filter(r => {
+    const id = String(r.id || ''), own = BOXID_RE_.test(id) ? rowsOfBox_(ids, id) : [];
+    if (own.length >= 2) { twoRows[id] = own.map(n => ({ row: n, stamp: ids[n - 2], cells: sh.getRange(n, 1, 1, 7).getDisplayValues()[0] })); return false; }
+    if (own.length === 1) {
+      const n = own[0], live = sh.getRange(n, 1, 1, 8).getDisplayValues()[0];
+      if (!empty_(live, tab)) { again.push({ id, row: n, stamp: ids[n - 2], again: true, cells: live.slice(0, 7) }); return false; }
+      if (r.fresh) { sh.getRange(n, col).setValue(''); return true; }   // "Send as a new row": the emptied row's code goes
+      gone.push(id); return false;
+    }
+    if (r.retry && BOXID_RE_.test(id)) {               // tried before: it may have gone to another log (the device was moved)
+      others = others || logTabs_().filter(t => t !== tab).map(t => { try { const s2 = sheetOf_(t); return { t, ids: readIds_(s2, t) }; } catch (e) { return null; } }).filter(Boolean);
+      for (const o of others) { const hit = rowsOfBox_(o.ids, id); if (hit.length) { elsewhere[id] = { tab: o.t, row: hit[0] }; return false; } }
+    }
+    const p = !r.fresh && JSON.parse(c.get('sent:' + id) || 'null');
+    if (p && p.tab === tab && p.row >= 2) {
+      if (p.stamped) { gone.push(id); return false; }  // its code went with its row (deleted, or the code removed)
+      const was = sh.getRange(p.row, 1, 1, 7).getDisplayValues()[0];   // written before codes: today's check, as before
+      const same = p.fp && p.rq
+        ? p.rq === JSON.stringify(r.cells) && was.join('\u0001') === p.fp
+        : caps_(was[0]) === caps_(r.cells[0]) && alnum_(was[1]) === alnum_(r.cells[1]);
+      if (!same) { gone.push(id); return false; }
+      const st = BOXID_RE_.test(id) ? stampOf_(id, who) : '', had = idAt_(sh, p.row);
+      if (st && !had) sh.getRange(p.row, col).setValue(st);
+      again.push(Object.assign({ id, row: p.row, again: true, cells: was }, st && (!had || had === st) ? { stamp: st } : {}));
+      return false;
+    }
+    return true;
+  });
 }
 
 /** Update sheet row: rewrites A–G of the box's own row. A corrected tracking number that is already logged
@@ -783,7 +1100,10 @@ function savePhotos_(req, who) {
   // it lost: its links REPLACE the row's links, as backend v10 did (a value typed by hand still stays).
   const whole = photos.length > 0 && !drop.length && photos.every(p => !p.photoId);
   const sh = sheetOf_(tabOf_(who));
-  if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking) || !holdsCells_(sh, row, req)) throw new Error('Sheet row ' + row + ' no longer holds this box.');
+  // Box codes: a phone still on v39 saves by row number. A row whose code is another device's box is that box's: v39
+  // would replace its links (owner question 4). A row with no code, or this device's own, is saved as before.
+  const foreign = () => { if (!ids_()) return false; const v = idAt_(sh, row); return !!v && !(STAMP_RE_.test(v) && v.split('.')[1] === devTag_(who)); };
+  if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking) || !holdsCells_(sh, row, req) || foreign()) throw new Error('Sheet row ' + row + ' no longer holds this box.');
   const folder = DriveApp.getFolderById(prop('PHOTO_FOLDER_ID'));
   const saved = photos.map(p => {
     const name = String(p.name || 'photo.jpg');
@@ -795,8 +1115,9 @@ function savePhotos_(req, who) {
   });
   const links = saved.slice(0, 15);
   withLock_(function() {
+    if (foreign()) throw new Error('Sheet row ' + row + ' no longer holds this box.');
     if (alnum_(sh.getRange(row, 2).getDisplayValue()) !== alnum_(req.expectTracking) || !holdsCells_(sh, row, req)) throw new Error('Sheet row ' + row + ' changed while photos were uploading. Links were not written.');
-    const col = +prop('PHOTO_COL'), range = sh.getRange(row, col, 1, 15), formulas = range.getFormulas()[0], values = range.getValues()[0];
+    const col = idCfg_().photo, range = sh.getRange(row, col, 1, 15), formulas = range.getFormulas()[0], values = range.getValues()[0];
     // A cell with a plain value (typed or pasted by hand) stays taken and is never written: only formulas are links,
     // and only the cells that change are written.
     const cells = formulas.slice(), taken = i => !!cells[i] || (!formulas[i] && values[i] !== '' && values[i] != null), changed = new Set();
@@ -822,4 +1143,31 @@ function setup() {
   Logger.log('Linked devices: ' + devices_().length);
   Logger.log('Models: ' + model_() + ' (reading), ' + fastModel_() + ' (sorting)');
   Logger.log('Photo folder: ' + DriveApp.getFolderById(prop('PHOTO_FOLDER_ID')).getName());
+  setupIds_();
+}
+/** Box codes (v11): turned on (ID_READY) only once column ID_COL is right of the photo links and empty below row 1 on
+ *  every log tab; then its header is written, the column hidden and protected with a warning only. */
+function setupIds_() {
+  idsMemo_ = null;
+  const col = +prop('ID_COL') || 63, photo = +prop('PHOTO_COL') || 48, tabs = logTabs_(), on = PROPS.getProperty('ID_READY') === '1';
+  if (!(col > photo + 14)) { Logger.log('Box codes: NOT turned on. ID_COL (' + col + ') must be right of the photo links (past column ' + (photo + 14) + ').'); return false; }
+  const sheets = [], filled = [];
+  for (const tab of tabs) {
+    let sh;
+    try { sh = sheetOf_(tab); } catch (e) { Logger.log('Box codes: NOT turned on. ' + e.message); return false; }
+    if (sh.getMaxColumns() < col) sh.insertColumnsAfter(sh.getMaxColumns(), col - sh.getMaxColumns());
+    sheets.push({ tab, sh });
+    const last = sh.getLastRow();
+    if (!on && last >= 2) sh.getRange(2, col, last - 1, 1).getValues().forEach((r, i) => { if (String(r[0] == null ? '' : r[0]).trim() !== '' && filled.length < 10) filled.push(tab + ' row ' + (i + 2) + ': ' + r[0]); });
+  }
+  if (filled.length) { Logger.log('Box codes: NOT turned on. Column ' + col + ' must be empty below row 1 on every log; filled: ' + filled.join('; ')); return false; }
+  for (const { sh } of sheets) {
+    sh.getRange(1, col).setValue('APP BOX ID - do not edit');
+    try { sh.hideColumns(col); } catch (e) {}
+    try { const pr = sh.getRange(1, col, sh.getMaxRows(), 1).protect(); pr.setDescription('APP BOX ID - do not edit'); pr.setWarningOnly(true); } catch (e) {}
+  }
+  if (!on) PROPS.setProperty('ID_READY', '1');
+  idsMemo_ = null;
+  Logger.log('Box codes: ready (' + tabs.join(', ') + ')');
+  return true;
 }

@@ -1,39 +1,31 @@
-const G = require('../review/v40/testkit/lib_g4.js');
-const path = require('path');
+// ROWS (box codes, v40 fix 8): an Update raced by a hand edit. Update locates the box's row by its code and reads it; the
+// office types into it before the write lands, so the backend refuses (CHANGED: the row isn't what was just read) and
+// writes nothing. The app reads the row again: the new hand edit conflicts with the card, so the operator is asked
+// (both values shown); OK writes the card's value, Cancel keeps the sheet's.
+const I = require('./lib_ids.js'), { G } = I;
 const NAME = 'v40_rows_update_race';
-const ROOT = path.resolve(__dirname, '..');
-let ok = true, why = '';
-const fail = m => { ok = false; why += m + '; '; };
 (async () => {
-  let t;
-  try {
-    const ctl = { start: 100 }, day = G.today(); let armed = false, raced = false;
-    const backend = async (op, body) => {
-      if (op === 'ping') return { ok: true, v: 11, nextRow: 102 };   // expectCells is checked by backend v11 (v10 ignores it)
-      if (op === 'watch') return { names: [] };
-      if (op === 'dayRows') return { rows: armed && ctl.row ? [{ row: 101, cells: [...ctl.row.cells, G.disp(day)], pics: [] }] : [] };
-      if (op === 'update') {
-        if (!raced) { raced = true; ctl.row.cells[3] = '31'; return { error: 'Sheet row 101 changed while it was being checked. Try again.' }; }
-        const live = ctl.row.cells.slice(0, 7).map(String);
-        if (JSON.stringify(body.expectCells) !== JSON.stringify(live)) return { error: 'Sheet row 101 changed while it was being checked. Try again.' };
-        ctl.row.cells = body.cells.slice(0, 7); return { ok: true };
-      }
-      return { ok: true };
-    };
-    t = await G.start({ repo: process.env.REPO || ROOT, backend });
-    await G.L.waitFor(t, 'PACE.ready || PACE.off', 15000); await G.idle(t);
-    const b = G.G2.sentBox({ id: 'a', seq: 1, sheetRow: 101, photos: [], photosLinked: true, row: { tracking: 'TBA111111111111', weight: '4', contents: 'SHOES (1 TOTAL)' } });
-    ctl.row = G.sheetRow(day, b.sentCells.slice(0, 7), []);
-    armed = true;
-    await G.G2.inject(t, [], [b]); await G.reload(t); await G.idle(t);
-    await t.ev(`patchBox('a', x => { x.row.weight = '8'; x.edited.weight = true; })`);
-    let dialogText = '';
-    t.page.on('dialog', d => { dialogText = d.message(); d.accept(); });
-    await t.ev('updateRows("a")'); await G.idle(t);
-    if (!/As sent: 4[\s\S]*On card: 8[\s\S]*In sheet now: 31/.test(dialogText)) fail('the raced hand edit was not shown for a choice: ' + dialogText);
-    if (ctl.row.cells[3] !== '8') fail('the confirmed update did not write the card value: ' + JSON.stringify(ctl.row));
-    if (G.pageErrors(t).length) fail('page errors ' + JSON.stringify(G.pageErrors(t)));
-  } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n')[0]); }
-  finally { if (t) await t.close(); }
-  G.L.report(NAME, ok, why);
+  let ok = true, why = '';
+  for (const answer of [true, false]) {
+    const fail = m => { ok = false; why += `${answer ? 'OK' : 'Cancel'}: ${m}; `; };
+    let T;
+    try {
+      T = await I.open();
+      const r = await I.sendBoxes(T, [{ id: 'racebox', row: { customer: 'JOHN SMITH', tracking: 'TBA111111111111', weight: '4', contents: 'SHOES (1 TOTAL)' } }]);
+      await I.settle(T);
+      await T.t.ev('patchBox("racebox", x => { x.row.contents = "SHOES (2 TOTAL)"; x.edited.contents = true; }).then(() => 1)');
+      let raced = false;
+      T.ctl.hook = op => { if (op === 'updateId' && !raced) { raced = true; T.sh.set(r.racebox, 7, 'BOOTS (1 TOTAL)'); } };
+      const asked = [];
+      T.t.page.on('dialog', d => { asked.push(d.message()); (answer ? d.accept() : d.dismiss()).catch(() => {}); });
+      await T.t.ev('updateRows("racebox").then(() => 1)'); await G.idle(T.t, 60000);
+      const row = T.sh.row(r.racebox);
+      if (!asked.length || !/BOOTS \(1 TOTAL\)/.test(asked[0]) || !/SHOES \(2 TOTAL\)/.test(asked[0])) fail('the raced edit was not shown for a choice: ' + JSON.stringify(asked));
+      if (answer && row[6] !== 'SHOES (2 TOTAL)') fail('OK did not write the card value: ' + row[6]);
+      if (!answer && row[6] !== 'BOOTS (1 TOTAL)') fail('Cancel did not keep the sheet value: ' + row[6]);
+      if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
+    } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
+    finally { if (T) await T.t.close(); }
+  }
+  I.report(NAME, ok, why);
 })();

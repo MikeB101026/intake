@@ -6,7 +6,7 @@ const L = require('./lib_g1.js');
 const NAME = 'g1_cam_reading_card';
 (async () => {
   let release; const hold = new Promise(r => { release = r; });
-  const ctl = { hook: async kind => { if (kind === 'label') await hold; } };   // box 1's label read waits until released
+  const ctl = { v: 11, hook: async kind => { if (kind === 'label') await hold; } };   // box 1's label read waits until released
   const t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), backend: L.makeBackend(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };

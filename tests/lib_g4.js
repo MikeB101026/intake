@@ -7,12 +7,11 @@
 // It answers as ONE backend version, ctl.v (default 10, the live one), never a mix:
 //   v10 (live Apps Script, commit 258f790): update ignores expectCells; the repeat check reads the last 3,000 rows;
 //       a photo save uploads only the first 15 photos, rewrites AV–BJ with exactly those, and answers {links} only.
-//   v11 (backend/Code.gs here): update also checks expectCells; the repeat check reads all of column B; a send with
-//       two boxes of one tracking is refused; a photo save uploads every photo (one already in Drive by its name is
-//       reused), adds links beside those in AV–BJ (15 at most) and answers {links, saved}.
+//   v11: backend/Code.gs itself with box codes on (lib_g6.bridge), on this same sheet: every sheet request goes to it.
 // Not modelled: the cache that hands an exact resend its row back (CacheService may drop it, so the app must cope
 // without it); one log tab only, so the cross-log (MARC) repeat rule lives in h.js and the Code.gs tests.
 const { start } = require('./h.js');
+const G6 = require('./lib_g6.js');
 const L = require('./lib_g1.js');
 const G2 = require('./lib_g2.js');
 const alnum = s => String(s == null ? '' : s).toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -93,37 +92,25 @@ function makeBackend4(ctl = {}) {
       if (!r || alnum(r.cells[1]) !== alnum(body.expectTracking)) return { error: 'Sheet row ' + body.row + ' no longer holds this box. Fix it by hand.' };
       const k = dupKey((body.cells || [])[1]);         // a corrected tracking already logged: nothing is written
       if (k && k !== dupKey(r.cells[1])) { const d = repeats([String(body.cells[1] || '')]); if (Object.keys(d.hits).length) return { error: dupMsg(d.info, 'Row ' + body.row + ' was not changed.'), dupes: d.hits, dupeInfo: d.info, tab: TAB }; }
-      // v10 ignores expectCells (it writes over a hand edit made after the app read the row); v11 refuses then
-      if (v11() && body.expectCells != null && r.cells.some((v, i) => String(v) !== String(body.expectCells[i] == null ? '' : body.expectCells[i]))) return { error: 'Sheet row ' + body.row + ' changed while it was being checked. Try again.' };
+      // v10 ignores expectCells (it writes over a hand edit made after the app read the row)
       r.cells = shown(body.cells); ctl.writes.push({ op: 'update', row: +body.row, cells: r.cells.slice() });
       return { ok: true };
     },
-    photos: body => {
+    photos: body => {                                // v10 (live savePhotos_): the first 15 only, AV–BJ rewritten with exactly those
       const r = ctl.sheet.get(+body.row);
       if (!r || alnum(r.cells[1]) !== alnum(body.expectTracking)) return { error: 'Sheet row ' + body.row + ' no longer holds this box.' };
-      // v11 (Code.gs holdsCells_): the row's A–G must still be the expectCells the phone sent, if it sent them
-      if (v11() && !holdsCells(r.cells, body.expectCells)) { ctl.refusedCells = (ctl.refusedCells || 0) + 1; return { error: 'Sheet row ' + body.row + ' no longer holds this box.' }; }
       const url = id => `https://drive.google.com/file/d/${id}/view`;
       const make = p => { const id = 'G4F' + String(++fileN).padStart(5, '0') + 'xxxxxxxxxxxxxxxxxxxx'; ctl.drive.set(id, { b64: p.b64, label: p.label }); return id; };
-      if (!v11()) {                                  // v10: the first 15 only, AV–BJ rewritten with exactly those
-        const photos = (body.photos || []).slice(0, 15); if (!photos.length) return { links: [] };
-        const links = photos.map(p => ({ id: make(p), label: p.label }));
-        r.pics = links.map(l => ({ id: l.id, label: l.label })); ctl.uploads.push({ row: +body.row, n: links.length, ids: links.map(l => l.id) });
-        return { links: links.map(l => ({ label: l.label, url: url(l.id) })) };
-      }
-      const photos = body.photos || []; if (!photos.length) return { links: [] };
-      const saved = photos.map(p => {                // v11: every photo; one already in Drive (same name) is not made again
-        const name = String(p.name || 'photo.jpg'), had = p.photoId && byName.get(name), id = had || make(p);
-        if (!had) byName.set(name, id);
-        return { label: p.label, id, url: url(id) };
-      });
-      const links = saved.slice(0, 15);
-      for (const l of links) if (!r.pics.some(x => x.id === l.id) && r.pics.length < 15) r.pics.push({ id: l.id, label: l.label });   // beside the links already there
-      ctl.uploads.push({ row: +body.row, n: saved.length, ids: saved.map(l => l.id) });
-      return { links: links.map(l => ({ label: l.label, url: l.url })), saved };
+      const photos = (body.photos || []).slice(0, 15); if (!photos.length) return { links: [] };
+      const links = photos.map(p => ({ id: make(p), label: p.label }));
+      r.pics = links.map(l => ({ id: l.id, label: l.label })); ctl.uploads.push({ row: +body.row, n: links.length, ids: links.map(l => l.id) });
+      return { links: links.map(l => ({ label: l.label, url: url(l.id) })) };
     },
     photoGet: body => { const f = ctl.drive.get(String(body.id)); return f ? { b64: f.b64 } : { error: 'Not found (test).' }; },
   };
+  // v11: backend/Code.gs itself on ctl.sheet (ctl.be: that backend, for its props and Drive); built at its first request
+  let br = null;
+  const real = () => br || (br = G6.bridge({ rows: () => [...ctl.sheet.entries()], get: n => ctl.sheet.get(n), set: (n, r) => ctl.sheet.set(n, r) }, ctl.drive, ctl, { tab: TAB, start: (ctl.start || 99) + 1 }));
   return async (op, body, calls) => {
     ctl.ops.push(op);
     if (ctl.hook) { const r = await ctl.hook(op, body); if (r === 'ABORT') return 'ABORT'; }
@@ -131,7 +118,8 @@ function makeBackend4(ctl = {}) {
     if (ctl.gate && ctl.gate[op]) await ctl.gate[op];
     await L.sleep(ctl.delay[op] != null ? ctl.delay[op] : op === 'claude' ? 0 : 60);
     if (op === 'claude') return claude(op, body, calls);
-    const out = ops[op] ? ops[op](body) : { error: 'Unknown request.' };
+    let out = v11() ? await real()(op, body) : undefined;
+    if (out === undefined) out = ops[op] ? ops[op](body) : { error: 'Unknown request.' };
     if (ctl.lose[op] > 0 && !out.error) { ctl.lose[op]--; return 'ABORT'; }
     return out;
   };
@@ -148,7 +136,7 @@ function insertRow(ctl, n, r) {
   if (r) next.set(n, r);
   ctl.sheet = next;
 }
-const sheetRow = (day, cells, pics) => ({ day, cells: shown(cells), pics: pics || [] });
+const sheetRow = (day, cells, pics, bid) => Object.assign({ day, cells: shown(cells), pics: pics || [] }, bid ? { bid } : {});   // bid: the row's box code (v11)
 const cellsOf = (row) => [row.customer, row.tracking, '1', String(row.weight), row.shipper || 'AMAZON', row.invoice ? 'INVOICE INCLUDED' : 'NO INVOICE', row.contents || ''];
 // A box that read clean and waits to be sent (override any field), with a label photo and one inside photo.
 function readyBox(o) {

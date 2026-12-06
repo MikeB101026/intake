@@ -5,13 +5,13 @@
 // send. Settings → "Delete photos of boxes already in the sheet": only a photo Drive confirmed may leave the phone
 // (owner rule), and Drive confirmed none of these one by one, so "leg" keeps all 3 (v38 deleted the third photo's only
 // copy) and so does "norm"; the message says why, truthfully (not "aren't saved to Drive"). Box "exact", saved by v40
-// with each photo's Drive id, is cleared.
+// on backend v11 by its box code (each photo's Drive id answered, and linked in the row carrying its code), is cleared.
 const { start } = require('./h.js');
 const G = require('./lib_g2.js'), L = G.L;
 const NAME = 'r_R25_legacy_purge';
 const PORT = +process.env.PORT || 10230;
 (async () => {
-  const ctl = {};
+  const ctl = { v: 11 };
   const t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), port: PORT, backend: G.makeBackend2(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
@@ -21,10 +21,11 @@ const PORT = +process.env.PORT || 10230;
     const pid = (ms, k) => ms.toString(36) + 'abcde' + k;   // the app's photo ids: when the photo was stored, then a random part
     const L1 = pid(shot - 30000, 1), A1 = pid(shot - 20000, 2), B1 = pid(sent + 1500, 3);   // B1: stored 1.5 s after the send
     const N1 = pid(shot - 30000, 4), N2 = pid(shot - 20000, 5), N3 = pid(shot - 10000, 6);
-    const leg = G.sentBox({ id: 'leg', day, seq: 1, sheetRow: 120, photos: [L1, A1, B1], createdAt: shot - 60000, sentAt: sent, photosLinked: true });
-    const norm = G.sentBox({ id: 'norm', day, seq: 2, sheetRow: 121, photos: [N1, N2, N3], createdAt: shot - 60000, sentAt: sent, photosLinked: true, row: { customer: 'MARY JONES', tracking: 'TBA222222222222' } });
+    const leg = G.sentBox({ id: 'leg', coded: false, day, seq: 1, sheetRow: 120, photos: [L1, A1, B1], createdAt: shot - 60000, sentAt: sent, photosLinked: true });
+    const norm = G.sentBox({ id: 'norm', coded: false, day, seq: 2, sheetRow: 121, photos: [N1, N2, N3], createdAt: shot - 60000, sentAt: sent, photosLinked: true, row: { customer: 'MARY JONES', tracking: 'TBA222222222222' } });
     const E1 = pid(shot - 30000, 7), E2 = pid(shot - 20000, 8);
-    const exact = G.sentBox({ id: 'exact', day, seq: 3, sheetRow: 122, photos: [E1, E2], createdAt: shot - 60000, sentAt: sent, photosLinked: true, linkedBv: 10, row: { customer: 'PETER PAN', tracking: 'TBA333333333333' } });
+    const D67 = ['D6xxxxxxxxxxxxxxxxxxxxxx', 'D7xxxxxxxxxxxxxxxxxxxxxx'];
+    const exact = G.sentBox({ id: 'exact', day, seq: 3, sheetRow: 122, photos: [E1, E2], createdAt: shot - 60000, sentAt: sent, photosLinked: true, linkedBv: 11, savedIds: D67, rowLinkIds: D67, row: { customer: 'PETER PAN', tracking: 'TBA333333333333' } });
     await G.inject(t, [{ id: L1, shape: 'L1', kind: 'label', box: 'leg', t: shot - 30000 }, { id: A1, shape: 'A', kind: 'item', box: 'leg', t: shot - 20000 },
       { id: B1, shape: 'B', kind: 'item', box: 'leg', src: 'phone', t: shot },          // its shot time (EXIF): before Finish
       { id: N1, shape: 'L2', kind: 'label', box: 'norm', t: shot - 30000 }, { id: N2, shape: 'C', kind: 'item', box: 'norm', t: shot - 20000 },
@@ -41,7 +42,7 @@ const PORT = +process.env.PORT || 10230;
     }, [[E1, 'D6xxxxxxxxxxxxxxxxxxxxxx'], [E2, 'D7xxxxxxxxxxxxxxxxxxxxxx']]);
     ctl.sheet.rows.push({ row: 120, day, cells: leg.sentCells.slice(0, 7), pics: [{ id: 'D1xxxxxxxxxxxxxxxxxxxxxx', label: 'LABEL 1' }, { id: 'D2xxxxxxxxxxxxxxxxxxxxxx', label: 'INSIDE 1' }] },
       { row: 121, day, cells: norm.sentCells.slice(0, 7), pics: [{ id: 'D3xxxxxxxxxxxxxxxxxxxxxx', label: 'LABEL 1' }, { id: 'D4xxxxxxxxxxxxxxxxxxxxxx', label: 'INSIDE 1' }, { id: 'D5xxxxxxxxxxxxxxxxxxxxxx', label: 'INSIDE 2' }] },
-      { row: 122, day, cells: exact.sentCells.slice(0, 7), pics: [{ id: 'D6xxxxxxxxxxxxxxxxxxxxxx', label: 'LABEL 1' }, { id: 'D7xxxxxxxxxxxxxxxxxxxxxx', label: 'INSIDE 1' }] });
+      { row: 122, day, cells: exact.sentCells.slice(0, 7), bid: exact.rid, pics: [{ id: 'D6xxxxxxxxxxxxxxxxxxxxxx', label: 'LABEL 1' }, { id: 'D7xxxxxxxxxxxxxxxxxxxxxx', label: 'INSIDE 1' }] });
     await G.reload(t);
     await L.waitFor(t, 'S.boxes.size === 3', 10000); await t.page.waitForTimeout(800); await G.idle(t);
     await t.page.click('#gearBtn'); await t.page.click('#purgeBtn'); await t.page.click('#purgeBtn');

@@ -1,33 +1,29 @@
-const G = require('../review/v40/testkit/lib_g4.js');
+// ROWS (box codes, v40 fix 8): "Update sheet row", then "Undo update" within 10 minutes: both by the box's code. A row
+// inserted above between the two moves the row; Undo still finds it by its code and puts back the cells it had before
+// the Update — never touching the row now at the old number. The other box's row is never written.
+const I = require('./lib_ids.js'), { G } = I;
 const NAME = 'v40_rows_update_undo';
-let ok = true, why = '';
-const fail = m => { ok = false; why += m + '; '; };
 (async () => {
-  let t;
+  let ok = true, why = '', T;
+  const fail = m => { ok = false; why += m + '; '; };
   try {
-    const ctl = { start: 100 }, day = G.today();
-    t = await G.begin(ctl);
-    const a = G.G2.sentBox({ id: 'a', seq: 1, sheetRow: 101, photos: [], photosLinked: true, row: { tracking: 'TBA111111111111', weight: '5', contents: 'SHOES (1 TOTAL)' } });
-    const b = G.G2.sentBox({ id: 'b', seq: 2, sheetRow: 102, photos: [], photosLinked: true, row: { tracking: 'TBA222222222222', weight: '6', contents: 'HATS (1 TOTAL)' } });
-    ctl.sheet.set(101, G.sheetRow(day, a.sentCells.slice(0, 7), []));
-    ctl.sheet.set(102, G.sheetRow(day, b.sentCells.slice(0, 7), []));
-    await G.G2.inject(t, [], [a, b]); await G.reload(t); await G.idle(t);
-    ctl.sheet.get(101).cells[3] = '31';             // an office edit since this box was sent
-    await t.ev(`Promise.all([
-      patchBox('a', x => { x.row.contents = 'SHOES (2 TOTAL)'; x.edited.contents = true; }),
-      patchBox('b', x => { x.row.contents = 'HATS (2 TOTAL)'; x.edited.contents = true; })
-    ])`);
-    await G.G2.expand(t, 'a');
-    await t.page.click('[data-id="a"] [data-act="upd"]'); await G.idle(t);
-    if (ctl.sheet.get(101).cells[3] !== '31' || ctl.sheet.get(101).cells[6] !== 'SHOES (2 TOTAL)') fail('update did not preserve a hand edit: ' + JSON.stringify(ctl.sheet.get(101)));
-    if (ctl.sheet.get(102).cells[6] !== 'HATS (1 TOTAL)' || ctl.writes.filter(w => w.op === 'update').some(w => w.row === 102)) fail('one card updated another box');
-    if (!await t.page.locator('[data-id="a"] [data-act="upd-undo"]').count()) fail('Undo update was not offered');
-    await t.page.click('[data-id="a"] [data-act="upd-undo"]'); await G.idle(t);
-    if (ctl.sheet.get(101).cells[3] !== '31' || ctl.sheet.get(101).cells[6] !== 'SHOES (1 TOTAL)') fail('Undo did not restore the previous row while keeping the hand edit: ' + JSON.stringify(ctl.sheet.get(101)));
-    if (await t.page.locator('[data-id="a"] [data-act="upd-undo"]').count()) fail('Undo update reappeared after it was used');
-    if (ctl.sheet.get(102).cells[6] !== 'HATS (1 TOTAL)') fail('Undo changed the other box');
-    if (G.pageErrors(t).length) fail('page errors ' + JSON.stringify(G.pageErrors(t)));
-  } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n')[0]); }
-  finally { if (t) await t.close(); }
-  G.L.report(NAME, ok, why);
+    T = await I.open();
+    const r = await I.sendBoxes(T, [{ id: 'undoboxa', row: { customer: 'ANN', tracking: 'TBA111111111111', weight: '5', contents: 'SHOES (1 TOTAL)' } },
+      { id: 'undoboxb', row: { customer: 'BEN', tracking: 'TBA222222222222', weight: '6', contents: 'HATS (1 TOTAL)' } }]);
+    await I.settle(T);
+    const before = T.sh.row(r.undoboxa).slice(0, 7);
+    await T.t.ev('patchBox("undoboxa", x => { x.row.weight = "9"; x.edited.weight = true; }).then(() => 1)');
+    await I.tap(T, 'undoboxa', 'upd');
+    if (T.sh.row(r.undoboxa)[3] !== '9') fail('Update: ' + JSON.stringify(T.sh.row(r.undoboxa)));
+    T.sh.insertRowsBefore(r.undoboxa, 1); I.G6.boxRow(T.sh, r.undoboxa, T.day, ['HAND', 'TBA999999999999', '1', '1', 'UPS', 'NO INVOICE', 'X (1 TOTAL)']);
+    const hand = I.snap(T.sh, r.undoboxa), bRow = I.snap(T.sh, r.undoboxb + 1);
+    await I.tap(T, 'undoboxa', 'upd-undo');
+    const now = T.sh.row(r.undoboxa + 1).slice(0, 7);
+    if (JSON.stringify(now) !== JSON.stringify(before)) fail('Undo: ' + JSON.stringify(now) + ' vs ' + JSON.stringify(before));
+    if (I.snap(T.sh, r.undoboxa) !== hand || I.snap(T.sh, r.undoboxb + 1) !== bRow) fail('another row was written');
+    if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
+    if (G.pageErrors(T.t).length) fail('page errors ' + JSON.stringify(G.pageErrors(T.t)));
+  } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
+  finally { if (T) await T.t.close(); }
+  I.report(NAME, ok, why);
 })();

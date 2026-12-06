@@ -1,47 +1,44 @@
-// ROWS (recheck 4, item 11): against the live backend v10 (git 258f790: a photo save is checked by column B only, then
-// AV–BJ is rewritten), a box whose tracking has no number ("DELIVERED BY ACME FURNITURE") still has photos to save when
-// a row above it is deleted by hand; the row now at its old number is a neighbour's with the same tracking text. At the
-// next start its save must not go there (v40 before: the start-up retry replaced the neighbour's 5 links with this
-// box's photos, marked them saved, and the box's own row never got them). Its photos go to its own row once the sync
-// has followed it — for a box of today, and for one of yesterday (its day not on screen).
-const P = require('./lib_p4.js'), { G, L, G6 } = P;
+// ROWS (recheck 4 item 11; recheck 5 item 3; box codes, v40 fix 8): a box whose tracking can't tell its row (a vendor's
+// name; or one pallet of a BOL whose other pallet is typed by hand next to it) still has photos to save when a row
+// above it is deleted by hand: its old number now holds a neighbour with the same tracking text, with that neighbour's
+// links. On backend v11 with codes the save goes by its code — to its own row — and the neighbour's AV–BJ is unchanged.
+// On the live v10 (258f790) nothing is saved at all (WAIT): v10 would rewrite AV–BJ of whatever row its number holds.
+// For a box of today and one of yesterday (its day not on screen: the start-up retry runs before that day's check).
+// (v40 before: v10's start-up retry replaced the neighbour's links with this box's photos.)
+const I = require('./lib_ids.js'), { G } = I;
 const NAME = 'v40_rows_v10_weak_photos';
 (async () => {
   let ok = true, why = '';
-  const fail = m => { ok = false; why += m + '; '; };
-  for (const variant of ['today', 'yesterday']) {
-    let t;
+  for (const v of [11, 10]) for (const kind of ['vendor', 'pallet']) for (const when of ['today', 'yesterday']) {
+    const fail = m => { ok = false; why += `v${v} ${kind} ${when}: ${m}; `; };
+    let T;
     try {
-      const boxDay = variant === 'today' ? G.today() : G.daysAgo(1);
-      const r = await P.boot({ v10: true, day: boxDay, props: { NEXT_ROW: '103' } }), be = r.be, ctl = r.ctl;
-      t = r.t;
-      await L.waitFor(t, 'PACE.ready || PACE.off', 15000).catch(() => {});
-      if (be.version !== 10) throw new Error('not the live v10 backend: ' + be.version);
-      const ACME = 'DELIVERED BY ACME FURNITURE';
-      const b3 = G.sentBox({ id: 'b3', seq: 3, day: boxDay, sheetRow: 101, photosLinked: false, linkError: 'No connection to the backend. Check your signal and try again.', linkErrAt: Date.now() - 1000,
-        row: { customer: 'ANNA LEE', tracking: ACME, weight: '30', shipper: 'ACME', contents: 'SOFA (1 TOTAL)' } });
-      const b4 = G.sentBox({ id: 'b4', seq: 4, day: boxDay, sheetRow: 102, photosLinked: true, linkedBv: 10,
-        row: { customer: 'BOB RAY', tracking: ACME, weight: '12', shipper: 'ACME', contents: 'CHAIR (1 TOTAL)' } });
-      const theirs = [1, 2, 3, 4, 5].map(i => ({ id: `B4DRIVEFILE${i}xxxxxxxxxxxxxxxxxx`, label: i === 1 ? 'LABEL 1' : `INSIDE ${i - 1}` }));
-      G6.boxRow(be.sh, 100, boxDay, ['STRAY ROW', 'TBA909090909090', '1', '2', 'AMAZON', 'NO INVOICE', 'CUP (1 TOTAL)']);
-      G6.boxRow(be.sh, 101, boxDay, b3.sentCells.slice(0, 7));
-      G6.boxRow(be.sh, 102, boxDay, b4.sentCells.slice(0, 7), theirs);
-      await G.inject(t, [{ id: 'b3p0', shape: 'L1', kind: 'label', box: 'b3' }, { id: 'b3p1', shape: 'A', kind: 'item', box: 'b3' }], [Object.assign(b3, { photos: ['b3p0', 'b3p1'] }), Object.assign(b4, { photos: [] })]);
-      await t.page.evaluate(() => { localStorage.setItem('autoSend', '0'); localStorage.setItem('nextRowSeen', '103'); });
-      be.sh.deleteRows(100, 1);                                          // overnight: the stray row deleted by hand
-      await G.reload(t);
-      await L.waitFor(t, 'S.ready', 15000);
-      await L.waitFor(t, 'S.boxes.get("b3") && S.boxes.get("b3").photosLinked', 25000).catch(() => {});
-      await G.idle(t);
-      const mine = P.linked(be, 100), next = P.linked(be, 101);
-      if (JSON.stringify(next) !== JSON.stringify(theirs.map(x => x.id))) fail(`${variant}: BOB RAY's row 101 links now ${JSON.stringify(next)} (its 5 were replaced)`);
-      if (mine.length !== 2) fail(`${variant}: b3's own row 100 has ${mine.length} links`);
-      const s = await t.ev('JSON.stringify((b => ({ row: b.sheetRow, linked: !!b.photosLinked, err: b.linkError || "" }))(S.boxes.get("b3")))').then(JSON.parse);
-      if (s.row !== 100 || !s.linked) fail(`${variant}: b3 at row ${s.row}, photos ${s.linked ? 'saved' : 'not saved: ' + s.err}`);
-      if (ctl.bodies.some(x => x.op === 'photos' && +x.row === 101)) fail(`${variant}: a photo save was sent to row 101 (BOB RAY's)`);
-      if (G.L && t.errs.filter(e => !/Failed to load resource|net::ERR_FAILED/.test(e)).length) fail(`${variant}: page errors ` + JSON.stringify(t.errs));
-    } catch (e) { fail(`${variant}: exception ` + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
-    finally { if (t) await t.close(); }
+      const day = when === 'today' ? G.today() : G.daysAgo(1);
+      T = await I.open({ v, day });
+      if (when === 'yesterday') await T.t.ev(`(S.day = ${JSON.stringify(day)}, render(), 1)`);
+      const trk = kind === 'vendor' ? 'DELIVERED BY ACME FURNITURE' : 'DELIVERED BY XPO BOL 55443322';
+      I.G6.boxRow(T.sh, 100, day, ['GONE ROW', 'TBA666666666666', '1', '1', 'AMAZON', 'NO INVOICE', 'X (1 TOTAL)']);
+      T.be.props.set('NEXT_ROW', '101');
+      const r = await I.sendBoxes(T, [{ id: 'boxb', day, row: { customer: 'ACME', tracking: trk, weight: '300', contents: 'DESKS (1 TOTAL)' } }], { holdPhotos: true });
+      if (r.boxb !== 101) throw new Error('setup: the box is at ' + r.boxb);
+      // the neighbour (another phone's / its other pallet, typed by hand: a repeat is never appended) above it, 5 links
+      const nb = ['ACME', trk, '1', '20', 'UPS', 'NO INVOICE', 'CHAIRS (1 TOTAL)'];
+      T.sh.insertRowsBefore(101, 1);
+      I.G6.boxRow(T.sh, 101, day, nb, Array.from({ length: 5 }, (_, i) => ({ id: `NEIGHBOUR${i}xxxxxxxxxxxxxx`, label: i ? `INSIDE ${i}` : 'LABEL 1' })));
+      if (kind === 'vendor' && v === 11) T.sh.set(101, 63, 'neighbourbox1.beef');
+      if (when === 'yesterday') await T.t.ev(`(S.day = ${JSON.stringify(G.today())}, render(), 1)`);
+      T.sh.deleteRows(100, 1);                                // the neighbour is at 100 now, the box at 101
+      const nbSnap = I.snap(T.sh, 100), m0 = I.mark(T);
+      await G.reload(T.t);                                    // the next start: its start-up retry
+      await I.settle(T); await I.settle(T);
+      const b = await I.st(T.t, 'boxb');
+      if (I.snap(T.sh, 100) !== nbSnap) fail('the neighbour\'s row changed: ' + JSON.stringify(I.linksAt(T.sh, 100)));
+      if (I.writes(T, m0).some(x => x.op === 'photos')) fail('a row-number save went');
+      if (v === 11 && (!b.linked || I.linksAt(T.sh, 101).length !== 2)) fail('its photos are not at its row 101: ' + JSON.stringify({ linked: b.linked, links: I.linksAt(T.sh, 101) }));
+      if (v === 10 && (b.linked || I.writes(T, m0).length)) fail('a save on v10: ' + JSON.stringify(I.writes(T, m0).map(x => x.op)));
+      if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
+    } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
+    finally { if (T) await T.t.close(); }
   }
-  L.report(NAME, ok, why);
+  I.report(NAME, ok, why);
 })();

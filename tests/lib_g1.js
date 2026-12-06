@@ -33,7 +33,12 @@ function idOf(b64) {
 const dispDay = day => { const [y, m, d] = day.split('-'); return `${d} ${MON[+m - 1]} ${y}`; };
 
 // ctl: { lat: {kind: ms}, classifyAs: {id: 'label'|'inside'}, sortFail: bool, dayRows(day) -> extra rows, photoGet(id) -> b64|null|'ABORT', hook(kind, ids, body) }
+// ctl.v: 11 → every sheet request (ping, append, dayRows, photosId, claim, …) is answered by backend/Code.gs itself with
+// box codes on (lib_g6.bridge), on this same ctl.sheet; Claude stays this fake. (v40 saves photos only there: WAIT below.)
 function makeBackend(ctl = {}) {
+  let br = null;
+  const real = () => br || (br = require('./lib_g6.js').bridge({ rows: () => ctl.sheet.rows.map(r => [r.row, r]), get: n => ctl.sheet.rows.find(r => r.row === n), set: (n, r) => { r.row = n; ctl.sheet.rows.push(r); } },
+    ctl.drive = ctl.drive || new Map(), ctl, { tab: 'T', start: ctl.sheet.next || 100 }));
   ctl.log = ctl.log || []; ctl.sheet = ctl.sheet || { rows: [], next: 100 }; ctl.uploads = ctl.uploads || [];
   const lat = Object.assign({ sortOne: 120, classify: 150, label: 250, verify: 200, item: 150, merge: 150, main: 300, more: 200 }, ctl.lat || {});
   const answer = body => {
@@ -58,6 +63,15 @@ function makeBackend(ctl = {}) {
   };
   return async (op, body) => {
     const sh = ctl.sheet;
+    if (ctl.v >= 11 && op !== 'claude') {
+      if (op === 'photosId') { await sleep(ctl.photosMs || 150); }
+      const out = await real()(op, body);
+      if (out !== undefined) {
+        if (op === 'photosId' && !out.error) { const u = ctl.uploads[ctl.uploads.length - 1]; if (u) Object.assign(u, { who: (body.photos || []).map(p => idOf(p.b64)), labels: (body.photos || []).map(p => p.label) }); }
+        if (op === 'append' && !out.error) sh.next = Math.max(sh.next || 0, ...(out.placed || []).map(p => +p.row + 1));
+        return out;
+      }
+    }
     switch (op) {
       case 'ping': return { ok: true, v: 9, nextRow: sh.next, model: 'm', fastModel: 'f', tab: 'T', hasKey: true };
       case 'warm': return { ok: true };

@@ -4,6 +4,8 @@
 // moves X to its row (100) and the photos are saved there. In the end X's row links X's photos, Z's row keeps Z's own
 // link (and Z's card here never takes X's photos), and X's card says its photos are linked. The app and backend/Code.gs
 // (run in node) are REPO's. (Before: X's links went over Z's row 101, X was marked saved, and X's own row had none.)
+// Box codes (v40 fix 8): the save names X's code; inside the lock the backend finds X's row by it (100 now) and writes
+// there at once — no refusal, no second try needed.
 const path = require('path');
 const { start } = require('./h.js');
 const G = require('./lib_g2.js'), L = G.L, G6 = require('./lib_g6.js');
@@ -14,7 +16,7 @@ const FOLDER = '1LVsQwAzpHMGiKzrJL0Cw1Q-l9LkalZ-w';
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
   const day = G.today(), yday = G.daysAgo(1);
-  const be = G6.loadBackend({ file: path.join(process.env.REPO || require('path').resolve(__dirname, '..'), 'backend/Code.gs'), props: { NEXT_ROW: '103', LAST_SEP: JSON.stringify({ row: 100, day }) } });
+  const be = G6.loadBackend({ file: path.join(process.env.REPO || require('path').resolve(__dirname, '..'), 'backend/Code.gs'), props: { NEXT_ROW: '103', LAST_SEP: JSON.stringify({ row: 100, day }), ID_READY: '1' } });
   const SH = ['L1', 'L2', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
   const ids = SH.map((s, i) => `x${String(i).padStart(2, '0')}`);
   const X = G.sentBox({ id: 'boxX', sheetRow: 101, photos: ids, seq: 1, row: { customer: 'BOX X', tracking: '1Z999AA10123456784', weight: '3', shipper: 'UPS', contents: 'X THING (1 TOTAL)' } });
@@ -22,7 +24,7 @@ const FOLDER = '1LVsQwAzpHMGiKzrJL0Cw1Q-l9LkalZ-w';
   G6.boxRow(be.sh, 98, yday, ['W OLD', '1Z999AA10000000001', '1', '2', 'UPS', 'NO INVOICE', 'W (1 TOTAL)']);
   G6.boxRow(be.sh, 99, yday, ['W OLD', '1Z999AA10000000001', '1', '2', 'UPS', 'NO INVOICE', 'W (1 TOTAL)']);   // the repeat the office deletes
   G6.sepRow(be.sh, 100, day);
-  G6.boxRow(be.sh, 101, day, X.sentCells.slice(0, 7));
+  G6.boxRow(be.sh, 101, day, X.sentCells.slice(0, 7)); X.tab = 'MAIN LOG (MBS)'; be.sh.set(101, 63, X.rid);
   const zId = be.drive.getFolderById(FOLDER).createFile({ name: 'z.jpg', bytes: [] }).getId();
   G6.boxRow(be.sh, 102, day, ['BOX Z', '1Z999AA10123456785', '1', '3', 'UPS', 'NO INVOICE', 'Z THING (1 TOTAL)'], [{ id: zId, label: 'LABEL 1' }]);
   const xFiles = new Set(), replies = [];
@@ -40,10 +42,10 @@ const FOLDER = '1LVsQwAzpHMGiKzrJL0Cw1Q-l9LkalZ-w';
     if (op === 'claude' || op === 'warm') return claude(op, body, calls);
     if (op === 'photoGet') { const f = be.drive.files.get(String(body.id)); if (f && !f.bytes.length) return { b64: (await L.jpeg(t.page, 'L3')).toString('base64') }; }
     await L.sleep(30);
-    if (op === 'photos') { inPhotos = true; nFile = 0; }
+    if (op === 'photosId') { inPhotos = true; nFile = 0; }
     let out;
     try { out = be.call(body); } finally { inPhotos = false; }
-    if (op === 'photos') replies.push({ row: body.row, sent: body.photos.length, error: out.error || '' });
+    if (op === 'photosId') replies.push({ row: body.row, sent: body.photos.length, error: out.error || '' });
     return out;
   };
   t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), port: PORT, backend });

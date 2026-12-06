@@ -11,7 +11,7 @@ const PORT = +process.env.PORT || 10640;
   L.LABELS.L1 = { customer: 'JOHN SMTIH', tracking: 'TBA111111111111', weight: '4' };   // a misreading
   L.LABELS.L2 = { customer: 'MARY JONES', tracking: 'TBA222222222222', weight: '8' };   // the second reading of the weight
   L.LABELS.L3 = { customer: 'PETER PAM', tracking: 'TBA333333333333', weight: '9' };    // a misreading
-  const ctl = { start: 106 };
+  const ctl = { start: 106, v: 11 };                  // (Update needs backend v11 with box codes: Code.gs itself)
   const t = await G.start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), port: PORT, backend: makeBackend5(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
@@ -23,7 +23,7 @@ const PORT = +process.env.PORT || 10640;
     const f = mk('f', 1, 107, { customer: 'JOHN SMITH', tracking: 'TBA111111111111', weight: '4', contents: 'ALPHA SHOE (1 TOTAL)' }, ['L1', 'A'], old);
     const b = mk('b', 2, 108, { customer: 'MARY JONES', tracking: 'TBA222222222222', weight: '7', contents: 'BRAVO SOCK (1 TOTAL)' }, ['L2', 'B'], old);
     const c = mk('c', 3, 109, { customer: 'PETER PAN', tracking: 'TBA333333333333', weight: '9', contents: 'CHARLIE LAMP (1 TOTAL)' }, ['L3', 'C'], Object.assign({}, old, { effort: 'high', careful: true }));
-    for (const x of [f, b, c]) ctl.sheet.set(x.sheetRow, G.sheetRow(G.today(), x.sentCells.slice(0, 7), [{ id: 'LNK' + x.id + 'xxxxxxxxxxxxxxxxxxxxxxx', label: 'LABEL 1' }]));
+    for (const x of [f, b, c]) ctl.sheet.set(x.sheetRow, G.sheetRow(G.today(), x.sentCells.slice(0, 7), [{ id: 'LNK' + x.id + 'xxxxxxxxxxxxxxxxxxxxxxx', label: 'LABEL 1' }], x.rid));
     await G.setLs(t, { nextRowSeen: '110' });
     await G.seed(t, [f, b, c]);
     for (const [id, field, want] of [['f', 'customer', 'JOHN SMITH'], ['b', 'weight', '7'], ['c', 'customer', 'PETER PAN']]) {

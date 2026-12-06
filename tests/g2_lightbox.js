@@ -6,11 +6,12 @@ const G = require('./lib_g2.js'), L = G.L;
 const NAME = 'g2_lightbox';
 (async () => {
   let open; const opened = new Promise(r => { open = r; });
-  const ctl = {};
+  const ctl = { v: 11 };
   const t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), backend: G.makeBackend2(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
-  const lastUp = row => ctl.uploads.filter(u => u.row === row).pop();
+  // what a row links now (backend v11 adds links beside the row's own and takes off only those dropped), as shapes
+  const linksOf = row => ((ctl.sheet.rows.find(r => r.row === row) || {}).pics || []).map(p => L.idOf((ctl.drive.get(p.id) || {}).b64 || '')).sort();
   try {
     await t.page.waitForTimeout(500);
     await L.phonePhoto(t, 'L2'); await L.phonePhoto(t, 'B'); await L.phonePhoto(t, 'C');
@@ -35,17 +36,16 @@ const NAME = 'g2_lightbox';
     await t.page.selectOption('#lbMove', x);
     await t.page.click('#lbMoveBtn');
     await t.page.waitForTimeout(500); await G.idle(t);
-    const ux = lastUp(xRow), uy = lastUp(yRow);
-    if (!ux || JSON.stringify(ux.who.slice().sort()) !== '["A","C","L1"]') fail('box X (moved into) ' + JSON.stringify(ux && ux.who));
-    if (!uy || JSON.stringify(uy.who.slice().sort()) !== '["B","L2"]') fail('box Y (moved out of) ' + JSON.stringify(uy && uy.who));
+    if (JSON.stringify(linksOf(xRow)) !== '["A","C","L1"]') fail('box X (moved into) ' + JSON.stringify(linksOf(xRow)));
+    if (JSON.stringify(linksOf(yRow)) !== '["B","L2"]') fail('box Y (moved out of) ' + JSON.stringify(linksOf(yRow)));
     // Remove photo A from X in the viewer
     const aId = (await G.box(t, x)).photos[1];
     await G.expand(t, x);
     await t.page.click(`[data-id="${x}"] [data-photo="${aId}"]`);
     await t.page.click('#lbDel'); await t.page.click('#lbDel');   // v40: "Tap again to remove" confirms
     await t.page.waitForTimeout(500); await G.idle(t);
-    const ux2 = lastUp(xRow), bx = await G.box(t, x), by = await G.box(t, y);
-    if (!ux2 || JSON.stringify(ux2.who.slice().sort()) !== '["C","L1"]') fail('box X after Remove ' + JSON.stringify(ux2 && ux2.who));
+    const bx = await G.box(t, x), by = await G.box(t, y);
+    if (JSON.stringify(linksOf(xRow)) !== '["C","L1"]') fail('box X after Remove ' + JSON.stringify(linksOf(xRow)));
     if (!bx.linked || !by.linked) fail('not marked saved ' + JSON.stringify({ bx, by }));
     if (t.errs.length) fail('page errors ' + JSON.stringify(t.errs));
   } catch (e) { fail('exception ' + e.message); }

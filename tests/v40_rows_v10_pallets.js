@@ -1,57 +1,43 @@
-// ROWS (recheck 5, item 3): against the live v10 (git 258f790: a photo save is checked by column B only, then AV–BJ is
-// rewritten), two pallets of one customer and carrier ("DELIVERED BY XPO", no number): b3 still has photos to save when
-// a row above is deleted by hand, so pallet B's row (same customer and tracking, weight and contents differ: two fields)
-// is at b3's old number now. The save's row check must use the sheet check's own rule, not a likeness: never B's row
-// while b3's own row is elsewhere in the day, nor a row with another phone's photo links (v40 round 5: it passed, and B's
-// links were replaced by b3's photos). Variants: B a card here whose weight was fixed by hand ('edit'), or another
-// phone's box not on this phone ('other'); a box of today and of yesterday (the start-up retry runs before that day's
-// sync); and ('both') b3's own row typed over too, so no row holds it exactly any more: its photos wait (rowLost).
-const P = require('./lib_p4.js'), { G, L, G6 } = P;
+// ROWS (recheck 5 item 3, variants; box codes, v40 fix 8): two pallets of one customer and carrier ("DELIVERED BY XPO", no
+// number): b3 (this phone's, photos waiting) and pallet B (its card here, typed by hand; its weight then fixed by hand).
+// A row above is deleted, so B's row is at b3's old number. On v11 b3's photos go by its code to its own row; B's row
+// gets nothing. 'both': b3's own row is typed over too — its writes wait (CHECK) until the operator says it is still
+// this box; then they go to its own row. On the live v10 nothing is saved at all (WAIT), B's row untouched either way.
+// (v40 round 5: the save's likeness check passed on B's row, and B's links were replaced by b3's photos.)
+const I = require('./lib_ids.js'), { G } = I;
 const NAME = 'v40_rows_v10_pallets';
 (async () => {
   let ok = true, why = '';
-  const fail = m => { ok = false; why += m + '; '; };
-  for (const variant of ['today-edit', 'yesterday-edit', 'today-other', 'yesterday-other', 'yesterday-both']) {
-    let t;
+  for (const [v, mode] of [[11, 'edit'], [11, 'both'], [10, 'edit']]) {
+    const fail = m => { ok = false; why += `v${v} ${mode}: ${m}; `; };
+    let T;
     try {
-      const [when, kind] = variant.split('-');
-      const boxDay = when === 'today' ? G.today() : G.daysAgo(1);
-      const r = await P.boot({ v10: true, day: boxDay, props: { NEXT_ROW: '103' } }), be = r.be, ctl = r.ctl;
-      t = r.t;
-      await L.waitFor(t, 'PACE.ready || PACE.off', 15000).catch(() => {});
-      if (be.version !== 10) throw new Error('not the live v10 backend: ' + be.version);
-      const TRK = 'DELIVERED BY XPO';
-      const b3 = G.sentBox({ id: 'b3', seq: 3, day: boxDay, sheetRow: 101, photosLinked: false, linkError: 'No connection to the backend. Check your signal and try again.', linkErrAt: Date.now() - 1000,
-        row: { customer: 'ACME CORP', tracking: TRK, weight: '300', shipper: 'XPO', contents: 'DESKS (1 TOTAL)' } });
-      const b4 = G.sentBox({ id: 'b4', seq: 4, day: boxDay, sheetRow: 102, photosLinked: true, linkedBv: 10,
-        row: { customer: 'ACME CORP', tracking: TRK, weight: '280', shipper: 'XPO', contents: 'CHAIRS (1 TOTAL)' } });
-      const theirs = [1, 2, 3, 4, 5].map(i => ({ id: `B4DRIVEFILE${i}xxxxxxxxxxxxxxxxxx`, label: i === 1 ? 'LABEL 1' : `INSIDE ${i - 1}` }));
-      G6.boxRow(be.sh, 100, boxDay, ['STRAY ROW', 'TBA909090909090', '1', '2', 'AMAZON', 'NO INVOICE', 'CUP (1 TOTAL)']);
-      const b3cells = b3.sentCells.slice(0, 7), b4cells = b4.sentCells.slice(0, 7);
-      if (kind === 'both') b3cells[3] = '310';                      // b3's own weight fixed by hand as well
-      if (kind === 'edit') b4cells[3] = '285';                      // pallet B's weight fixed by hand
-      G6.boxRow(be.sh, 101, boxDay, b3cells);
-      G6.boxRow(be.sh, 102, boxDay, b4cells, theirs);
-      const boxes = [Object.assign(b3, { photos: ['b3p0', 'b3p1'] })];
-      if (kind === 'edit') boxes.push(Object.assign(b4, { photos: [] }));   // other / both: B was sent by another phone
-      await G.inject(t, [{ id: 'b3p0', shape: 'L1', kind: 'label', box: 'b3' }, { id: 'b3p1', shape: 'A', kind: 'item', box: 'b3' }], boxes);
-      await t.page.evaluate(() => { localStorage.setItem('autoSend', '0'); localStorage.setItem('nextRowSeen', '103'); });
-      be.sh.deleteRows(100, 1);                                     // the stray row deleted by hand: B is at 101 now
-      await G.reload(t);
-      await L.waitFor(t, 'S.ready', 15000);
-      await L.waitFor(t, 'S.boxes.get("b3") && S.boxes.get("b3").photosLinked', kind === 'both' ? 8000 : 25000).catch(() => {});
-      await G.idle(t);
-      await t.page.waitForTimeout(1500);
-      const next = P.linked(be, 101);
-      if (JSON.stringify(next) !== JSON.stringify(theirs.map(x => x.id))) fail(`${variant}: B's row 101 links now ${JSON.stringify(next)} (its 5 were replaced)`);
-      if (ctl.bodies.some(x => x.op === 'photos' && +x.row === 101)) fail(`${variant}: a photo save was sent to row 101 (B's)`);
-      const s = await t.ev('JSON.stringify((b => ({ row: b.sheetRow, linked: !!b.photosLinked, lost: !!b.rowLost, err: b.linkError || "" }))(S.boxes.get("b3")))').then(JSON.parse);
-      if (kind === 'both') {
-        if (s.linked || ctl.bodies.some(x => x.op === 'photos')) fail(`${variant}: b3's photos went somewhere: ${JSON.stringify(s)} ${JSON.stringify(ctl.bodies.filter(x => x.op === 'photos').map(x => x.row))}`);
-      } else if (s.row !== 100 || !s.linked || P.linked(be, 100).length !== 2) fail(`${variant}: b3 at row ${s.row}, photos ${s.linked ? 'saved' : 'not saved: ' + s.err}, row 100 links ${P.linked(be, 100).length}`);
-      if (t.errs.filter(e => !/Failed to load resource|net::ERR_FAILED/.test(e)).length) fail(`${variant}: page errors ` + JSON.stringify(t.errs));
-    } catch (e) { fail(`${variant}: exception ` + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
-    finally { if (t) await t.close(); }
+      T = await I.open({ v });
+      I.G6.boxRow(T.sh, 100, T.day, ['GONE ROW', 'TBA666666666666', '1', '1', 'AMAZON', 'NO INVOICE', 'X (1 TOTAL)']);
+      T.be.props.set('NEXT_ROW', '101');
+      const r = await I.sendBoxes(T, [{ id: 'boxb3', row: { customer: 'ACME', tracking: 'DELIVERED BY XPO', weight: '300', contents: 'DESKS (1 TOTAL)' } }], { holdPhotos: true });
+      if (r.boxb3 !== 101) throw new Error('setup: b3 at ' + r.boxb3);
+      T.sh.insertRowsBefore(101, 1);
+      I.G6.boxRow(T.sh, 101, T.day, ['ACME', 'DELIVERED BY XPO', '1', '250', 'UPS', 'NO INVOICE', 'TABLES (1 TOTAL)'], [{ id: 'PALLETBLINKxxxxxxxxxxxx', label: 'LABEL 1' }]);
+      await I.hold(T, true); await I.sync(T); await I.hold(T, false);   // B comes in as a card here (b3's photos still wait)
+      T.sh.set(101, 4, 255);                                    // B's weight fixed by hand
+      if (mode === 'both') T.sh.set(102, 4, 310);              // and b3's own row typed over too
+      T.sh.deleteRows(100, 1);                                  // B at 100, b3 at 101
+      const bSnap = I.snap(T.sh, 100), m0 = I.mark(T);
+      await I.settle(T); await I.settle(T);
+      let b3 = await I.st(T.t, 'boxb3');
+      if (I.snap(T.sh, 100) !== bSnap) fail('B\'s row was written');
+      if (v === 10) { if (I.writes(T, m0).length || b3.linked) fail('a write on v10: ' + JSON.stringify(I.writes(T, m0).map(x => x.op))); }
+      else if (mode === 'edit') { if (!b3.linked || b3.row !== 101 || I.linksAt(T.sh, 101).length !== 2) fail('b3: ' + JSON.stringify({ linked: b3.linked, row: b3.row })); }
+      else {
+        if (b3.state !== 'check' || b3.linked || I.linksAt(T.sh, 101).length) fail('both, before Still: ' + JSON.stringify({ state: b3.state, linked: b3.linked }));
+        await I.tap(T, 'boxb3', 'still'); await I.save(T);
+        b3 = await I.st(T.t, 'boxb3');
+        if (!b3.linked || I.linksAt(T.sh, 101).length !== 2 || I.snap(T.sh, 100) !== bSnap) fail('both, after Still: ' + JSON.stringify({ linked: b3.linked, links: I.linksAt(T.sh, 101) }));
+      }
+      if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
+    } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
+    finally { if (T) await T.t.close(); }
   }
-  L.report(NAME, ok, why);
+  I.report(NAME, ok, why);
 })();

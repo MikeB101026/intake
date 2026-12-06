@@ -7,7 +7,8 @@ const NAME = 'g2_tracking_edit';
 (async () => {
   let edited; const editDone = new Promise(r => { edited = r; });
   // the first try is on its way while the tracking is corrected, and is lost: the next one goes after the correction
-  const ctl = { photosHook: async (body, n) => { if (n === 1) { await editDone; return 'ABORT'; } } };
+  // (box codes: a save names the box's code and the cells it was accepted with — never the card's tracking)
+  const ctl = { v: 11, expects: [], photosHook: async (body, n) => { ctl.expects.push((body.expect || [])[1]); if (n === 1) { await editDone; return 'ABORT'; } } };
   const t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), backend: G.makeBackend2(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
@@ -26,14 +27,14 @@ const NAME = 'g2_tracking_edit';
     edited();
     const saved = await L.waitFor(t, `S.boxes.get(${q}).photosLinked`, 10000).then(() => true, () => false);
     const up = ctl.uploads[0];
-    if (!saved || !up || up.expect !== 'TBA111111111111') fail('save checked against ' + JSON.stringify(up && up.expect) + ', refused: ' + JSON.stringify(ctl.rejects));
+    if (!saved || !up || ctl.expects.length < 2 || ctl.expects.some(x => x !== 'TBA111111111111')) fail('save checked against ' + JSON.stringify(ctl.expects) + ', refused: ' + JSON.stringify(ctl.rejects));
     if (saved) await G.idle(t);
     // (2) a box whose photos didn't save, with a change to send: Update sends the row, then the photos
     const b = G.sentBox({ id: 'upd', seq: 2, sheetRow: 300, photos: ['u1', 'u2'], linkError: 'Sheet row 300 no longer holds this box.', linkErrAt: Date.now(),
       row: { customer: 'MARY JONES', tracking: 'TBA222222222222', weight: '7' } });
     await G.inject(t, [{ id: 'u1', shape: 'L2', kind: 'label', box: 'upd' }, { id: 'u2', shape: 'B', kind: 'item', box: 'upd' }], [b]);
     ctl.sheet.rows.push(G.sheetRowFor(b, 300));
-    ctl.offline = ['photos'];
+    ctl.offline = ['photosId'];
     await G.reload(t);
     await L.waitFor(t, 'S.boxes.get("upd")', 10000); await t.page.waitForTimeout(1000); await G.idle(t);
     ctl.offline = false;

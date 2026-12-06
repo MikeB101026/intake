@@ -15,7 +15,7 @@ const { start } = require('./h.js');
       S.boxes.set('ready', make('ready', 1, 'read', { row: { customer: 'ALPHA CUSTOMER', tracking: 'TRACK-9876', pieces: 1, weight: '1', shipper: 'UPS', invoice: false, contents: 'ITEM' } }));
       S.boxes.set('sent', make('sent', 2, 'read', { sheetRow: 20 }));
       S.boxes.set('dirty', make('dirty', 3, 'read', { sheetRow: 21, sentCells: ['OLD', '', '1', '1', 'UPS', 'NO INVOICE', 'ITEM'] }));
-      S.boxes.set('wrong', make('wrong', 4, 'read', { sheetRow: 22, wrongRow: true }));
+      S.boxes.set('wrong', make('wrong', 4, 'read', { sheetRow: 22, rowState: 'gone' }));   // (box codes: its row is no longer in the sheet)
       S.boxes.set('error', make('error', 5, 'error'));
       S.boxes.set('unread', make('unread', 6, 'new'));
       S.boxes.set('queued', make('queued', 7, 'new'));

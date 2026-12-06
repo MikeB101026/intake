@@ -8,7 +8,7 @@ const { G, G2, L, makeBackend5, typeField, view } = require('./lib_g5.js');
 const NAME = 'r_R30_no_photos_note';
 const PORT = +process.env.PORT || 10630;
 (async () => {
-  const ctl = { start: 99 };
+  const ctl = { start: 99, v: 11 };                   // (backend v11 with box codes: Code.gs itself)
   const t = await G.start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), port: PORT, backend: makeBackend5(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
@@ -40,7 +40,7 @@ const PORT = +process.env.PORT || 10630;
       const fid = `R30x${i}xxxxxxxxxxxxxxxxxxxxxxx`, lab = /^L/.test(sh) ? 'LABEL 1' : `INSIDE ${i}`;
       ctl.drive.set(fid, { b64: (await L.jpeg(t.page, sh)).toString('base64'), label: lab }); pics.push({ id: fid, label: lab });
     }
-    ctl.sheet.set(150, G.sheetRow(G.today(), ['MARY JONES', 'TBA222222222222', '1', '7', 'AMAZON', 'NO INVOICE', 'DELTA MUG (1 TOTAL)'], pics));
+    ctl.sheet.set(150, G.sheetRow(G.today(), ['MARY JONES', 'TBA222222222222', '1', '7', 'AMAZON', 'NO INVOICE', 'DELTA MUG (1 TOTAL)'], pics, 'phonetwobox1.beef'));   // (another phone's box: its code)
     await t.ev('syncDay()'); await G.idle(t);
     const pb = await t.ev(`(allBoxes().find(b => b.imported) || {}).id`), qb = JSON.stringify(pb);
     if (!pb) throw new Error('setup: no imported card');
@@ -58,7 +58,7 @@ const PORT = +process.env.PORT || 10630;
     await t.ev('notice(null), 1');
     // (c) own box in the sheet with no photos and no purge mark
     const c = G2.sentBox({ id: 'np', seq: 2, sheetRow: 151, photos: [], photosLinked: true, row: { customer: 'PETER PAN', tracking: 'TBA333333333333', weight: '9', contents: 'CHARLIE LAMP (1 TOTAL)' } });
-    ctl.sheet.set(151, G.sheetRow(G.today(), c.sentCells.slice(0, 7), []));
+    ctl.sheet.set(151, G.sheetRow(G.today(), c.sentCells.slice(0, 7), [], c.rid));
     await G2.inject(t, [], [c]); await G.reload(t);
     c0 = claudeN();
     await typeField(t, 'np', 'note', 'ALSO 2 PHONE CASE');

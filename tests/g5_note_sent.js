@@ -2,7 +2,7 @@
 // "Changed", ready for Update sheet row — never a "✓ Row" card with a NOTE chip whose items no read ever saw.
 const { G, L, begin5, shot, typeField, view } = require('./lib_g5.js');
 (async () => {
-  const ctl = {};
+  const ctl = { v: 11 };                              // (Update needs backend v11 with box codes: Code.gs itself)
   const t = await begin5(ctl);
   let ok = true, why = '';
   try {

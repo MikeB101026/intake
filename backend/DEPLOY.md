@@ -13,8 +13,18 @@ Deploy `backend/Code.gs` as one Apps Script version, then point all three existi
 
 Open each existing `/exec` address in a browser. Each must return JSON containing `"ok":true` and `"v":11`. Compare all three; a single old version means that deployment still needs editing. Deploy the backend before the v40 app so existing v39 phones keep their legacy photo-upload behavior while the new app turns on exact Drive-ID confirmation after its ping refreshes the cached version. Then open the app's Settings and save the existing connection. It should report backend v11.
 
+## Turn on box codes (once, after the deploy)
+
+Box codes tell the app which sheet row is each box's own (a hidden column, BK by default, headed "APP BOX ID - do not edit"). Until they are on, v40 phones only send: photos and Updates wait on the phone.
+
+1. In the script editor, select `setup` in the function menu and click **Run**. Open **Execution log**. It must end with `Box codes: ready (MAIN LOG (MBS), MARC)`. If it says `NOT turned on`, it lists the first filled cells of column BK: that column must be empty below row 1 on every log tab (move whatever is there, then run `setup` again).
+2. Open each of the three `/exec` addresses again. Each must now show `"ids":1` as well as `"v":11`.
+3. Only then install app v40 on the phones. Phones still on v39 keep working; their new rows get box codes too.
+
+Do not edit, sort or clear column BK by hand. Copying a whole row copies its code: the app then asks which of the two rows is the box's.
+
 Keep a local record of the Apps Script version number and which three deployments were updated. Do not copy access codes into the record.
 
 ## Roll back
 
-In **Deploy → Manage deployments**, edit each of the same three deployments and select the prior known-good version from its Version menu. Deploy each edit, then open all three existing `/exec` addresses and confirm they report the prior version. Keep all three on the same version during rollback.
+In **Deploy → Manage deployments**, edit each of the same three deployments and select the prior known-good version from its Version menu. Deploy each edit, then open all three existing `/exec` addresses and confirm they report the prior version. Keep all three on the same version during rollback. v40 phones then only send (photos and Updates wait on the phone) until v11 is back; the box codes in column BK stay where they are and are used again after the re-upgrade.

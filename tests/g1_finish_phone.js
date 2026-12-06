@@ -4,7 +4,7 @@ const { start } = require('./h.js');
 const L = require('./lib_g1.js');
 const NAME = 'g1_finish_phone';
 (async () => {
-  const ctl = {};
+  const ctl = { v: 11 };
   const t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), backend: L.makeBackend(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };

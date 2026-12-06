@@ -12,7 +12,7 @@ const PORT = +process.env.PORT || 10645;
   L.LABELS.L2 = { customer: 'MARY JONSE', tracking: 'TBA222222222222', weight: '7' };
   L.LABELS.L3 = { customer: 'PETER PAM', tracking: 'TBA333333333333', weight: '9' };
   L.LABELS.L4 = { customer: 'ANNA LEA', tracking: 'TBA444444444444', weight: '2' };
-  const ctl = { start: 106 };
+  const ctl = { start: 106, v: 11 };                  // (backend v11 with box codes: Code.gs itself)
   const t = await G.start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), port: PORT, backend: makeBackend5(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };

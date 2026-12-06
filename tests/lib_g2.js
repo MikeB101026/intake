@@ -21,6 +21,13 @@ function makeBackend2(ctl = {}) {
     if (ctl.offline && (ctl.offline === true || ctl.offline.includes(op))) return 'ABORT';
     if (op === 'append' && ctl.appendHook) await ctl.appendHook(body);
     const sh = ctl.sheet;
+    if (op === 'photosId') {                          // (ctl.v 11: answered by Code.gs itself, see lib_g1)
+      const n = ++ctl.photoCalls;
+      if (ctl.photosHook) { const r = await ctl.photosHook(body, n); if (r === 'ABORT') return 'ABORT'; }
+      const out = await base(op, body, calls);
+      if (out && out.error) ctl.rejects.push({ row: +body.row, code: out.code });
+      return out;
+    }
     if (op === 'photos') {
       const n = ++ctl.photoCalls;
       if (ctl.photosHook) { const r = await ctl.photosHook(body, n); if (r === 'ABORT') return 'ABORT'; }
@@ -52,28 +59,10 @@ function makeBackend2(ctl = {}) {
     return base(op, body, calls);
   };
 }
-// Backend v11 on top of makeBackend2 (Code.gs savePhotos_ since v11): ping says 11; a save ADDS the photos sent after the
-// row's links (at most 15, a link already there is not added twice), removes the links listed in body.drop (only
-// those), and answers each photo's Drive id (saved) and the drops it did.
-// It also checks expectCells as Code.gs holdsCells_ does: the row's A–G must still be what the phone last synced.
-const cellKey = (v, i) => i === 2 ? String(parseInt(v, 10) || 1) : i === 5 ? (/INVOICE INCLUDED/i.test(String(v == null ? '' : v)) ? 'Y' : 'N') : alnum(v);
-const holdsCells = (cells, exp) => exp == null || (Array.isArray(exp) && exp.length === 7 && exp.every((v, i) => cellKey((cells || [])[i], i) === cellKey(v, i)));
-function makeBackend11(ctl = {}) {
-  const v10 = makeBackend2(ctl), avbj = ctl.avbj = ctl.avbj || new Map();
-  return async (op, body, calls) => {
-    if (op !== 'photos') { const r = await v10(op, body, calls); return op === 'ping' && r && typeof r === 'object' && !r.error ? Object.assign({}, r, { v: 11 }) : r; }
-    const row = ctl.sheet.rows.find(x => x.row === +body.row);
-    if (row && !holdsCells(row.cells, body.expectCells)) { ctl.rejects.push({ row: +body.row, expect: body.expectTracking, cells: true }); return { error: 'Sheet row ' + body.row + ' no longer holds this box.' }; }
-    if (row && !avbj.has(row.row)) avbj.set(row.row, (row.pics || []).slice());
-    const r = await v10(op, body, calls);
-    if (!r || r === 'ABORT' || r.error || !row) return r;
-    const drop = body.drop || [], prev = avbj.get(row.row).filter(p => !drop.includes(p.id));   // (read after the upload: a save that landed meanwhile counts)
-    const mine = (r.links || []).map(l => ({ id: /\/d\/([^/]+)/.exec(l.url)[1], label: l.label }));
-    const all = [...prev, ...mine.filter(m => !prev.some(p => p.id === m.id))].slice(0, 15);
-    avbj.set(row.row, all); row.pics = all;
-    return Object.assign({}, r, { saved: mine.map((m, i) => ({ label: m.label, id: m.id, url: r.links[i].url })), dropped: drop });
-  };
-}
+// Backend v11: backend/Code.gs itself with box codes on (lib_g6.bridge), on ctl.sheet.rows — every sheet request goes to
+// it (photosId, updateId, claim, locate, append, dayRows…); Claude and the outage switches stay makeBackend2's. A photo
+// save that arrives is counted in ctl.photoCalls (photosHook runs first, as for v10), and recorded in ctl.uploads.
+function makeBackend11(ctl = {}) { ctl.v = 11; return makeBackend2(ctl); }
 // Another phone's row: in the sheet with its photos in Drive (shapes from lib_g1, e.g. ['L4', 'A']).
 async function otherRow(t, ctl, { row, day, cells, shapes }) {
   const pics = [];
@@ -104,15 +93,21 @@ async function inject(t, photos, boxes) {
     d.close();
   }, [ph, boxes]);
 }
-// A box record as the app keeps it, already in the sheet (override any field).
+// A box record as the app keeps it, already in the sheet (override any field). Sent by v40 on backend v11 with box codes:
+// its row carries its code (rid: ridFor(id), made by the main access code), it was accepted with the cells it sent, and
+// it logs into tab o.tab ('T', the fake backends' tab, unless given). coded: false → a box sent before codes (legacy).
+const ridFor = (id, dev = '') => (/^[0-9a-z]{4,40}$/.test(String(id)) ? String(id) : 't' + require('crypto').createHash('sha1').update(String(id)).digest('hex').slice(0, 12)) + '.' + require('crypto').createHash('sha256').update(dev || 'main', 'utf8').digest('hex').slice(0, 4);   // (an id too short for a code: a stand-in)
 function sentBox(o) {
   const row = Object.assign({ customer: 'JOHN SMITH', tracking: 'TBA111111111111', pieces: 1, weight: '4', shipper: 'AMAZON', invoice: false, contents: 'ALPHA SHOE (1 TOTAL)' }, o.row || {});
   const day = o.day || today();
   const sentCells = [row.customer, row.tracking, '1', String(row.weight), row.shipper, row.invoice ? 'INVOICE INCLUDED' : 'NO INVOICE', row.contents, disp(day)];
-  return Object.assign({ day, seq: 1, createdAt: Date.now(), note: '', status: 'sent', proof: [], flags: [], badges: [], read: null, readError: '', edited: {}, ok: false,
-    sentCells, sentAt: Date.now(), trk4s: [], noTotals: false, photosLinked: false }, o, { row, day });
+  const coded = o.coded !== false && !o.imported ? { rid: ridFor(o.id), rowState: 'ok', accepted: sentCells.slice(0, 7), tab: 'T', rowDay: day } : {};
+  const box = Object.assign({ day, seq: 1, createdAt: Date.now(), note: '', status: 'sent', proof: [], flags: [], badges: [], read: null, readError: '', edited: {}, ok: false,
+    sentCells, sentAt: Date.now(), trk4s: [], noTotals: false, photosLinked: false }, coded, o, { row, day });
+  delete box.coded;
+  return box;
 }
-const sheetRowFor = (b, rowNo) => ({ row: rowNo, day: b.day, cells: b.sentCells.slice(0, 7), pics: [] });
+const sheetRowFor = (b, rowNo) => Object.assign({ row: rowNo, day: b.day, cells: b.sentCells.slice(0, 7), pics: [] }, b.rid ? { bid: b.rid } : {});
 async function reload(t) {
   await t.page.reload({ waitUntil: 'load' });
   await t.page.waitForFunction(() => typeof window.__ev === 'function');
@@ -135,4 +130,4 @@ async function camOnCard(t, id, shots) {
 // Nothing reading, sending, saving photos or uploading.
 const IDLE2 = L.IDLE + ' && !LINK.q.length && !S.linking';
 async function idle(t, timeout = 30000) { await L.waitFor(t, IDLE2, timeout); await t.page.waitForTimeout(300); await L.waitFor(t, IDLE2, timeout); }
-module.exports = { L, makeBackend2, makeBackend11, otherRow, inject, sentBox, sheetRowFor, reload, box, cardText, expand, camOnCard, idle, today, daysAgo, disp, alnum };
+module.exports = { L, makeBackend2, makeBackend11, otherRow, inject, sentBox, sheetRowFor, ridFor, reload, box, cardText, expand, camOnCard, idle, today, daysAgo, disp, alnum };

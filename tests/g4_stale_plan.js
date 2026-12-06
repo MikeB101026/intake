@@ -5,7 +5,7 @@
 const G = require('./lib_g4.js'), L = G.L;
 const NAME = 'g4_stale_plan';
 (async () => {
-  const ctl = { start: 8011 };
+  const ctl = { start: 8011, v: 11 };                 // (backend v11 with box codes: Code.gs itself)
   const t = await G.begin(ctl);
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };

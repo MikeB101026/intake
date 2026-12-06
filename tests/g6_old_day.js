@@ -11,7 +11,7 @@ const NAME = 'g6_old_day';
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
   const [D, D1, D2, D3] = [0, 1, 2, 3].map(n => G6.daysAgo(n));
-  const be = G6.loadBackend({ props: { NEXT_ROW: '1518', LAST_SEP: JSON.stringify({ row: 1512, day: D }) } });
+  const be = G6.loadBackend({ props: { NEXT_ROW: '1518', LAST_SEP: JSON.stringify({ row: 1512, day: D }), ID_READY: '1' } });   // (box codes on)
   const sh = be.sh;
   const other = (day, r) => [`OTHER ${r}`, `1Z${String(r).padStart(16, '0')}`, '1', '3', 'UPS', 'NO INVOICE', `THING ${r} (1 TOTAL)`];
   G6.sepRow(sh, 990, D3); for (let r = 991; r <= 999; r++) G6.boxRow(sh, r, D3, other(D3, r));
@@ -21,7 +21,7 @@ const NAME = 'g6_old_day';
     const r = 1001 + i, at = Date.now() - 50 * 3600000 + i * 60000;
     const b = G2.sentBox({ id: 'own' + i, seq: i + 1, day: D2, sheetRow: r, createdAt: at - 30000, sentAt: at, photos: [], photosLinked: true, savedIds: [],
       row: { customer: `OWN BOX ${i}`, tracking: `TBA${String(500000000000 + i)}`, weight: '4', contents: `OWN THING ${i} (1 TOTAL)` } });
-    G6.boxRow(sh, r, D2, b.sentCells.slice(0, 7));
+    G6.boxRow(sh, r, D2, b.sentCells.slice(0, 7)); b.tab = 'MAIN LOG (MBS)'; sh.set(r, 63, b.rid);   // (its row carries its code)
     mine.push(b);
   }
   for (let r = 1011; r <= 1030; r++) G6.boxRow(sh, r, D2, other(D2, r));

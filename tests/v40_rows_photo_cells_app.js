@@ -1,79 +1,41 @@
-// ROWS (recheck 4, items 1 and 12): photo saves after the office typed over a box's row, with backend/Code.gs itself
-// (v11 checks A–G against expectCells).
-//  1) A box with a real tracking number whose card is "Changed" (a re-read added a line, not updated yet), and one of
-//     yesterday's (its day not on screen): the office fixes a weight in each row. Their photos save at their rows —
-//     the tracking number tells the row (v40 before sent the stale A–G for every box: refused at every retry, the
-//     earlier day's for good, with "row no longer holds this box").
-//  2) A box whose tracking has no number: A–G still go with its save, so a row typed over (or a neighbour's) is
-//     refused and its photos stay on the phone.
-//  3) The v11 test fakes (lib_g4 BACKEND_V=11, lib_g2 makeBackend11) refuse and take the same saves as Code.gs (they
-//     didn't check expectCells, so no fake-backed test could show a refused save).
-const path = require('path');
-const { start } = require('./h.js');
-const G = require('./lib_g4.js'), L = G.L, G6 = require('./lib_g6.js'), G2 = require('./lib_g2.js');
+// ROWS (recheck 4 items 1 and 12; box codes, v40 fix 8): photo saves after the office typed over a box's row, against
+// backend/Code.gs itself.
+//  1) Boxes with a real tracking number — one whose card is "Changed" (not updated yet), one of yesterday (its day not on
+//     screen): the office fixes a weight in each row. Their photos save at their rows with no refusal: the gate looks only
+//     at a real tracking number (v40 before sent stale A–G for every box: refused at every retry).
+//  2) A vendor-name box: a weight typed over pauses its save (CHECK — every one of A–G counts for a tracking that can't
+//     tell rows apart); [Still this box] lets it go, at its row.
+//  3) The backend refuses a save whose accepted cells don't hold (CHECK), never a numbered box for a weight.
+const I = require('./lib_ids.js'), { G } = I;
 const NAME = 'v40_rows_photo_cells_app';
 (async () => {
-  let ok = true, why = '', t;
+  let ok = true, why = '', T;
   const fail = m => { ok = false; why += m + '; '; };
   try {
-    // 3) the fakes against Code.gs: one stale save, one current
-    const REPO = process.env.REPO || path.resolve(__dirname, '..'), day = G.today();
-    const cells = ['ANNA LEE', 'DELIVERED BY ACME FURNITURE', '1', '30', 'AMAZON', 'NO INVOICE', 'SOFA (1 TOTAL)'];
-    const stale = cells.slice(); stale[3] = '31';
-    const photo = { label: 'LABEL 1', name: 'intake x p.jpg', photoId: 'p', b64: 'AAAA' };
-    const be0 = G6.loadBackend({ file: path.resolve(REPO, 'backend', 'Code.gs') });
-    G6.boxRow(be0.sh, 50, day, cells);
-    const ctl4 = { v: 11 }, f4 = G.makeBackend4(ctl4); ctl4.sheet.set(50, G.sheetRow(day, cells, []));
-    const ctl2 = { sheet: { rows: [{ row: 50, day, cells: cells.slice(), pics: [] }], next: 51 } }, f2 = G2.makeBackend11(ctl2);
-    for (const [label, exp, want] of [['stale A–G', stale, false], ['current A–G', cells, true]]) {
-      const body = { op: 'photos', row: 50, expectTracking: cells[1], expectCells: exp, photos: [photo] };
-      const real = !be0.call(body).error, r4 = await f4('photos', body), r2 = await f2('photos', body);
-      if (real !== want) fail(`3) Code.gs ${label}: ${real ? 'saved' : 'refused'}`);
-      if (!r4.error !== want) fail(`3) lib_g4 v11 ${label}: ${r4.error ? 'refused' : 'saved'} (Code.gs ${want ? 'saves' : 'refuses'})`);
-      if (!r2.error !== want) fail(`3) lib_g2 makeBackend11 ${label}: ${r2.error ? 'refused' : 'saved'} (Code.gs ${want ? 'saves' : 'refuses'})`);
-    }
-
-    // 1) and 2) the app against Code.gs
-    const be = G6.loadBackend({ file: path.resolve(REPO, 'backend', 'Code.gs'), props: { NEXT_ROW: '104', LAST_SEP: JSON.stringify({ row: 99, day }) } });
-    const ctl = { blockPhotos: true }, base = G6.harnessBackend(be, ctl);
-    ctl.hook = op => (op === 'photos' && ctl.blockPhotos ? 'ABORT' : undefined);
-    t = await start({ repo: REPO, backend: base });
-    await L.waitFor(t, 'PACE.ready || PACE.off', 15000); await G.idle(t);
     const y = G.daysAgo(1);
-    G6.sepRow(be.sh, 90, y); G6.sepRow(be.sh, 99, day);
-    const mk = (id, seq, row, d, customer, tracking, weight) => G.G2.sentBox({ id, seq, day: d, sheetRow: row, linkedBv: 11, photosLinked: false, row: { customer, tracking, weight, shipper: 'AMAZON', contents: 'ALPHA SHOE (1 TOTAL)' },
-      linkError: 'No connection to the backend. Check your signal and try again.', linkErrAt: Date.now() });
-    const bx = [mk('n', 1, 100, day, 'MARY JONES', 'TBA222222222222', '12'), mk('old', 1, 91, y, 'PETER PAN', 'TBA333333333333', '40'),
-      mk('v', 2, 101, day, 'KAY MOSS', 'DELIVERED BY ACME FURNITURE', '20'), mk('c', 3, 102, day, 'BOB KING', 'TBA555555555555', '6')];
-    for (const b of bx) G6.boxRow(be.sh, b.sheetRow, b.day, b.sentCells.slice(0, 7));
-    await G.setLs(t, { autoSend: '0', nextRowSeen: '104' });
-    await G.seed(t, bx);
-    await t.ev('syncDay()'); await G.idle(t);
-    // n's card: a re-read added a line (not updated yet: "Changed"); then the office fixes the weights by hand
-    await t.ev('patchBox("n", x => { x.row.contents = "ALPHA SHOE (1 TOTAL) ///\\nCAMERA ITEM (1 TOTAL)"; })'); await G.idle(t);
-    if ((await G.box(t, 'n')).view !== 'dirty') fail('setup: n\'s card not "Changed"');
-    be.sh.set(100, 4, 13); be.sh.set(91, 4, 41);
-    await t.ev('syncDay()'); await G.idle(t);                          // (n is "Changed": it keeps what it last synced)
-    be.sh.set(101, 4, 21);                                             // v's row typed over after the last sync
-    ctl.blockPhotos = false;
-    const n0 = ctl.bodies.length;
-    await t.ev('allBoxes().forEach(b => linkFresh(b)); retryLinks(); 1');
-    await L.waitFor(t, 'S.boxes.get("n").photosLinked && S.boxes.get("old").photosLinked', 20000).catch(() => {}); await G.idle(t);
-    const st = id => t.ev(`JSON.stringify((b => ({ linked: !!b.photosLinked, err: b.linkError || '' }))(S.boxes.get(${JSON.stringify(id)})))`).then(JSON.parse);
-    for (const [id, row] of [['n', 100], ['old', 91]]) {
-      const s = await st(id);
-      if (!s.linked || !be.sh.get(row, 48)) fail(`1) ${id}'s photos not saved at its row ${row} after a hand edit: ${s.err}`);
+    T = await I.open({ day: y, sep: 90 });
+    const r = await I.sendBoxes(T, [{ id: 'oldbox', day: y, row: { customer: 'OLD ONE', tracking: '1Z0000000000000Q01', weight: '3', contents: 'Q (1 TOTAL)' } },
+      { id: 'numbox', row: { customer: 'NUM ONE', tracking: '1Z0000000000000N01', weight: '4', contents: 'N (1 TOTAL)' } },
+      { id: 'vendbox', row: { customer: 'VEND ONE', tracking: 'DELIVERED BY ACME', weight: '5', contents: 'V (1 TOTAL)' } }], { holdPhotos: true });
+    await T.t.ev('patchBox("numbox", x => { x.row.contents = "N (2 TOTAL)"; x.edited.contents = true; }).then(() => 1)');   // "Changed"
+    T.sh.set(r.oldbox, 4, 13); T.sh.set(r.numbox, 4, 14); T.sh.set(r.vendbox, 4, 15);
+    const m0 = I.mark(T);
+    await G.reload(T.t); await I.save(T); await I.sync(T); await I.save(T);
+    for (const id of ['oldbox', 'numbox']) {
+      const b = await I.st(T.t, id);
+      if (!b.linked || I.linksAt(T.sh, r[id]).length !== 2 || b.state !== 'ok') fail(`1) ${id}: ${JSON.stringify({ linked: b.linked, state: b.state, links: I.linksAt(T.sh, r[id]).length })}`);
     }
-    // 2) the box with no number: its save still carries A–G; its typed-over row refuses it (photos stay on the phone)
-    const sent = ctl.bodies.slice(n0).filter(x => x.op === 'photos');
-    const vs = sent.filter(x => +x.row === 101);
-    if (!vs.length || vs.some(x => !Array.isArray(x.expectCells))) fail('2) v\'s save went without A–G: ' + JSON.stringify(vs.map(x => !!x.expectCells)));
-    if (sent.some(x => +x.row !== 101 && x.expectCells)) fail('1) a numbered box\'s save still sends A–G');
-    if (be.sh.get(101, 48) || (await st('v')).linked) fail('2) v\'s photos were linked to its typed-over row before a sync took the change');
-    if (!(await t.ev('S.boxes.get("v").photos.length'))) fail('2) v\'s photos left the phone');
-
-    if (G.pageErrors(t).length) fail('page errors ' + JSON.stringify(G.pageErrors(t)));
+    let v = await I.st(T.t, 'vendbox');
+    if (v.state !== 'check' || v.linked || I.linksAt(T.sh, r.vendbox).length) fail('2) before Still: ' + JSON.stringify({ state: v.state, linked: v.linked }));
+    await I.tap(T, 'vendbox', 'still'); await I.save(T);
+    v = await I.st(T.t, 'vendbox');
+    if (!v.linked || I.linksAt(T.sh, r.vendbox).length !== 2) fail('2) after Still: ' + JSON.stringify({ linked: v.linked }));
+    // 3) the backend's own gate: a save naming stale accepted cells of a vendor box is refused (CHECK), nothing written
+    const s = T.be.call({ op: 'photosId', stamp: v.rid, tab: I.MAIN, expect: ['VEND ONE', 'DELIVERED BY ACME', '1', '5', 'UPS', 'NO INVOICE', 'V (1 TOTAL)'], photos: [] });
+    if (s.code !== 'CHECK') fail('3) stale cells: ' + JSON.stringify(s));
+    if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
+    if (G.pageErrors(T.t).length) fail('page errors ' + JSON.stringify(G.pageErrors(T.t)));
   } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
-  finally { if (t) await t.close(); }
-  L.report(NAME, ok, why);
+  finally { if (T) await T.t.close(); }
+  I.report(NAME, ok, why);
 })();

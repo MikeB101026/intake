@@ -1,40 +1,33 @@
-// F17: the backend looks back only 500 rows, so a busy day opened two days later comes back cut off at the top. With a
-// backend that says where it started looking ("from", v11), a box whose row is above that is unknown, never "Not in
-// sheet" (v37 flagged it — "never went into the sheet, Send as a new row" — which led to a second row); an old flag on
-// such a box is left as it is; a box inside the scanned rows that points at another day's row is still flagged. The
-// live v10 sends no "from", so its answer can't show a row is missing (recheck 4; v40 before still flagged a box sent in
-// the last 3 days): no box is newly flagged, an old flag stays.
-const G = require('./lib_g4.js'), L = G.L;
+// F17 / recheck 4 item 18 (box codes, v40 fix 8): the day's rows come back cut off at the top (the backend looks back
+// 3,000 rows: a busy log, a day opened days later). A box whose row is above that window is never "Not in sheet" and
+// never gone: on v11 its code is looked for in the whole log (locate) and found — it stays bound, its Update goes there.
+// On the live v10 (WAIT) no box is ever gone or flagged, whatever the sheet check returns.
+// (v37 flagged such a box "never went into the sheet — Send as a new row", which led to a second row.)
+const I = require('./lib_ids.js'), { G } = I;
 const NAME = 'g4_window_from';
 (async () => {
-  const ctl = { start: 8011, sendFrom: true, window: 500 };
-  const t = await G.begin(ctl);
   let ok = true, why = '';
-  const fail = m => { ok = false; why += m + '; '; };
-  try {
-    const D = G.daysAgo(2), ago = Date.now() - 56 * 3600000;
-    const mk = (id, seq, row, trk, extra) => G.G2.sentBox(Object.assign({ id, seq, day: D, sentAt: ago, createdAt: ago, sheetRow: row, photosLinked: true, row: { customer: 'BOX ' + id.toUpperCase(), tracking: trk, weight: '3' } }, extra || {}));
-    const u = mk('u', 1, 8012, 'TBA101010101010'), w = mk('w', 2, 8016, 'TBA202020202020'), x = mk('x', 3, 8011, 'TBA303030303030', { wrongRow: true });
-    ctl.sheet.set(8011, G.sheetRow(G.daysAgo(6), ['SOMEONE ELSE', 'TBA303030303030', '1', '1', 'AMAZON', 'NO INVOICE', ''], []));
-    ctl.sheet.set(8012, G.sheetRow(D, u.sentCells.slice(0, 7), []));
-    ctl.sheet.set(8016, G.sheetRow(G.daysAgo(5), ['OLDER DAY', 'TBA202020202020', '1', '2', 'AMAZON', 'NO INVOICE', ''], []));
-    for (let n = 8017; n <= 8020; n++) ctl.sheet.set(n, G.sheetRow(D, ['OTHER PHONE ' + n, 'TBA9999999' + n, '1', '5', 'AMAZON', 'NO INVOICE', ''], []));
-    ctl.sheet.set(8515, G.sheetRow(G.today(), ['TODAY LAST', 'TBA888888888888', '1', '1', 'AMAZON', 'NO INVOICE', ''], []));
-    await G.setLs(t, { autoSend: '0', nextRowSeen: '8516' });
-    await G.seed(t, [u, w, x]);
-    await t.ev(`S.day = "${D}", render(), 1`);     // the operator opens that day from the list
-    await t.ev('syncDay()'); await G.idle(t);
-    const st = async id => (await G.box(t, id)).wrongRow;
-    if (await st('u')) fail('box u (row 8012, above where the backend looked) flagged "Not in sheet"');
-    if (!(await st('x'))) fail('box x\'s old flag was cleared');
-    if (!(await st('w'))) fail('box w (row 8016 holds an older day\'s box) not flagged');
-    // the live v10: no "from" — u (sent 56 h ago, above the day's first row it sent) is not known to be missing
-    ctl.sendFrom = false;
-    await t.ev('syncDay()'); await G.idle(t);
-    if (await st('u')) fail('live v10 (no "from"): box u flagged "Not in sheet" (its row may be above where the backend looked)');
-    if (!(await st('x')) || !(await st('w'))) fail('live v10 (no "from"): an old flag was cleared');
-    if (G.pageErrors(t).length) fail('page errors ' + JSON.stringify(G.pageErrors(t)));
-  } catch (e) { fail('exception ' + String(e.message).split('\n')[0]); }
-  finally { await t.close(); }
-  L.report(NAME, ok, why);
+  for (const v of [11, 10]) {
+    const fail = m => { ok = false; why += `v${v}: ${m}; `; };
+    let T;
+    try {
+      const d = G.daysAgo(4);
+      T = await I.open({ v, day: d, sep: 99 });
+      await T.t.ev(`(S.day = ${JSON.stringify(d)}, render(), 1)`);
+      const r = await I.sendBoxes(T, [{ id: 'oldbox1', day: d, row: { customer: 'OLD ONE', tracking: 'TBA313131313131', weight: '3', contents: 'O (1 TOTAL)' } }]);
+      I.G6.fillLog(T.sh, r.oldbox1 + 1, [G.daysAgo(1)], 3100);
+      T.be.props.set('NEXT_ROW', String(r.oldbox1 + 3102));
+      await I.settle(T); await I.settle(T);
+      const b = await I.st(T.t, 'oldbox1');
+      if (b.state === 'gone' || b.view === 'wrong' || b.row !== r.oldbox1) fail('the box: ' + JSON.stringify({ state: b.state, view: b.view, row: b.row }));
+      if (v === 11) {
+        if (b.state !== 'ok') fail('not bound: ' + b.state);
+        await T.t.ev('patchBox("oldbox1", x => { x.row.weight = "4"; x.edited.weight = true; }).then(() => updateRows("oldbox1")).then(() => 1)'); await G.idle(T.t, 60000);
+        if (T.sh.row(r.oldbox1)[3] !== '4') fail('its Update did not go: ' + JSON.stringify(T.sh.row(r.oldbox1)));
+      }
+      if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
+    } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
+    finally { if (T) await T.t.close(); }
+  }
+  I.report(NAME, ok, why);
 })();

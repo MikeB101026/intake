@@ -1,55 +1,47 @@
-// ROWS (recheck 5, item 2): "mark as sent" in the repeat bar marks the box as the row the repeat check found. While the
-// bar is open the office deletes a row above it: that row number now holds the NEXT box (another tracking, no photo
-// links yet). The tap must refuse — the row at that number is no longer the repeat (its tracking, the customer on the
-// button) — and nothing may go to that row (v40 round 5: the box was bound to the other box's row, its sent cells became
-// that row's, its photos were saved there under that row's own tracking, and Update would write over it).
-// Then (control) Cancel and Send again: the bar names the row's new number, and mark as sent works there.
-// Backend v10 (the live one) and v11 (lib_g4), no sheet check in between.
-const G = require('./lib_g4.js'), L = G.L;
+// ROWS (recheck 5 item 2; recheck 7 low 3; box codes, v40 fix 8): "mark as sent" in the repeat bar. The repeat check
+// reads the named row's cells and code under the append's lock (no extra read when the bar opens, none at the tap).
+// While the bar is open the office deletes a row above, so the named number now holds the NEXT row (BETA).
+//  1) the repeat (ALPHA) has no code: the tap's claim attaches the row of the day holding exactly ALPHA's cells — ALPHA,
+//     wherever it moved — never BETA's row, whatever is at the number now; BETA gets nothing.
+//  2) the repeat's cells were typed over since: the claim is refused (NOT_EXACT, "Row N changed in the sheet since it was
+//     shown") and nothing is marked.
+//  3) the repeat carries another phone's code: the box becomes that box (its code), wherever the row is now.
+// (v40 round 5: the box was bound to the row at the number — the other box's — and its photos and Update went there.)
+const I = require('./lib_ids.js'), { G } = I;
 const NAME = 'v40_rows_adopt_shift';
-const holdSync = (t, on) => t.ev(on ? 'Object.defineProperty(document, "hidden", { configurable: true, get: () => true }), 1' : 'delete document.hidden, 1');
 (async () => {
-  let ok = true, why = '';
+  let ok = true, why = '', T;
   const fail = m => { ok = false; why += m + '; '; };
-  for (const V of [10, 11]) {
-    const ctl = { start: 119, v: V, sendFrom: V >= 11 };
-    const t = await G.begin(ctl);
-    try {
-      const day = G.today();
-      await G.setLs(t, { autoSend: '0', nextRowSeen: '123' });
-      await G.seed(t, [G.readyBox({ id: 'p1', seq: 5, row: { customer: 'ACME CORP', tracking: 'TBA111111111111', weight: '7', contents: 'LAMP (1 TOTAL)' } })]);
-      await G.idle(t);
-      await holdSync(t, true);
-      ctl.sheet.set(120, G.sheetRow(day, ['OLD GUY', 'TBA909090909090', '1', '2', 'AMAZON', 'NO INVOICE', 'CUP (1 TOTAL)'], [{ id: 'OLDGUYLABELFILExxxxxxxxxx', label: 'LABEL 1' }]));
-      ctl.sheet.set(121, G.sheetRow(day, ['ACME CORP', 'TBA111111111111', '1', '7', 'AMAZON', 'NO INVOICE', 'LAMP (1 TOTAL)']));
-      ctl.sheet.set(122, G.sheetRow(day, ['BETA LLC', 'TBA222222222222', '1', '9', 'AMAZON', 'NO INVOICE', 'VASE (1 TOTAL)']));
-      await t.ev('planSend([S.boxes.get("p1")])'); await G.idle(t);
-      const bar = () => t.page.evaluate(() => { const el = document.querySelector('#plan'); return { shown: !el.hidden, text: el.textContent.replace(/\s+/g, ' '), adopt: el.querySelectorAll('[data-adopt]').length }; });
-      let p = await bar();
-      if (!p.shown || !p.adopt || !/row 121/.test(p.text)) throw new Error('setup: no "mark as sent" for row 121: ' + (p.shown ? p.text : await G.noticeText(t)));
-      G.deleteRow(ctl, 120);                                      // the office deletes a row above: BETA is at 121 now
-      const beta = JSON.stringify(ctl.sheet.get(121));
-      await t.page.click('#plan [data-adopt]'); await t.page.waitForTimeout(300); await G.idle(t);
-      const b = await G.box(t, 'p1');
-      if (b.sheetRow) fail(`v${V}: p1 marked as sent at row ${b.sheetRow} (now BETA's): sent cells ${JSON.stringify(b.sentCells)}`);
-      if (ctl.uploads.length) fail(`v${V}: photos saved to rows ${JSON.stringify(ctl.uploads.map(u => u.row))}`);
-      if (JSON.stringify(ctl.sheet.get(121)) !== beta) fail(`v${V}: BETA's row 121 changed: ${JSON.stringify(ctl.sheet.get(121))}`);
-      if (!/changed/i.test(await G.noticeText(t))) fail(`v${V}: notice: ${await G.noticeText(t)}`);
-      // control: Cancel, Send again — the repeat is at 120 now, and marking it there works
-      if ((await bar()).shown) { await t.page.click('#planCancel'); await G.idle(t); }
-      await t.ev('planSend([S.boxes.get("p1")])'); await G.idle(t);
-      p = await bar();
-      if (!p.shown || !p.adopt || !/row 120/.test(p.text)) fail(`v${V}: control: the bar doesn't name row 120: ${p.shown ? p.text : await G.noticeText(t)}`);
-      else {
-        await t.page.click('#plan [data-adopt]'); await t.page.waitForTimeout(300); await G.idle(t);
-        const c = await G.box(t, 'p1');
-        if (c.sheetRow !== 120 || !c.linked) fail(`v${V}: control: not marked as sent at row 120: ${JSON.stringify({ row: c.sheetRow, linked: c.linked, notice: await G.noticeText(t) })}`);
-        if (ctl.uploads.some(u => u.row !== 120)) fail(`v${V}: control: photos saved to rows ${JSON.stringify(ctl.uploads.map(u => u.row))}`);
-      }
-      await holdSync(t, false);
-      if (G.pageErrors(t).length) fail(`v${V}: page errors ` + JSON.stringify(G.pageErrors(t)));
-    } catch (e) { fail(`v${V}: exception ` + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
-    finally { await t.close(); }
-  }
-  L.report(NAME, ok, why);
+  try {
+    T = await I.open();
+    const ALPHA = ['ALPHA', 'TBA111111111111', '1', '7', 'AMAZON', 'NO INVOICE', 'LAMP (1 TOTAL)'], BETA = ['BETA', 'TBA222222222222', '1', '3', 'AMAZON', 'NO INVOICE', 'MUG (1 TOTAL)'];
+    const lay = () => { T.sh.rows = new Map(); I.G6.sepRow(T.sh, 99, T.day); I.G6.boxRow(T.sh, 100, T.day, ['FILLER', 'TBA000000000001', '1', '1', 'UPS', 'NO INVOICE', 'X (1 TOTAL)']); I.G6.boxRow(T.sh, 101, T.day, ALPHA); I.G6.boxRow(T.sh, 102, T.day, BETA); T.be.props.set('NEXT_ROW', '103'); };
+    const bar = () => T.t.ev('document.querySelector("#plan").hidden ? "" : document.querySelector("#plan").textContent');
+    const tapMark = async () => { const n0 = I.mark(T); await T.t.click ? 0 : 0; await T.t.page.click('#plan [data-adopt="0"]'); await T.t.page.waitForTimeout(400); await G.idle(T.t, 60000); return I.writes(T, n0); };
+    for (const k of [1, 2, 3]) {
+      lay();
+      if (k === 3) T.sh.set(101, 63, 'phonetwoalpha.beef');
+      const id = 'boxp' + k;
+      await G.seed(T.t, [G.readyBox({ id, seq: k, row: { customer: 'ALPHA', tracking: 'TBA111111111111', weight: '7', shipper: 'AMAZON', contents: 'LAMP (1 TOTAL)' } })]);
+      await T.t.ev(`planSend([S.boxes.get(${JSON.stringify(id)})]).then(() => 1)`); await G.idle(T.t, 60000);
+      const reads = T.ctl.bodies.filter(b => b.op === 'dayRows').length;
+      if (!/#\d is row 101/.test(await bar())) throw new Error(`setup ${k}: bar ${await bar()}`);
+      T.sh.deleteRows(100, 1);                                  // ALPHA 100, BETA 101
+      if (k === 2) T.sh.set(100, 4, 8);                         // and ALPHA typed over
+      const beta = I.snap(T.sh, 101);
+      const w = await tapMark();
+      await I.settle(T);
+      const b = await I.st(T.t, id);
+      if (T.ctl.bodies.filter(x => x.op === 'dayRows').length > reads + 4) fail(`${k}) extra reads at the tap`);
+      if (I.snap(T.sh, 101) !== beta) fail(`${k}) BETA's row was written`);
+      if (k === 1 && (b.row !== 100 || b.state !== 'ok' || T.sh.id(100) !== b.rid || !b.rid.startsWith(id + '.'))) fail('1) ' + JSON.stringify({ row: b.row, state: b.state, rid: b.rid, at100: T.sh.id(100) }));
+      if (k === 2 && (b.row || T.sh.id(100) || !/Row 101 changed in the sheet since it was shown/.test(await G.noticeText(T.t)))) fail('2) ' + JSON.stringify({ row: b.row, notice: await G.noticeText(T.t), w: w.map(x => x.op) }));
+      if (k === 3 && (b.row !== 100 || b.rid !== 'phonetwoalpha.beef' || b.state !== 'ok')) fail('3) ' + JSON.stringify({ row: b.row, rid: b.rid, state: b.state }));
+      if (k === 2) await T.t.page.click('#planCancel').catch(() => {});
+    }
+    if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
+    if (G.pageErrors(T.t).length) fail('page errors ' + JSON.stringify(G.pageErrors(T.t)));
+  } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
+  finally { if (T) await T.t.close(); }
+  I.report(NAME, ok, why);
 })();

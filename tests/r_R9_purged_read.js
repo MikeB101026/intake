@@ -13,7 +13,7 @@ const NAME = 'r_R9_purged_read';
 const PORT = +process.env.PORT || 10400;
 let ok = true, why = '';
 async function run(BV) {
-  const ctl = {}, base = L.makeBackend(ctl);
+  const ctl = { v: 11 }, base = L.makeBackend(ctl);
   // v40 clears only photos whose Drive file is confirmed: by its link (v10) or by the saved list (v11).
   let nFile = 0;
   const backend = async (op, body, calls) => {

@@ -6,7 +6,7 @@ const { start } = require('./h.js');
 const G = require('./lib_g2.js'), L = G.L;
 const NAME = 'g2_retry';
 (async () => {
-  const ctl = {};
+  const ctl = { v: 11 };
   const t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), backend: G.makeBackend2(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
@@ -18,8 +18,8 @@ const NAME = 'g2_retry';
     await G.inject(t, [{ id: 'y1', shape: 'L1', kind: 'label', box: 'yday' }, { id: 'y2', shape: 'A', kind: 'item', box: 'yday' },
       { id: 'z1', shape: 'L2', kind: 'label', box: 'tday' }, { id: 'z2', shape: 'B', kind: 'item', box: 'tday' }], [y, z]);
     ctl.sheet.rows.push(G.sheetRowFor(y, 100), G.sheetRowFor(z, 101));
-    ctl.offline = ['photos'];                          // still no signal for photos
-    const arrived = () => t.calls.filter(c => c.op === 'photos').length;
+    ctl.offline = ['photosId'];                          // still no signal for photos
+    const arrived = () => t.calls.filter(c => c.op === 'photosId').length;
     await G.reload(t);
     await L.waitFor(t, 'S.boxes.size === 2', 10000);
     await t.page.waitForTimeout(1500); await G.idle(t);

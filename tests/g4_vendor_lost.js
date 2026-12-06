@@ -6,7 +6,7 @@ const G = require('./lib_g4.js'), L = G.L;
 const NAME = 'g4_vendor_lost';
 const rowsOf = (ctl, customer) => [...ctl.sheet.entries()].filter(([n, r]) => r.cells[0] === customer).map(([n]) => n);
 (async () => {
-  const ctl = { start: 106 };
+  const ctl = { start: 106, v: 11 };                   // (backend v11 with box codes: Code.gs itself)
   const t = await G.begin(ctl);
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };

@@ -1,40 +1,32 @@
-// F20: a send whose row went in but whose answer was lost; the operator then corrects the weight (9 → 12) before the
-// row is found again — by the 30-s sync (A) or by tapping Send again (B). The box must then show "Changed" (the sheet
-// still says 9) and Update must write 12. v37 noted the corrected values as what the sheet held: "✓ Row", no Update,
-// and the next sync put 9 back on the card.
-const G = require('./lib_g4.js'), L = G.L;
+// F20 (box codes, v40 fix 8): a send whose row went in but whose answer was lost; the operator then corrects the weight
+// (9 → 12) before the row is found again — by the 30-s sync, by its code (A), or by tapping Send again, the backend's
+// "again" (B). The box then shows "Changed" (the sheet still says 9) and Update writes 12. Meanwhile the office fixed the
+// customer's spelling in that row: that fix is taken over, never written back.
+// (v37 noted the corrected values as what the sheet held: "✓ Row", no Update, and the next sync put 9 back.)
+const I = require('./lib_ids.js'), { G } = I;
 const NAME = 'g4_adopt_edit';
 (async () => {
-  const ctl = { start: 106 };
-  const t = await G.begin(ctl);
   let ok = true, why = '';
-  const fail = m => { ok = false; why += m + '; '; };
-  try {
-    await G.setLs(t, { autoSend: '0', nextRowSeen: '107' });
-    await G.seed(t, [G.readyBox({ id: 'a', seq: 1, row: { customer: 'NINA COLE', tracking: 'TBA111111111111', weight: '9' } }),
-      G.readyBox({ id: 'b', seq: 2, row: { customer: 'OMAR DAY', tracking: 'TBA222222222222', weight: '9' } })]);
-    await G.idle(t);
-    for (const [id, how] of [['a', 'sync'], ['b', 'send']]) {
-      ctl.lose.append = 1;
-      await t.ev(`planSend([S.boxes.get("${id}")])`); await G.idle(t);
-      const row = G.rowsWith(ctl, id === 'a' ? 'TBA111111111111' : 'TBA222222222222')[0];
-      if (!row) { fail(id + ': setup, no row written'); continue; }
-      await t.ev(`patchBox("${id}", x => { x.row.weight = "12"; x.edited.weight = true; }).then(() => 1)`);   // the weight fixed on the card
-      if (how === 'sync') await t.ev('syncDay()'); else await t.ev(`planSend([S.boxes.get("${id}")])`);
-      await G.idle(t);
-      let b = await G.box(t, id);
-      if (b.sheetRow !== row) { fail(`${id} (${how}): row ${row} not taken as its own (${b.sheetRow})`); continue; }
-      if (b.view !== 'dirty') fail(`${id} (${how}): shows "${b.view}" after the row was found, the sheet still says ${ctl.sheet.get(row).cells[3]}`);
-      await t.ev('syncDay()'); await G.idle(t);
-      b = await G.box(t, id);
-      if (b.row.weight !== '12') fail(`${id} (${how}): the next sync put ${b.row.weight} back on the card`);
-      if (b.view === 'dirty') { await t.ev('updateRows()'); await G.idle(t); }
-      if (ctl.sheet.get(row).cells[3] !== '12') fail(`${id} (${how}): the sheet says ${ctl.sheet.get(row).cells[3]}`);
-      if ((await G.box(t, id)).view !== 'sent') fail(`${id} (${how}): not "sent" after Update`);
-    }
-    if (ctl.sheet.size !== 2) fail('rows written: ' + [...ctl.sheet.keys()]);
-    if (G.pageErrors(t).length) fail('page errors ' + JSON.stringify(G.pageErrors(t)));
-  } catch (e) { fail('exception ' + String(e.message).split('\n')[0]); }
-  finally { await t.close(); }
-  L.report(NAME, ok, why);
+  for (const how of ['sync', 'send']) {
+    const fail = m => { ok = false; why += `${how}: ${m}; `; };
+    let T;
+    try {
+      T = await I.open();
+      await G.seed(T.t, [G.readyBox({ id: 'boxf20', row: { customer: 'JOHN SMTIH', tracking: 'TBA111111111111', weight: '9', shipper: 'AMAZON', contents: 'ALPHA SHOE (1 TOTAL)' } })]);
+      T.ctl.lose = { append: 1 };
+      await T.t.ev('planSend([S.boxes.get("boxf20")]).then(() => 1)'); await G.idle(T.t, 60000);
+      const n = T.sh.findRows(x => x[1] === 'TBA111111111111')[0];
+      if (!n || (await I.st(T.t, 'boxf20')).row) throw new Error('setup: ' + n);
+      T.sh.set(n, 1, 'JOHN SMITH');                          // the office fixes the name
+      await T.t.ev('patchBox("boxf20", x => { x.row.weight = "12"; x.edited.weight = true; }).then(() => 1)');
+      if (how === 'sync') await I.sync(T); else { await T.t.ev('planSend([S.boxes.get("boxf20")]).then(() => 1)'); await G.idle(T.t, 60000); }
+      const b = await I.st(T.t, 'boxf20');
+      if (b.row !== n || b.view !== 'dirty' || b.w !== '12' || b.c !== 'JOHN SMITH') fail('found: ' + JSON.stringify({ row: b.row, view: b.view, w: b.w, c: b.c }));
+      await T.t.ev('updateRows("boxf20").then(() => 1)'); await G.idle(T.t, 60000);
+      if (T.sh.row(n)[3] !== '12' || T.sh.row(n)[0] !== 'JOHN SMITH' || T.sh.findRows(x => x[1] === 'TBA111111111111').length !== 1) fail('after Update: ' + JSON.stringify(T.sh.row(n)));
+      if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
+    } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
+    finally { if (T) await T.t.close(); }
+  }
+  I.report(NAME, ok, why);
 })();

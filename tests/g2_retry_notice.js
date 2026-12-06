@@ -5,14 +5,14 @@ const { start } = require('./h.js');
 const G = require('./lib_g2.js'), L = G.L;
 const NAME = 'g2_retry_notice';
 (async () => {
-  const ctl = {};
+  const ctl = { v: 11 };
   const t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), backend: G.makeBackend2(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
-  const tries = () => t.calls.filter(c => c.op === 'photos').length;
+  const tries = () => t.calls.filter(c => c.op === 'photosId').length;
   try {
     await t.page.waitForTimeout(500);
-    ctl.offline = ['photos'];
+    ctl.offline = ['photosId'];
     await L.phonePhoto(t, 'L1'); await L.phonePhoto(t, 'A');
     await L.waitFor(t, '!S.sortP.size');
     const id = await t.ev('S.current'), q = JSON.stringify(id);

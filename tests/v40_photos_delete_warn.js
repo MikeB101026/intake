@@ -13,6 +13,7 @@ const NAME = 'v40_photos_delete_warn';
     const C = Object.assign(mk('C', 3, null, ['c1'], 'TBA333333333333'), { status: 'read', sentCells: null, sentAt: null });
     A.photosLinked = false; A.linkError = 'No connection'; A.linkErrAt = Date.now(); A.linkRefused = true;   // two of A's photos didn't save yet
     P.G6.boxRow(be.sh, 100, day, A.sentCells.slice(0, 7)); P.G6.boxRow(be.sh, 101, day, B.sentCells.slice(0, 7));
+    P.coded(be, A); P.coded(be, B);                       // (box codes: their rows carry their codes)
     await P.injectP(t, [{ id: 'a1', shape: 'L1', kind: 'label', box: 'A' }, { id: 'a2', shape: 'A', box: 'A' }, { id: 'a3', shape: 'B', box: 'A' },
       { id: 'b1', shape: 'L2', kind: 'label', box: 'B' }, { id: 'b2', shape: 'C', box: 'B' }, { id: 'c1', shape: 'L3', kind: 'label', box: 'C' }], [A, B, C],
       { a1: { driveId: 'DRIVEA1xxxxxxxxxxxxxxxx' }, b1: { driveId: 'DRIVEB1xxxxxxxxxxxxxxxx' }, b2: { driveId: 'DRIVEB2xxxxxxxxxxxxxxxx' } });

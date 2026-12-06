@@ -15,7 +15,7 @@ const idbState = t => t.page.evaluate(async () => {
   return { strays: ph.filter(p => p.box && !listed.has(p.id)).map(p => p.id), photos: ph.length };
 });
 (async () => {
-  const ctl = {};
+  const ctl = { v: 11 };
   const t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), backend: L.makeBackend(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };

@@ -5,7 +5,7 @@ const { start } = require('./h.js');
 const G = require('./lib_g2.js'), L = G.L;
 const NAME = 'v40_camera_close_sent';
 (async () => {
-  const ctl = {};
+  const ctl = { v: 11 };
   const t = await start({ backend: G.makeBackend2(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };

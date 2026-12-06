@@ -7,7 +7,7 @@ const fs = require('fs'), path = require('path'), cp = require('child_process');
 const G = require('./lib_g4.js'), L = G.L;
 const NAME = 'v40_rows_gone_rollback';
 (async () => {
-  const ctl = { start: 56 };
+  const ctl = { start: 56, v: 11 };                     // (backend v11 with box codes: deleted cards by their code too)
   const t = await G.begin(ctl);
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
@@ -16,16 +16,21 @@ const NAME = 'v40_rows_gone_rollback';
     const a4 = G.G2.sentBox({ id: 'a4', seq: 4, sheetRow: 60, photosLinked: true, linkedBv: 10, row: { customer: 'ANNA LEE', tracking: 'TBA606060606060', weight: '3' } });
     const q = G.G2.sentBox({ id: 'q', seq: 2, sheetRow: 58, photosLinked: true, linkedBv: 10, row: { customer: 'QUINN', tracking: 'TBA585858585858', weight: '2' } });
     ctl.sheet.set(57, G.sheetRow(day, ['OLD DELETED', 'TBA575757575757', '1', '1', 'AMAZON', 'NO INVOICE', ''], []));   // deleted on v39 (noted '57')
-    ctl.sheet.set(58, G.sheetRow(day, q.sentCells.slice(0, 7), []));
-    ctl.sheet.set(60, G.sheetRow(day, a4.sentCells.slice(0, 7), []));
+    ctl.sheet.set(58, G.sheetRow(day, q.sentCells.slice(0, 7), [], q.rid));
+    ctl.sheet.set(60, G.sheetRow(day, a4.sentCells.slice(0, 7), [], a4.rid));
     await G.setLs(t, { autoSend: '0', nextRowSeen: '61', goneRows: JSON.stringify(['57']) });
     await G.seed(t, [Object.assign(a4, { photos: [] }), Object.assign(q, { photos: [] })]);
     await t.ev('deleteBox("a4")'); await G.idle(t);
     await t.ev('syncDay()'); await G.idle(t);
     const cards = async () => t.ev('JSON.stringify([...S.boxes.values()].map(b => b.sheetRow).sort())').then(JSON.parse);
     if (JSON.stringify(await cards()) !== '[58]') fail('v40: cards ' + JSON.stringify(await cards()));
-    const gone = JSON.parse(await t.ev('localStorage.getItem("goneRows")') || '[]');
+    const gone = JSON.parse(await t.ev('localStorage.getItem("goneRows")') || '[]'), bids = JSON.parse(await t.ev('localStorage.getItem("goneBids")') || '[]');
     if (!gone.includes('57') || !gone.includes('60')) fail('v40: goneRows (read by v39) is ' + JSON.stringify(gone));
+    if (!bids.includes(a4.rid)) fail('v40: goneBids is ' + JSON.stringify(bids));
+    // its row moved (a row inserted above): by its code it still stays away
+    ctl.sheet = new Map([...ctl.sheet].map(([n, r]) => [n >= 59 ? n + 1 : n, r]));
+    await t.ev('syncDay()'); await G.idle(t);
+    if (JSON.stringify(await cards()) !== '[58]') fail('v40 after a row inserted: cards ' + JSON.stringify(await cards()));
     // the owner puts v39 back: same phone storage, v39's page
     const site = path.join(__dirname, 'site-' + new URL(t.page.url()).port);
     let html = cp.execFileSync('git', ['-C', path.resolve(__dirname, '..'), 'show', 'main:index.html'], { encoding: 'utf8' }).split(String.fromCharCode(13)).join('');

@@ -9,7 +9,7 @@ const NAME = 'v40_rows_offline_send';
   let ok = true, why = '', t;
   const fail = m => { ok = false; why += m + '; '; };
   try {
-    const ctl = { start: 99 }, base = G.makeBackend4(ctl);
+    const ctl = { start: 99, v: 11 }, base = G.makeBackend4(ctl);   // (backend v11 with box codes: Code.gs itself)
     // ctl.refuse: the backend answers the write with an error (a real refusal)
     const backend = async (op, body, calls) => (op === 'append' && ctl.refuse ? { error: ctl.refuse } : base(op, body, calls));
     t = await G.start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), backend });
