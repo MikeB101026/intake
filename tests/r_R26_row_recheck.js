@@ -48,7 +48,8 @@ try {
     if (wrong.length) { fail(`${tag}: X's links written on row ${wrong} (${be.sh.row(wrong[0])[0] || 'a blank row'})`); continue; }
     if (!links(be, z).some(f => f.includes(ZLINK))) { fail(`${tag}: Z lost its own link`); continue; }
     if (!r.error) { if (x !== 101 || xLinked(be, x) !== Math.min(15, n)) fail(`${tag}: no error, but X (row ${x}) holds ${xLinked(be, x)} links`); continue; }
-    if (!/^Sheet row 101 no longer holds this box\.$/.test(r.error)) fail(`${tag}: error "${r.error}"`);
+    // v40 words a row that changed during the upload "changed while photos were uploading. Links were not written."
+    if (!/^Sheet row 101 (no longer holds this box|changed while photos were uploading\. Links were not written)\.$/.test(r.error)) fail(`${tag}: error "${r.error}"`);
     if (s && xLinked(be, s)) fail(`${tag}: the stray row got X's links`);
     // The app's next try, once its sync has moved the box to its row: saved there.
     if (at === n) {
@@ -56,10 +57,10 @@ try {
       if (r2.error || xLinked(be, x) !== Math.min(15, n) || !links(be, rowOf(be, 'BOX Z')).some(f => f.includes(ZLINK))) fail(`${tag}: the save at X's row ${x}: ${JSON.stringify(r2).slice(0, 120)}, X links ${xLinked(be, x)}`);
     }
   }
-  // No hand edit: saved as before, links on X's row, every photo in Drive.
+  // No hand edit: saved as before, links on X's row, every photo in Drive.  (v40 replies with the saved files, not a count.)
   for (const n of [5, 20]) {
     const be = world(), r = save(be, n, 'delete', 0);
-    if (r.error || r.saved !== n || xLinked(be, 101) !== Math.min(15, n) || be.drive.files.size !== n) fail(`no edit, ${n} photos: ${JSON.stringify({ err: r.error, saved: r.saved, links: xLinked(be, 101), files: be.drive.files.size })}`);
+    if (r.error || (Array.isArray(r.saved) ? r.saved.length : r.saved) !== n || xLinked(be, 101) !== Math.min(15, n) || be.drive.files.size !== n) fail(`no edit, ${n} photos: ${JSON.stringify({ err: r.error, saved: Array.isArray(r.saved) ? r.saved.length : r.saved, links: xLinked(be, 101), files: be.drive.files.size })}`);
   }
   if (runs !== 80) fail('setup: ' + runs + ' runs');
 } catch (e) { fail('exception ' + (e.stack || e.message)); }
