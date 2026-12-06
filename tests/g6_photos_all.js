@@ -3,6 +3,9 @@ const path = require('path');
 const { start } = require('./h.js');
 const G = require('./lib_g2.js'), L = G.L, G6 = require('./lib_g6.js');
 const NAME = 'g6_photos_all';
+// Photos of the box only on this phone (not saved to Drive with an exact ID). v40 keeps no photosLeft count: it knows
+// each photo's Drive ID (driveSavedIds), so this counts the box's photos without one.
+const onlyHere = (t, id) => t.ev(`(b => b.photos.length - driveSavedIds(b).size)(S.boxes.get(${JSON.stringify(id)}))`);
 const SHAPES = ['L1', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'A', 'B', 'C', 'D', 'E', 'F', 'G'];
 (async () => {
   let ok = true, why = '';
@@ -23,13 +26,16 @@ const SHAPES = ['L1', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'A', 'B', 'C'
     await L.waitFor(t, 'S.boxes.get("big") && S.boxes.get("big").photosLinked', 20000); await G.idle(t);
     const sends = ctl.bodies.filter(x => x.op === 'photos'), box = await G.box(t, 'big');
     if (sends.length !== 1 || sends[0].photos.length !== 17) fail('sent photos ' + JSON.stringify(sends.map(x => x.photos.length)));
-    if (!box.savedIds || box.savedIds.length !== 17 || box.left !== 0) fail('exact IDs ' + (box.savedIds || []).length + ', local photos ' + box.left);
+    const left = await onlyHere(t, 'big');
+    if (!box.savedIds || box.savedIds.length !== 17 || left !== 0) fail('exact IDs ' + (box.savedIds || []).length + ', local photos ' + left);
+    await t.page.selectOption('#daySel', day);                     // the box is 8 days old: its day's list shows its card
     await G.expand(t, 'big');
     const card = await G.cardText(t, 'big');
     if (!/2 more in the Drive photo folder/.test(card) || /only on this phone/.test(card)) fail('card did not account for all 17 Drive photos: ' + card.slice(-200));
     await t.page.click('#gearBtn'); await t.page.click('#purgeBtn'); await t.page.click('#purgeBtn');
     await L.waitFor(t, '/Deleted 17 photos/.test(document.querySelector("#storeInfo").textContent)', 10000);
-    if ((await G.box(t, 'big')).left !== 0) fail('exactly saved photos were not purgeable');
+    const after = await G.box(t, 'big');
+    if (after.n !== 0 || await onlyHere(t, 'big') !== 0) fail('exactly saved photos were not purgeable: ' + after.n + ' left on the phone');
     if (t.errs.length) fail('page errors ' + t.errs.join(' | '));
   } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n')[0]); }
   finally { if (t) await t.close(); }
