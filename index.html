@@ -837,17 +837,20 @@ async function saveBox(b) { b.updatedAt = Date.now(); S.boxes.set(b.id, b); trkI
 async function patchBox(id, fn) { return withBoxWrite(id, async () => { const b = S.boxes.get(id); if (!b) return; fn(b); await saveBox(b); }); }
 
 /* ================= backend ================= */
-async function api(op, payload) {
+async function api(op, payload, ms) {
   if (!S.cfg.url || !S.cfg.token) throw new Error('This device isn’t connected. Tap Link this device at the top.');
-  return post(S.cfg.url, Object.assign({ op, token: S.cfg.token }, payload || {}));
+  return post(S.cfg.url, Object.assign({ op, token: S.cfg.token }, payload || {}), ms);
 }
-async function post(url, body) {
-  let r;
+// ms: give up after that long (a request that hangs on bad signal must not hold its place forever)
+async function post(url, body, ms) {
+  let r; const ac = ms ? new AbortController() : null, tm = ac ? setTimeout(() => ac.abort(), ms) : 0;
+  const late = () => ac && ac.signal.aborted ? new Error('The backend took too long to answer. Try again.') : null;
   try {
-    r = await fetch(url, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) });
-  } catch (e) { throw new Error('No connection to the backend. Check your signal and try again.'); }
+    r = await fetch(url, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), signal: ac ? ac.signal : undefined });
+  } catch (e) { clearTimeout(tm); throw late() || new Error('No connection to the backend. Check your signal and try again.'); }
   let j;
-  try { j = await r.json(); } catch (e) { throw new Error('The backend address doesn’t look right (Settings).'); }
+  try { j = await r.json(); } catch (e) { throw late() || new Error('The backend address doesn’t look right (Settings).'); }
+  finally { clearTimeout(tm); }
   if (j.error) { const e = new Error(j.error); e.backend = true; throw e; }   // the backend answered: no signal won't fix it
   return j;
 }
@@ -865,7 +868,7 @@ async function claude(o) {
   const images = await Promise.all((o.images || []).map(x => toApiB64(x.blob, x.max)));
   const body = { prompt: o.prompt, images, effort: o.effort || 'low', careful: !!o.careful, fast: !!o.fast, waiting: !!o.waiting };
   if (o.system) { if (v >= 2) body.system = o.system; else body.prompt = o.system + '\n\n' + o.prompt; }   // old backend: rules inline
-  const j = await api('claude', body);
+  const j = await api('claude', body, o.timeout);
   return parseJson(j.text);
 }
 function warmCache() { backendV().then(v => { if (v >= 2) api('warm', { system: SYS }).catch(() => {}); }).catch(() => {}); }
@@ -969,7 +972,7 @@ const CAM = { stream: null, track: null, ic: null, torch: false, split: false, n
 async function openCamera(targetBoxId) {
   await READY;
   const openId = ++CAM.openId;
-  CAM.target = targetBoxId || null; CAM.split = false; CAM.n = 0;
+  CAM.target = targetBoxId || null; CAM.split = false; CAM.n = 0; CAM.closing = false;
   CAM.boxNo = 1; CAM.lost = 0; CAM.lostFull = false; CAM.slowRun = 0; clearTimeout(CAM.msgT);
   $('#cam').hidden = false; $('#camStrip').innerHTML = ''; $('#camCount').textContent = '0';
   $('#camBox').textContent = targetBoxId ? `BOX #${S.boxes.get(targetBoxId)?.seq || ''}` : 'BOX 1';
@@ -1079,7 +1082,8 @@ function camLostNotice() {
 function shoot() {
   const v = $('#video');
   if (!CAM.stream || !v.videoWidth) return;              // no picture yet (camera still starting): not a photo — no flash, no count
-  const t = Date.now(), tapAt = performance.now(), split = CAM.split; CAM.split = false;
+  if (CAM.closing) return;                               // DONE/Close tapped: the camera only finishes saving, no new shots
+  const t = Date.now(), target = CAM.target, tapAt = performance.now(), split = CAM.split; CAM.split = false;
   const f = $('#flash'); f.classList.add('go'); requestAnimationFrame(() => requestAnimationFrame(() => f.classList.remove('go')));
   try { navigator.vibrate && navigator.vibrate(20); } catch (e) {}
   const k = Math.min(1, 2400 / Math.max(v.videoWidth, v.videoHeight));   // the preview as it is at this tap (at most photo size)
@@ -1093,7 +1097,7 @@ function shoot() {
   CAM.queue = CAM.queue.then(async () => {
     try {
       const { blob, w, h } = await scaleTo(await raw, 2400, 0.9);
-      const boxId = CAM.target || await currentBox();
+      const boxId = target || await currentBox();
       const p = { id: uid(), t, blob, w, h, split, box: boxId, kind: null, src: 'camera' };
       await attachToBox(boxId, [p]);
       slot.innerHTML = `<img src="${esc(photoUrl(p.id))}" alt="">` + (split ? '<span class="tag cut">NEW</span>' : '');
@@ -1206,20 +1210,34 @@ $('#torchBtn').addEventListener('click', async () => {
   try { await CAM.track.applyConstraints({ advanced: [{ torch: CAM.torch }] }); $('#torchBtn').classList.toggle('on', CAM.torch); } catch (e) { CAM.torch = false; }
 });
 const camLinks = id => { const b = id && S.boxes.get(id); if (b && b.sheetRow && !b.photosLinked) queueLinks(id); };   // shots held while the camera was open
+/* DONE and Close count once: the camera stays up while its last shots save, and a second tap (or a shot) then must not
+   read the box twice or put a photo in the wrong box. */
+function camClosing() {
+  if (CAM.closing) return false;
+  CAM.closing = true;
+  if (CAM.n) { const m = $('#camMsg'); clearTimeout(CAM.msgT); m.textContent = 'Saving photos…'; m.hidden = false; }
+  return true;
+}
 $('#camClose').addEventListener('click', () => {
+  if (!camClosing()) return;
   const target = CAM.target;
   afterPhotos(() => {
     const shot = CAM.n > 0, b = target && S.boxes.get(target); closeCamera(); render(); camLinks(target);
-    // + Camera on a card not yet in the sheet: its new photos are read now (the box in progress is read when it's finished).
-    if (b && shot && target !== S.current && !b.sheetRow) { flushSort(target, true); queueRead(target, { waiting: true }); }
+    // + Camera on a card: its new photos are read now (the box in progress is read when it's finished; a card in the sheet
+    // as DONE does it, also when its photos were cleared: that is said).
+    if (b && shot && target !== S.current) { flushSort(target, true); if (b.sheetRow) readAdded(target, { waiting: true }); else queueRead(target, { waiting: true }); }
     camLostNotice(); autoSend();                       // a card held while the camera was open on it can go in now
   });
 });
 $('#camDone').addEventListener('click', () => {
+  if (!camClosing()) return;
   const target = CAM.target;
   afterPhotos(() => {
+    const shot = CAM.n > 0, b = target && S.boxes.get(target);
     closeCamera(); render(); camLinks(target);
-    if (target) { flushSort(target, true); releaseCurrent(target); readAdded(target, { waiting: true }); }   // + Camera on a box: DONE finishes its sort and read
+    // + Camera on a box: DONE finishes its sort and read. No new shot: nothing new to read (a paid read would also undo
+    // "Looks good"), unless it was the box in progress, which is read now as Finish does.
+    if (target) { flushSort(target, true); const was = releaseCurrent(target); if (shot || (was && b && !b.sheetRow && b.photos.length)) readAdded(target, { waiting: true }); }
     else finishCurrent();
     camLostNotice();
   });
@@ -1312,11 +1330,17 @@ window.__nativeShot = url => {
    note box (at most a minute), so the whole note goes with the box. */
 function noteLeft() {
   const ta = $('#curNote');
-  if (document.activeElement !== ta || !S.current || ta.dataset.box !== S.current) return Promise.resolve();
-  return new Promise(res => { const t = setTimeout(res, 60000); ta.addEventListener('blur', () => { clearTimeout(t); res(); }, { once: true }); });
+  // The camera covers the app (hidden or not focused): nobody is typing, whatever element still has the focus.
+  const away = () => document.hidden || !document.hasFocus();
+  if (document.activeElement !== ta || !S.current || ta.dataset.box !== S.current || away()) return Promise.resolve();
+  return new Promise(res => {
+    const done = () => { clearTimeout(t); clearInterval(poll); res(); }, t = setTimeout(done, 60000), poll = setInterval(() => { if (away() || document.activeElement !== ta) done(); }, 500);
+    ta.addEventListener('blur', done, { once: true });
+  });
 }
-window.__nativeNextBox = () => { paceTick(); photoJob(() => noteLeft().then(() => finishCurrent())); };
-window.__nativeDone = () => { paceTick(); photoJob(() => noteLeft().then(() => { finishCurrent(); render(); })); };
+// After a reload (low memory) these can come before the app has loaded its boxes: they wait for it, as photos do.
+window.__nativeNextBox = () => { paceTick(); photoJob(async () => { await READY; await noteLeft(); finishCurrent(); }); };
+window.__nativeDone = () => { paceTick(); photoJob(async () => { await READY; await noteLeft(); finishCurrent(); render(); }); };
 window.__isNativeApp = !!window.AndroidIntake;
 
 /* ================= gallery import ================= */
@@ -1374,15 +1398,18 @@ const sortBatches = new Map();
 function preRead(b, waiting = false) {
   if (!b || !S.cfg.url || !S.cfg.token) return;
   const ph = b.photos.map(id => S.photos.get(id)).filter(p => p && p.blob), labels = ph.filter(p => p.kind === 'label'), items = ph.filter(p => p.kind !== 'label'), pre = preOf(b.id);
+  if (waiting) itemReadsUp(b.id);
   if (labels.length && pre.labelKey !== labelKeyOf(labels, 'medium', b.note)) startLabelRead(pre, labels, 'medium', b.note, waiting);
   for (const p of items) if (!pre.items.has(p.id)) { const job = itemRead(p, waiting); job.catch(() => {}); pre.items.set(p.id, job); }
 }
 function preSort(p) {
   if (p.kind || S.sortP.has(p.id) || !S.cfg.url || !S.cfg.token) return;
   const key = p.box || 'pending', batch = sortBatches.get(key) || { photos: [], timer: 0, done: null };
-  if (!batch.done) { batch.done = new Promise(resolve => { batch.resolve = resolve; }); }
-  clearTimeout(batch.timer); batch.timer = setTimeout(() => flushSort(key), 1200);
+  if (!batch.done) { batch.done = new Promise(resolve => { batch.resolve = resolve; }); batch.first = Date.now(); }
+  // 1.2 s after the last shot, but a long fast burst still sorts (and reads ahead) every 8 photos or 3 s
+  clearTimeout(batch.timer); batch.timer = setTimeout(() => flushSort(key), Math.max(0, Math.min(1200, batch.first + 3000 - Date.now())));
   batch.photos.push(p); S.sortP.set(p.id, batch.done); sortBatches.set(key, batch);
+  if (batch.photos.length >= 8) flushSort(key);
 }
 function flushSort(id, waiting = false) {
   const batch = sortBatches.get(id);
@@ -1441,10 +1468,12 @@ async function attachToBox(boxId, photos) {
     }
     S.boxes.set(boxId, next); trkIdx = null; paceDirty(); render();
     // + Camera on a sent box: its shots go to Drive together at DONE, not one save per shot
-    if (next.sheetRow && fresh.length && !(CAM.target === boxId && !$('#cam').hidden)) queueLinks(boxId);
-    // A photo for a box in the sheet (not while the camera is open on its card: DONE reads it) is read with it.
-    if (next.sheetRow && photos.length && !next.imported && !(CAM.stream && CAM.target === boxId)) readAdded(boxId);
-    else if (next.sheetRow && next.photosPurged && photos.length) readAdded(boxId);
+    if (next.sheetRow && fresh.length && !camOn(boxId)) queueLinks(boxId);
+    // A photo for a box in the sheet (not while the camera is open or starting on its card: DONE/Close reads it) is read
+    // with it. Another phone's box with its photos cleared: a shot of this phone says it isn't read (photos loading back
+    // from Drive, or shots while the camera is open, never repeat that notice).
+    if (next.sheetRow && photos.length && !next.imported && !camOn(boxId)) readAdded(boxId);
+    else if (next.sheetRow && next.photosPurged && fresh.length && !camOn(boxId)) readAdded(boxId);
   });
 }
 /* A photo came into a finished box: it is read with it — but not a box in the sheet whose photos were cleared from this
@@ -1743,12 +1772,19 @@ function labelRead(pre, labels, effort, note, waiting, day) {
   }
   return Promise.all([mainP, pre.checkP]).then(([res, v]) => ({ res, v }));
 }
-let itemReadActive = 0; const itemReadWait = [];
+let itemReadActive = 0, ITEM_READ_MS = 45000; const itemReadWait = [];   // a read stuck on bad signal gives its slot up
 async function itemRead(p, waiting) {
-  if (itemReadActive >= 3 || itemReadWait.length) await new Promise(resolve => waiting ? itemReadWait.unshift(resolve) : itemReadWait.push(resolve));
+  const me = { p, waiting };
+  if (itemReadActive >= 3 || itemReadWait.length) await new Promise(resolve => { me.go = resolve; waiting ? itemReadWait.unshift(me) : itemReadWait.push(me); });
   else itemReadActive++;
-  try { return await claude({ system: SYS, prompt: ITEM_PROMPT, effort: 'low', waiting, images: [{ blob: p.blob, max: SIZE.inside }] }); }
-  finally { const next = itemReadWait.shift(); if (next) next(); else itemReadActive--; }
+  try { return await claude({ system: SYS, prompt: ITEM_PROMPT, effort: 'low', waiting: me.waiting, timeout: ITEM_READ_MS, images: [{ blob: p.blob, max: SIZE.inside }] }); }
+  finally { const next = itemReadWait.shift(); if (next) next.go(); else itemReadActive--; }
+}
+/* The box was finished and someone waits on it: its item reads still waiting for a slot go first, at waiting speed. */
+function itemReadsUp(boxId) {
+  const mine = itemReadWait.filter(e => e.p.box === boxId);
+  for (const e of mine) { e.waiting = true; itemReadWait.splice(itemReadWait.indexOf(e), 1); }
+  itemReadWait.unshift(...mine);
 }
 function startLabelRead(pre, labels, effort, note, waiting) {
   pre.labelKey = labelKeyOf(labels, effort, note);
@@ -1764,6 +1800,7 @@ function verifyOf(res, v) {
 /* Start missing reads together, reusing any label result from a note edit. */
 async function readAhead(b0, labels, items, waiting) {
   const pre = preOf(b0.id);
+  if (waiting) itemReadsUp(b0.id);
   if (labels.length && pre.labelKey !== labelKeyOf(labels, 'medium', b0.note)) startLabelRead(pre, labels, 'medium', b0.note, waiting);
   for (const p of items) if (!pre.items.has(p.id)) { const pr = itemRead(p, waiting); pr.catch(() => {}); pre.items.set(p.id, pr); }
   const [lab, per] = await Promise.all([labels.length ? pre.labelP : Promise.resolve(null), Promise.all(items.map(p => pre.items.get(p.id)))]);
@@ -1924,7 +1961,7 @@ function parseWatch(names) {
 setInterval(() => { if (S.cfg.url) loadWatch(); }, 180000);
 
 /* ================= sending ================= */
-const camOn = id => !!(CAM.stream && CAM.target === id);   // + Camera is open on this card: more photos are coming
+const camOn = id => CAM.target === id && !$('#cam').hidden;   // + Camera is open (or still starting) on this card: more photos are coming
 const sendable = () => allBoxes().filter(b => b.day === S.day && !b.sheetRow && b.id !== S.current && !camOn(b.id) && !hasPendingEdit(b.id) && viewStatus(b) === 'ready').sort((a, b) => a.seq - b.seq);   // never the box still being shot or edited
 const dirtyBoxes = () => allBoxes().filter(b => b.day === S.day && b.sheetRow && !b.wrongRow && isDirty(b));
 /* ONE TAP: checks for repeats, writes the rows, then saves the photos in the background.
@@ -2854,13 +2891,22 @@ document.addEventListener('click', e => {
     case 'toggle': S.expanded.has(id) ? S.expanded.delete(id) : (S.expanded.add(id), loadPics(b)); render(); break;
     case 'inv': patchBox(id, x => { x.row.invoice = !x.row.invoice; x.edited.invoice = true; }); break;
     case 'ok': patchBox(id, x => { x.ok = true; if (x.sheetRow) handFixed(x); }); break;   // in the sheet: the contents stand as they are against these photos and note
-    case 'reread': releaseCurrent(id); S.held.delete(id); queueRead(id, { effort: 'high', careful: true, waiting: true }); break;   // careful mode applies to this read only
+    case 'reread': {                                  // careful mode applies to this read only
+      const go = () => { releaseCurrent(id); S.held.delete(id); queueRead(id, { effort: 'high', careful: true, waiting: true }); };
+      if (id === S.current) afterPhotos(go); else go();   // the box in progress: as Finish, after the photos still saving
+      break;
+    }
     case 'cam': openCamera(id); break;
     case 'send1':
       // The box in progress: finish it; a note typed since its read is read first (it then goes by itself when clean).
       // The tap is kept: it goes once that read is Ready, whatever the auto-send setting (autoSend).
       if (hasPendingEdit(id)) { const f = card.querySelector('[data-field]:focus'); if (f) f.blur(); if (b.photos.length && (b.note || '') !== ((b.read || {}).note || '')) { S.sendAfter.set(id, watchHits(b).join(' · ')); queueRead(id); } render(); break; }
-      if (releaseCurrent(id) && (b.note || '') !== ((b.read || {}).note || '')) { S.sendAfter.set(id, watchHits(b).join(' · ')); queueRead(id, { waiting: true }); render(); break; }
+      if (id === S.current) {                          // the box in progress: as Finish, after the photos still saving
+        afterPhotos(() => { const nb = S.boxes.get(id); if (!nb) return;
+          if (releaseCurrent(id) && (nb.note || '') !== ((nb.read || {}).note || '')) { S.sendAfter.set(id, watchHits(nb).join(' · ')); queueRead(id, { waiting: true }); render(); return; }
+          planSend([nb]); });
+        break;
+      }
       planSend([b]); break;
     case 'resend':
       patchBox(id, x => { x.resendFrom = { sheetRow: x.sheetRow, sentCells: x.sentCells, wrongRow: !!x.wrongRow, status: x.status, photosLinked: !!x.photosLinked };   // Skip / Cancel put it back
@@ -2895,11 +2941,26 @@ function normalField(field, value) {
   if (field === 'contents') return v.split('\n').map(caps).filter(Boolean).map(l => l.replace(/\s*\/\/\/$/, '')).join(' ///\n');
   return caps(v);
 }
+/* A card note is read again once the edit ends, not at every pause in typing (each read is paid): when the field is
+   left, or after NOTE_IDLE_MS without typing. A note already being read is not asked for again. */
+const noteAsk = new Map(), noteIdle = new Map(); let NOTE_IDLE_MS = 8000;
+function noteRead(id) {
+  clearTimeout(noteIdle.get(id)); noteIdle.delete(id);
+  const b = S.boxes.get(id), v = b && (b.note || '');
+  if (!b || !b.photos.length || id === S.current || S.sending.has(id) || v === ((b.read || {}).note || '')) return;
+  if (noteAsk.get(id) === v && (S.active.has(id) || S.readQ.some(j => j.id === id))) return;
+  noteAsk.set(id, v); queueRead(id, { noteOnly: !!b.sheetRow });
+}
 function saveFieldRaw(id, field, value) {
   const b = S.boxes.get(id); if (!b || !b.row) return;
   const v = normalField(field, value);
   if (field === 'note') {
-    patchBox(id, x => { x.note = v; }).then(() => { const now = S.boxes.get(id); if (now && now.photos.length && id !== S.current && !S.sending.has(id) && (now.note || '') !== ((now.read || {}).note || '')) queueRead(id, { noteOnly: !!now.sheetRow }); });
+    // Still typing (the field has the focus): read only after a longer pause; leaving the field reads it (change).
+    patchBox(id, x => { x.note = v; }).then(() => {
+      clearTimeout(noteIdle.get(id));
+      if (document.querySelector(`[data-id="${CSS.escape(id)}"] [data-field="note"]:focus`)) noteIdle.set(id, setTimeout(() => noteRead(id), NOTE_IDLE_MS));
+      else noteRead(id);
+    });
   }
   else patchBox(id, x => { x.row[field] = v; x.edited[field] = true; if (field === 'contents') handFixed(x); });
 }
@@ -2938,7 +2999,7 @@ document.addEventListener('change', e => {
     }
     // A box not in the sheet yet is read again with the new note (a box being read right now is read again
     // as soon as it finishes; the box in progress gets it when you tap Finish; a box being sent keeps its row).
-    if (b && changed && b.photos.length && b.id !== S.current && !S.sending.has(id)) queueRead(id, { noteOnly: !!b.sheetRow });
+    if (b) noteRead(id);                             // (the note may have been saved while typing: compared with the read's)
     return;
   }
   v = normalField(field, v);
@@ -3249,15 +3310,18 @@ async function markOldPurges() {
   $('#curFinish').disabled = false; $('#curFinish').textContent = 'Finish this box →';
   render();
   // Repair orphaned photo metadata after the first screen is ready; full blobs may be large.
-  (async () => { for (const p of bootPhotos) if (p.box) {
+  // Photos found missing from their box go back into it together: one read per box, not one per photo.
+  (async () => { const back = new Map(); for (const p of bootPhotos) if (p.box) {
     const b = S.boxes.get(p.box), full = await getPhoto(p.id);
     if (!full || !full.blob) continue;
     // Already sorted, and its box was read or sent after it was taken without it: the operator removed it (an older
     // version could write a removed photo back). It waits to be sorted instead of going back into that box.
     if (b && full.kind && !(b.photos || []).includes(p.id) && Math.max(b.sentAt || 0, (b.read || {}).at || 0) > (full.t || 0)) { full.box = null; S.photos.set(full.id, full); await putPhoto(full); continue; }
     if (!b) { full.box = null; S.photos.set(full.id, full); await putPhoto(full); }
-    else if (!(b.photos || []).includes(p.id)) { await attachToBox(b.id, [full]); if (!b.sheetRow) queueRead(b.id); }   // unsent: read with it
-  } })().catch(() => {});
+    else if (!(b.photos || []).includes(p.id)) back.set(b.id, (back.get(b.id) || []).concat(full));
+  }
+  for (const [id, list] of back) { await attachToBox(id, list); const b = S.boxes.get(id); if (b && !b.sheetRow) queueRead(id); }   // unsent: read with them
+  })().catch(() => {});
   paceBoot();                                          // work meter strip under the header
   tabShow();
   if (S.cfg.url && S.cfg.token) {
@@ -3277,6 +3341,7 @@ async function markOldPurges() {
     loadWatch().catch(() => {});
     // Reads cut off when the app was closed pick up again by themselves, in box order.
     for (const b of (S.resume || []).filter(x => !x.sheetRow && x.photos.length).sort((a, c) => (a.createdAt || 0) - (c.createdAt || 0))) queueRead(b.id);
+    S.resume = null;                                  // picked up once; a later reconnect retries only what still waits (readWaiting)
     autoSend();
     warmCache();
     syncDay();
@@ -3287,8 +3352,7 @@ async function markOldPurges() {
   window.addEventListener('online', () => {
     for (const b of allBoxes()) if (b.sheetRow && b.photos.length && !b.photosLinked && !b.linkError) queueLinks(b.id);
     retryLinks(true);                                   // a save the backend refused keeps its wait
-    for (const b of (S.resume || []).filter(x => !x.sheetRow && x.photos.length)) queueRead(b.id);
-    autoSend();
+    autoSend();                                         // (boxes still waiting for a read: readWaiting, never one read since)
   });
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) $('#camBtn').disabled = true;
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
