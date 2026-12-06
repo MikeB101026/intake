@@ -923,10 +923,11 @@ function relinked() {
   render(); autoSend();
 }
 /* A request found no connection and nothing has answered since (no signal): a read that failed for no connection isn't
-   tried again meanwhile (readWaiting), so its few tries aren't used up in the dead zone. The next answer (the sheet
-   check every 30 s, any request) or the phone's 'online' ends it. */
+   tried again meanwhile (readWaiting), so its few tries aren't used up in the dead zone. Only an answer ends it (the
+   sheet check every 30 s, any request). The phone's 'online' event does not: at the edge of coverage it fires while
+   nothing gets through. It still asks the sheet check (readWaiting's 'online' listener), whose answer ends this and
+   sends the failed reads again at once. */
 let netDown = false;
-window.addEventListener('online', () => { netDown = false; });   // the phone has a network again (before readWaiting's own 'online')
 // ms: give up after that long (a request that hangs on bad signal must not hold its place forever)
 async function post(url, body, ms) {
   let r; const ac = ms ? new AbortController() : null, tm = ac ? setTimeout(() => ac.abort(), ms) : 0;
@@ -1930,8 +1931,9 @@ async function readBox(id, opts) {
         if (noteUsed !== (eb ? eb.note : ((b.read || {}).note || ''))) extra.push('NOTE CHANGED AFTER THE CONTENTS WERE FIXED — CHECK CONTENTS');
       }
       // An inside photo on no line (loosePhotos). Contents fixed by hand: the photos they were fixed against need no word,
-      // and a line a newer photo gives is NOT IN CONTENTS above; a newer photo that gave nothing is still said.
-      for (const x of photoFlags) if (!had || (x.nothing && !had.has(x.id))) extra.push(x.flag);
+      // and a line a newer photo gives is NOT IN CONTENTS above; a newer photo that gave nothing, or that was only put
+      // with a line of its item's name (NOT IN CONTENTS can't see it: that line has older photos), is still said.
+      for (const x of photoFlags) if (!had || ((x.nothing || x.joined) && !had.has(x.id))) extra.push(x.flag);
       if (/kg/i.test(res.weight_unit || '') && wp) extra.push(`${wp} KG = ${b.row.weight} LB`);
       else if (wp && wp !== b.row.weight && /\./.test(wp)) extra.push(`LABEL ${wp} LB — ROUNDED TO ${b.row.weight}`);
       if (b.row.weight === '0') extra.push('UNDER 0.5 LB — LOGGED 0');
@@ -2105,21 +2107,30 @@ async function readAhead(b0, labels, items, waiting) {
    6 Dec: photos sat loose under one line without a word, and the box went in by itself). One left off every line: the
    items its own reading named are added as its own line(s) with it; when that reading found nothing (or there is none),
    the card says so. Either flag holds the box on Check (reasons) until the operator looks: it never goes in by itself.
-   Several photos on one line as one unit are fine. own(p, i): the photo's own reading {items, slip, invoice}, or null.
-   Adds to contents; → [{id, flag, nothing}]. */
+   Several photos on one line as one unit are fine. An item of its reading that is already on a line (same name) was not
+   left out: the photo goes on that line, never a second line of the same item (the merge shows one unit shot from two
+   sides as one line, often citing one photo only), and since it may be a second unit the box still waits on Check for
+   the count (JOINED_HOLDS). own(p, i): the photo's own reading {items, slip, invoice}, or null.
+   Adds to contents; → [{id, flag, nothing, joined}]. */
+const JOINED_HOLDS = true;   // false: a photo put with a line of its own item's name needs no word (the box may go in by itself)
 function loosePhotos(b0, items, contents, own) {
-  const onLine = new Set(contents.flatMap(c => c.photos || [])), out = [];
+  const onLine = new Set(contents.flatMap(c => c.photos || [])), out = [], key = line => caps(noTotal(line));
   items.forEach((p, i) => {
     const r = own(p, i), n = b0.photos.indexOf(p.id) + 1;
     if (onLine.has(p.id) || (r && (r.slip || r.invoice))) return;
-    const lines = ((r && r.items) || []).filter(x => x && x.item).map(contentsLine);
-    for (const line of lines) contents.push({ line, photos: [p.id] });
-    out.push(lines.length ? { id: p.id, flag: `PHOTO ${n}: LEFT OUT OF THE CONTENTS — ADDED FROM ITS OWN READING: ${lines.join(', ')}` }
-      : { id: p.id, flag: `PHOTO ${n}: NOTHING READ — RETAKE IT OR TYPE IT IN`, nothing: true });
+    const lines = ((r && r.items) || []).filter(x => x && x.item).map(contentsLine), added = [], joined = [];
+    for (const line of lines) {
+      const hit = contents.find(c => key(c.line) === key(line));
+      if (hit) { if (!(hit.photos || []).includes(p.id)) hit.photos = [...(hit.photos || []), p.id]; joined.push(noTotal(hit.line)); }   // (a copy: lines may share one array)
+      else { contents.push({ line, photos: [p.id] }); added.push(line); }
+    }
+    if (added.length) out.push({ id: p.id, flag: `PHOTO ${n}: LEFT OUT OF THE CONTENTS — ADDED FROM ITS OWN READING: ${added.join(', ')}` });
+    if (joined.length && JOINED_HOLDS) out.push({ id: p.id, flag: `PHOTO ${n}: ON NO LINE — PUT WITH ${[...new Set(joined)].join(', ')} — CHECK THE COUNT`, joined: true });
+    if (!lines.length) out.push({ id: p.id, flag: `PHOTO ${n}: NOTHING READ — RETAKE IT OR TYPE IT IN`, nothing: true });
   });
   return out;
 }
-const PHOTO_FLAG = /^PHOTO \d+: (NOTHING READ|LEFT OUT OF THE CONTENTS)/;
+const PHOTO_FLAG = /^PHOTO \d+: (NOTHING READ|LEFT OUT OF THE CONTENTS|ON NO LINE)/;
 /* Worth a second, high-effort read? Only for the things that cost the most when wrong. */
 function unsure(r) {
   if (!r.hasLabel) return false;
@@ -2172,6 +2183,7 @@ function reasons(b) {
     else if (/^NOTE CHANGED AFTER THE CONTENTS/.test(f)) r.push(`The note changed after the contents were fixed by hand — type what it adds into Contents, ${then}.`);
     // an inside photo the read put on no line (loosePhotos): it stands until “Looks good” or a new read
     else if (/^PHOTO \d+: NOTHING READ/.test(f)) r.push(`Photo ${f.match(/\d+/)[0]}: nothing read. Retake it or type it in, then tap “Looks good”.`);
+    else if (/^PHOTO \d+: ON NO LINE — PUT WITH /.test(f)) r.push(`Photo ${f.match(/\d+/)[0]} was on no line: it shows ${f.replace(/^PHOTO \d+: ON NO LINE — PUT WITH /, '').replace(/ — CHECK THE COUNT$/, '')}, so it was put with that line. Check the count, then tap “Looks good”.`);
     else if (PHOTO_FLAG.test(f)) r.push(`${f} — check it, then tap “Looks good”.`);
   }
   for (const d of dupesOf(b)) r.push(`Same tracking as box #${d.seq} on ${capsDate(d.day)}${d.day === b.day ? ' — same box photographed twice? Keep one.' : ' — check you don’t have it twice.'}`);

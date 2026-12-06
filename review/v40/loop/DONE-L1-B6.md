@@ -118,3 +118,84 @@ batch. Each one passes now.
     `readWaiting` listener. The code was reshaped to keep that text: the note comes from `S.readNote`, and `netDown`
     has its own `online` listener. The tests were not edited.
 - **Full run after that:** 216 PASS, 0 FAIL.
+
+## Second pass
+
+Two reviewers checked commit d7c638d and reported 5 findings. Each red test was run 3 times on d7c638d before any
+change, and its code path was read. All 5 are real. None was rejected. The suite output is in
+`review/v40/loop/run-L1-B6-2.txt`: 222 PASS, 0 FAIL. `review/v40/testkit/t00_smoke.js` passes and the app script parses.
+`backend/Code.gs` and `sw.js` are unchanged.
+
+| Finding | Kind | Check on d7c638d | Real? | What was done |
+| --- | --- | --- | --- | --- |
+| `online_flap` | not fixed | FAIL 3/3, for the stated reason | real | Code fixed. Test kept as `tests/v40_loop_online_flap.js`. |
+| `same_item_twice` | regression | FAIL 3/3, for the stated reason | real | Code fixed. Test kept as `tests/v40_loop_same_item_twice.js`. |
+| `weight_zero_comma` | test gap | PASS 3/3; FAIL on the reviewer's plant (1102 lb, "750") | real | Test kept as `tests/v40_loop_weight_zero_comma.js`. |
+| `cam_reread_reload` | test gap | PASS 3/3; FAIL on the plant (15 paid requests over 2 starts) | real | Test kept as `tests/v40_loop_cam_reread_reload.js`. |
+| `handfixed_nothing` | test gap | PASS 3/3; FAIL on the plant (Ready, no flag) | real | Test kept as `tests/v40_loop_handfixed_nothing.js`. |
+
+When a test was moved, only its `NAME` changed. Its assertions did not change. Every `tests/red_review_b6_*.js` file was
+removed. Each plant was put into `index.html` for one run and then taken out, so the commit holds none of them.
+
+### online_flap: only an answer ends `netDown` (index.html 925-930)
+
+- **Cause.** The first pass gave the phone's `online` event its own listener that cleared `netDown`. At the edge of
+  coverage the phone fires `online` while no request gets through. Each such event let `readWaiting` spend one of the
+  box's 3 tries on a request that could not arrive. After three events the box was never read again by itself.
+- **Fix.** The reviewer's prototype A, which removes that listener.
+  - Only a request that gets an answer clears `netDown` (`post`).
+  - The `online` event still calls `readWaiting(); syncDay()`. While `netDown` is set, `readWaiting` skips the
+    no-connection box and counts nothing. When the sheet check answers, it clears `netDown` and calls `readWaiting`
+    (2852), so a real reconnect still retries at once.
+  - Every try that goes out still counts, and `v40_loop_offline_cap` (the paid-loop guard) still passes.
+- **Decision 7 of the first pass is replaced:** the `online` event no longer ends `netDown`. Only an answer from the
+  backend does.
+
+### same_item_twice: a photo whose item is already on a line goes on that line (loosePhotos, 2108-2133)
+
+- **Cause.** `loosePhotos` added each line of a loose photo's own reading as a new contents line, without looking at the
+  lines already there. In the reviewer's case, one lamp was shot from two sides. The merge made one TABLE LAMP line and
+  cited only one of the two photos. The first pass then added a second TABLE LAMP line and the false flag
+  "PHOTO 4: LEFT OUT OF THE CONTENTS".
+- **Fix.**
+  - A line of the photo's own reading whose item name (`caps(noTotal(line))`) is already on a contents line puts the
+    photo on that line. No second line is added.
+  - The photo array is copied, not pushed into, because lines from the label's paperwork can share one array.
+  - Only items that are on no line are added as their own line, with the `LEFT OUT` flag as before.
+  - A photo whose reading found nothing is still flagged `NOTHING READ`.
+- **Safest default (new decision 10).** The merge said one lamp, but a photo it did not cite may show a second unit. So
+  a photo put on a line this way gets the flag `PHOTO n: ON NO LINE — PUT WITH <ITEM> — CHECK THE COUNT`.
+  - Its reason is "Photo n was on no line: it shows <ITEM>, so it was put with that line. Check the count, then tap
+    “Looks good”."
+  - The box waits on Check and is never sent by itself. This matches what the first pass did for these boxes: they were
+    on Check then too, but with a false second line. Only the contents lines changed.
+  - `PHOTO_FLAG` includes the new flag, so "Looks good" is offered for it on a box already in the sheet and clears it,
+    like the other two photo flags.
+  - To let such a box go in by itself, set `JOINED_HOLDS` to `false` (2115). The photo still goes on the line.
+- **Contents fixed by hand (`readBox`, 1936).** A newer photo put on an older line this way is also flagged (`x.joined`,
+  like `x.nothing`). Otherwise the change would have made it silent: `NOT IN CONTENTS` cannot see it, because that line
+  already has the older photo. The first pass flagged it, through a separate line.
+- **New guard test, `tests/v40_loop_handfixed_joined.js`.**
+  - Flow: the box is read Ready, the count is typed by hand, and a + Camera shot of the same item is added. The merge
+    cites only the older photo.
+  - Expected: the hand-fixed Contents stay, photo 3 is named for a count check, and the box waits on Check and does not go
+    into the sheet. The photo the fix was made against is not flagged.
+  - It passes. With `x.joined` removed from the hand-fixed branch it fails (Ready, no flag).
+
+### The three test gaps
+
+No code changed for them. The tests pass on d7c638d and on this commit, and each fails on the reviewer's plant:
+
+- **Weight.** `roundWeight` without the `[1-9]` lead turns "0,500" kg into 1102 lb and a typed "0,750" into 750.
+- **+ Camera.** `queueRead` without `delete b.camUnread` makes the app pay for 15 requests over two starts.
+- **Hand-fixed Contents.** The photo-flag loop reduced to `if (!had)` leaves a newer photo that read nothing unflagged,
+  and the box shows Ready.
+
+### Decisions (second pass)
+
+10. **A loose photo whose item is already on a line** goes on that line, and the box waits on Check for the count
+    (`JOINED_HOLDS = true`). Setting it to `false` lets such a box go in by itself. Matching is by exact item name
+    without the count. A different name is still added as its own line, flagged `LEFT OUT`.
+11. **`netDown` ends only on an answer** (this replaces decision 7). On a phone whose sheet check cannot run (another
+    send in progress, app hidden), a no-connection read waits for the next answer: the 30-s sheet check (which the
+    `online` event and the return to the app also ask for) or any other request that answers.
