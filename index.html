@@ -546,7 +546,7 @@ async function tx(store, mode, fn) {
   return new Promise((res, rej) => {
     const t = d.transaction(store, mode), s = t.objectStore(store);
     let out;
-    Promise.resolve(fn(s)).then(v => { out = v; });
+    Promise.resolve(fn(s)).then(v => { out = v; }, e => { try { t.abort(); } catch (x) {} rej(e); });   // a refused write (phone full) fails the save
     t.oncomplete = () => res(out);
     t.onerror = () => rej(t.error);
     t.onabort = () => rej(t.error);
@@ -555,7 +555,7 @@ async function tx(store, mode, fn) {
 const reqP = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 const putPhoto = p => tx('photos', 'readwrite', s => new Promise((resolve, reject) => {
   const r = s.get(p.id);
-  r.onsuccess = () => { const old = r.result; if (!p.blob && !old) return resolve(); s.put(old && !p.blob ? Object.assign({}, old, p, { blob: old.blob }) : p); resolve(); };
+  r.onsuccess = () => { const old = r.result; if (!p.blob && !old) return resolve(); try { s.put(old && !p.blob ? Object.assign({}, old, p, { blob: old.blob }) : p); resolve(); } catch (e) { reject(e); } };
   r.onerror = () => reject(r.error);
 }));
 const delPhoto = id => tx('photos', 'readwrite', s => { s.delete(id); });
@@ -1072,6 +1072,7 @@ function camLost(e) {
 }
 function camLostNotice() {
   const n = CAM.lost; if (!n) return;
+  CAM.lost = 0;
   notice(CAM.lostFull ? `Phone storage is full — ${n} camera photo${n === 1 ? ' was' : 's were'} NOT saved. Settings → Delete photos of boxes already in the sheet.`
     : `${n} camera photo${n === 1 ? ' was' : 's were'} NOT saved — take ${n === 1 ? 'it' : 'them'} again.`, true);
 }
@@ -1154,7 +1155,8 @@ function finishCurrent() {
   const b = S.current && S.boxes.get(S.current);
   if (b) flushSort(b.id, true);
   if (b && b.photos.length && !b.sheetRow) queueRead(b.id, { waiting: true });
-  S.current = null; ls.set('curBox', '');
+  // An empty box (its photos were not saved: phone full) stays in progress, so NEXT BOX never leaves empty cards behind.
+  if (!(b && !b.photos.length && !b.note && !b.sheetRow && b.day === TODAY())) { S.current = null; ls.set('curBox', ''); }
   render(); camBoxLabel();
 }
 /* "Tell Claude about this box" on the box in progress. The note is the box's b.note (the same as "Note for Claude"
@@ -1407,7 +1409,8 @@ async function newBox() {
   const seq = 1 + Math.max(0, ...allBoxes().filter(b => b.day === day).map(b => b.seq || 0));
   const b = { id: uid(), day, seq, createdAt: Date.now(), photos: [], note: '', status: 'new', row: { customer: '', tracking: '', pieces: 1, weight: '', shipper: '', invoice: false, contents: '' },
     proof: [], flags: [], badges: [], read: null, readError: '', edited: {}, ok: false, sheetRow: null, sentCells: null, trk4s: [], noTotals: S.noTotals };
-  await saveBox(b);
+  try { await saveBox(b); }
+  catch (e) { S.boxes.delete(b.id); trkIdx = null; render(); throw e; }   // not saved (phone full): no empty card, no number used up
   return b;
 }
 async function attachToBox(boxId, photos) {
@@ -1424,7 +1427,9 @@ async function attachToBox(boxId, photos) {
       await putPhotoAndBox(p, next);
       Object.assign(next, { photos: [...next.photos] }); S.photos.set(p.id, p);
     }
-    const fresh = photos.filter(p => p.src !== 'drive');   // a photo loaded from the row's own Drive links is already saved there
+    // a photo loaded from the row's own Drive links is already saved there; one shot here (also for another phone's box)
+    // goes to Drive (backend v11 adds it to the row's links)
+    const fresh = photos.filter(p => p.src !== 'drive');
     if (next.sheetRow && fresh.length) {
       if (!next.imported && next.photosLinked && !next.legacyPhotoLinks && !(next.savedIds || []).length && !(b.photos || []).some(id => (S.photos.get(id) || {}).driveId)) {
         next.legacyPhotoLinks = true; next.legacySavedCount = Math.min(15, (b.photos || []).length);
@@ -2114,7 +2119,7 @@ async function runLinks() {
         if (wait) await new Promise(r => setTimeout(r, wait));
         try { await linkPhotos(S.boxes.get(id)); err = null; break; } catch (e) { err = e; }
       }
-      if (err) { await patchBox(id, x => { x.linkError = err.message; x.linkErrAt = Date.now(); }); if (!failed) notice(`Row ${b.sheetRow} is in the sheet, but its photos didn’t save (${err.message}). The app tries again by itself (or tap “Save photos” at the bottom).`, true); }
+      if (err) { await patchBox(id, x => { x.linkError = err.message; x.linkErrAt = Date.now(); x.linkFails = (x.linkFails || 0) + 1; }); if (!failed) notice(`Row ${b.sheetRow} is in the sheet, but its photos didn’t save (${err.message}). The app tries again by itself (or tap “Save photos” at the bottom).`, true); }
     }
   } finally { LINK.running = false; render(); }
 }
@@ -2141,16 +2146,17 @@ async function linkPhotos(b) {
     if (picsNotHere(b).length) throw new Error('some of its photos haven’t loaded from Drive yet');
   }
   if (!append && !b.imported && b.photosPurged) {            // cleared by the purge: AV–BJ still holds those, the new ones stay here
-    await patchBox(b.id, x => { x.photosLinked = true; x.linkedBv = version; delete x.linkError; delete x.linkErrAt; });
+    await patchBox(b.id, x => { x.photosLinked = true; x.linkedBv = version; delete x.linkError; delete x.linkErrAt; delete x.linkFails; });
     return;
   }
   const row = +b.sheetRow, ids = b.photos.slice();
   const known = ids.map(id => S.photos.get(id)).filter(Boolean), legacy = append && b.legacyPhotoLinks ? Math.min(b.legacySavedCount || 15, known.length) : 0;
-  const linked = append ? known.filter((p, i) => p.driveId || i < legacy) : [], want = append ? known.filter((p, i) => !p.driveId && i >= legacy) : known;
+  const inDrive = p => p.driveId || p.src === 'drive';   // another phone's photo loaded from Drive is never sent again (v11 adds links)
+  const linked = append ? known.filter((p, i) => inDrive(p) || i < legacy) : [], want = append ? known.filter((p, i) => !inDrive(p) && i >= legacy) : known;
   const ph = await ensurePhotos(want);
   if (!append && ph.length < want.length) throw new Error('some of its photos couldn’t be opened on this phone');
   const ordered = [...ph.filter(p => p.kind === 'label'), ...ph.filter(p => p.kind !== 'label')];
-  if (!ordered.length) { await patchBox(b.id, x => { if (+x.sheetRow === row) { x.photosLinked = true; delete x.linkError; delete x.linkErrAt; } }); return; }
+  if (!ordered.length) { await patchBox(b.id, x => { if (+x.sheetRow === row) { x.photosLinked = true; delete x.linkError; delete x.linkErrAt; delete x.linkFails; } }); return; }
   S.linking = b.id; render();
   try {
     let nl = linked.filter(p => p.kind === 'label').length, ni = linked.filter(p => p.kind !== 'label').length;
@@ -2175,7 +2181,7 @@ async function linkPhotos(b) {
     }
     const latest = S.boxes.get(b.id), moved = !latest || +latest.sheetRow !== row;
     // a photo added, moved or removed meanwhile (or a new row) needs another save; this one isn't the box's last word
-    const pending = moved || (append ? latest.photos.some((id, i) => { const p = S.photos.get(id); return p && !p.driveId && i >= legacy; })
+    const pending = moved || (append ? latest.photos.some((id, i) => { const p = S.photos.get(id); return p && !inDrive(p) && i >= legacy; })
       : latest.photos.length !== ids.length || latest.photos.some(id => !ids.includes(id)));
     await patchBox(b.id, x => {
       if (moved) return;
@@ -2186,7 +2192,7 @@ async function linkPhotos(b) {
         x.pics = append ? [...(x.pics || []), ...newPics] : newPics;
         x.picsDone = [...new Set([...(x.picsDone || []), ...newPics.map(p => p.id)])];
       }
-      delete x.linkError; delete x.linkErrAt;
+      delete x.linkError; delete x.linkErrAt; delete x.linkFails;
     });
     if (pending) queueLinks(b.id);
     if (exact) for (const p of ph) { B64.delete(p.blob); CROPS.delete(p.blob); }      // free memory only after exact Drive ids arrive
@@ -2328,6 +2334,9 @@ async function syncDay() {
       }
     }
     for (const id of S.expanded) { const b = S.boxes.get(id); if (b) loadPics(b); }
+    // Photos that didn't save go again with the sync, after the links just taken: 2, 4, 8 … minutes apart (at most an hour).
+    for (const b of allBoxes()) if (b.sheetRow && !b.photosLinked && b.linkError && b.photos.length && !LINK.q.includes(b.id) && S.linking !== b.id
+      && Date.now() - (b.linkErrAt || 0) >= Math.min(3600000, 120000 * 2 ** Math.min(5, Math.max(0, (b.linkFails || 1) - 1)))) queueLinks(b.id);
   } catch (e) { /* no connection or an older backend: the device's own boxes still work */ }
   finally { syncBusy = false; }
 }
@@ -2338,7 +2347,8 @@ const picsMissing = b => !!b.imported && !picsOff && (b.pics || []).some(p => !(
 function loadPics(b) {
   if (!b.imported || picsOff) return Promise.resolve();
   if (picsLoading.has(b.id)) return picsLoading.get(b.id);
-  const want = (b.pics || []).filter(p => !(b.picsDone || []).includes(p.id));
+  const own = new Set(b.photos.map(id => (S.photos.get(id) || {}).driveId).filter(Boolean));   // incl. photos shot here and saved to Drive
+  const want = (b.pics || []).filter(p => !(b.picsDone || []).includes(p.id) && !own.has(p.id));
   if (!want.length) return Promise.resolve();
   const run = (async () => {
     await null;                                      // listed as running before it starts
@@ -3135,11 +3145,24 @@ $('#purgeBtn').addEventListener('click', async () => {
   S.purgeConfirm = false; let n = 0; const byBox = new Map();
   for (const { b, id } of candidates) { await dropPhoto(id); n++; if (!byBox.has(b.id)) byBox.set(b.id, b); }
   for (const b of byBox.values()) { b.photos = (b.photos || []).filter(id => S.photos.has(id)); b.photosPurged = true; await putBox(b); }
+  let kept = 0;                                        // what stays on the phone of boxes in the sheet (not another phone's Drive copies)
+  for (const b of allBoxes()) if (b.sheetRow) for (const id of b.photos || []) { const p = S.photos.get(id); if (p && p.src !== 'drive') kept++; }
   $('#purgeBtn').textContent = 'Delete photos of boxes already in the sheet (older than 7 days)';
-  const kept = allBoxes().filter(b => b.sheetRow).reduce((k, b) => k + (b.photos || []).filter(id => S.photos.has(id)).length, 0);
-  $('#storeInfo').textContent = `Deleted ${n} photo${n === 1 ? '' : 's'}. Kept ${kept} that aren’t saved to Drive.`; render();
+  $('#storeInfo').textContent = `Deleted ${n} photo${n === 1 ? '' : 's'}.` + (kept ? ` Kept ${kept} that aren’t saved to Drive.` : ''); render();
 });
 
+/* The purge before v38 left no mark on the boxes it cleared (all their photos gone, the row still linked): an own box
+   is marked as cleared; another phone's box loads its Drive photos again when they're needed. All the marks are saved
+   in ONE write before the list is drawn: hundreds of old boxes don't hold up the first start. */
+async function markOldPurges() {
+  const marked = [];
+  for (const b of S.boxes.values()) {
+    if (!b.sheetRow || !b.photosLinked || (b.savedIds || []).length || b.photosPurged || (b.photos || []).length || b.createdAt > Date.now() - 7 * 86400000) continue;
+    if (!b.imported) b.photosPurged = true; else if ((b.picsDone || []).length) b.picsDone = []; else continue;
+    marked.push(b);
+  }
+  if (marked.length) await tx('boxes', 'readwrite', s => { for (const b of marked) s.put(b); });   // not saved: marked again at the next start
+}
 /* ================= boot ================= */
 (async () => {
   render();                                            // draw immediately; saved boxes fill in a moment later
@@ -3151,6 +3174,7 @@ $('#purgeBtn').addEventListener('click', async () => {
     for (const b of boxes) { if (b.status === 'reading' || b.status === 'queued') { b.status = 'new'; S.resume = (S.resume || []).concat(b); } S.boxes.set(b.id, b); }
     trkIdx = null;
   } catch (e) { notice('This phone’s storage couldn’t be opened. Photos won’t be kept.', true); }
+  try { await markOldPurges(); } catch (e) { /* tried again at the next start */ }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().then(v => { S.storagePersisted = !!v; if (!$('#settings').hidden) storageInfo(); }).catch(() => {}); } catch (e) {}
   S.ready = true; resolveReady();
   $('#nativeCam').disabled = false;
