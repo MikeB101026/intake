@@ -641,6 +641,33 @@ function moved_(sh, R, stamp, what) {                  // after the write: still
   rowLog_('MOVED ' + stamp + ' ' + R + ' ' + nowText_());
   refuse_('MOVED', 'A row was inserted or deleted in the sheet at the moment row ' + R + ' was ' + what + '. Check rows ' + Math.max(2, R - 1) + '–' + (R + 1) + ' (File → Version history).', { row: R });
 }
+/** After a write by row number that only takes a box code off rows (claim keep and release, attach's old code, a resend's
+ *  emptied row) or puts one on (a pre-codes row's code): a row inserted or deleted by hand in that instant sends it one
+ *  row off, onto another box's row. ids0: the code column as read before (readIds_); Rs: the rows written; mine(code):
+ *  the codes it meant to change; ok(ids): they are where they belong now; put: the code it put on (it comes off again).
+ *  If not, the write missed its row: the rows moved by d (read from where every row of the code meant went, or else from
+ *  how many rows the column gained or lost), so the row now at R came from R − d, and the code it had, gone from the sheet
+ *  now, goes back. Either way the answer is MOVED with a ROWLOG line, as for every other write by code (a code gone with
+ *  a row deleted by hand meanwhile is only said). → the code column as it is now. */
+function codesCheck_(sh, tab, ids0, Rs, mine, ok, put) {
+  SpreadsheetApp.flush();
+  const ids1 = readIds_(sh, tab), col = idCol_();
+  const tally = a => a.reduce((m, s) => { if (s) m[s] = (m[s] || 0) + 1; return m; }, {}), n0 = tally(ids0), n1 = tally(ids1);
+  const lost = Object.keys(n0).filter(s => !mine(s) && (n1[s] || 0) < n0[s]), missed = !ok(ids1);
+  if (!lost.length && !missed) return ids1;
+  const at = a => a.reduce((o, s, i) => (s && mine(s) ? o.concat(i + 2) : o), []), was = at(ids0);
+  if (put) rowsWith_(ids1, put).forEach(r => { sh.getRange(r, col).setValue(''); ids1[r - 2] = ''; });
+  const now = at(ids1), dm = was.length && now.length === was.length && now.every((r, i) => r - was[i] === now[0] - was[0]) ? now[0] - was[0] : 0;
+  const d = missed ? dm || ids1.length - ids0.length : 0, back = [];
+  Rs.forEach(R => {
+    const x = d ? ids0[R - d - 2] : '';
+    if (x && lost.indexOf(x) >= 0 && back.indexOf(x) < 0 && !ids1[R - 2]) { sh.getRange(R, col).setValue(x); ids1[R - 2] = x; back.push(x); }
+  });
+  SpreadsheetApp.flush();
+  const still = lost.filter(x => back.indexOf(x) < 0);
+  rowLog_('MOVED ' + Rs.map(R => ids0[R - 2] || put || '-').join(',') + ' ' + Rs.join(',') + ' ' + nowText_() + (back.length ? ' put back ' + back.join(',') : '') + (still.length ? ' lost ' + still.join(',') : ''));
+  refuse_('MOVED', 'A row was inserted or deleted in the sheet at the moment row ' + Rs[0] + ' was changed. Check rows ' + Math.max(2, Rs[0] - 1) + '–' + (Rs[Rs.length - 1] + 1) + ' (File → Version history).', { row: Rs[0] });
+}
 function tabCheck_(req, who) {
   const tab = tabOf_(who);
   if (String(req.tab || '') !== tab) refuse_('OTHER_TAB', 'This box’s row is in ' + (req.tab || 'another log') + ', but this device logs into ' + tab + '. Nothing was written.', { tab });
@@ -769,19 +796,24 @@ function claim_(req, who) {
     const tab = tabCheck_(req, who), sh = sheetOf_(tab), col = idCol_(), mode = String(req.mode || '');
     const cellsAt = row => sh.getRange(row, 1, 1, 8).getDisplayValues()[0];
     if (mode === 'keep' || mode === 'release') {
-      const stamp = stampCheck_(req.stamp), exp = seven_(req.expectCells, 'the cells shown'), hit = rowsWith_(readIds_(sh, tab), stamp);
+      const stamp = stampCheck_(req.stamp), exp = seven_(req.expectCells, 'the cells shown'), ids = readIds_(sh, tab), hit = rowsWith_(ids, stamp);
       if (mode === 'release') {
         if (!hit.length) refuse_('NO_ROW', 'This box’s row is no longer in the sheet. Nothing was changed.');
         if (hit.length > 1) refuse_('TWO_ROWS', 'Rows ' + hit.join(' and ') + ' both carry this box’s code. Nothing was changed.', { rows: hit });
         if (!exact_(cellsAt(hit[0]), exp)) refuse_('NOT_EXACT', 'Row ' + hit[0] + ' changed in the sheet since it was shown. Nothing was changed.', { row: hit[0] });
         sh.getRange(hit[0], col).setValue('');
+        codesCheck_(sh, tab, ids, [hit[0]], x => x === stamp, a => !rowsWith_(a, stamp).length);   // (read back: MOVED)
         return { ok: true, row: hit[0] };
       }
       const same = hit.filter(r => exact_(cellsAt(r), exp));
       if (!same.length) refuse_('NOT_EXACT', 'No row carrying this box’s code holds what was shown (changed in the sheet since?). Nothing was changed.');
       if (same.length > 1) refuse_('TWINS', 'Rows ' + same.join(' and ') + ' hold exactly the same, so the app can’t tell which to keep. Nothing was changed.', { rows: same });
-      hit.filter(r => r !== same[0]).forEach(r => { if (idAt_(sh, r) === stamp) sh.getRange(r, col).setValue(''); });
-      return { ok: true, row: same[0], stamp };
+      const others = hit.filter(r => r !== same[0]);
+      if (!others.length) return { ok: true, row: same[0], stamp };
+      others.forEach(r => { if (idAt_(sh, r) === stamp) sh.getRange(r, col).setValue(''); });
+      // read back: the stamp is on the one row holding what was shown, or the answer is MOVED
+      const left = rowsWith_(codesCheck_(sh, tab, ids, others, x => x === stamp, a => { const at = rowsWith_(a, stamp); return at.length === 1 && exact_(cellsAt(at[0]), exp); }), stamp);
+      return { ok: true, row: left[0], stamp };
     }
     if (mode !== 'attach' && mode !== 'byTracking') throw new Error('Unknown claim.');
     const boxId = String(req.boxId || '');
@@ -808,6 +840,7 @@ function claim_(req, who) {
     const R = cand[0], had = idAt_(sh, R);
     if (had) refuse_('TAKEN', 'Row ' + R + ' already belongs to another box. Nothing was attached.', { row: R, bid: had });
     own.forEach(r => { const v = idAt_(sh, r); if (v && idPart_(v) === boxId) sh.getRange(r, col).setValue(''); });   // its old code on an emptied row
+    if (own.length) codesCheck_(sh, tab, ids, own, x => idPart_(x) === boxId, a => !rowsOfBox_(a, boxId).length);   // (read back: MOVED)
     sh.getRange(R, col).setValue(s);
     SpreadsheetApp.flush();
     if (!exact_(cellsAt(R), exp) || idAt_(sh, R) !== s) {
@@ -924,7 +957,9 @@ function appendRows_(rows, checkDupes, who, cv) {
   // Box codes (v11, ids_()): rows[i] may carry retry (the phone tried this box before) and fresh ("Send as a new row").
   // A box whose code is on a filled row gets that row back (again, whatever was done to the row by hand), one whose code
   // is on an emptied row is gone (or, fresh, written anew), one whose code is on two rows is twoRows, and one tried before
-  // that went to another log is elsewhere: nothing is written for any of them.
+  // that went to another log is elsewhere: nothing is written for any of them. Only an app that knows those answers gets
+  // them (cv 40 and later: the round-8 app). An older one (v39 sends no cv, the round-7 test build sends 39) knows only
+  // placed, dupes and error: it gets v10's answers (againIds_).
   const inBatch = {};
   for (const r of rows) {
     const k = dupKey_(r.cells && r.cells[1]); if (!k) continue;
@@ -935,9 +970,10 @@ function appendRows_(rows, checkDupes, who, cv) {
   lock.waitLock(30000);
   try {
     const tab = tabOf_(who), sh = sheetOf_(tab), stop = stopOf_(sh, tab), main = isMain_(tab), c = cache_();
-    const end = findEnd_(sh, tab), idsOn = ids_(), gone = [], twoRows = {}, elsewhere = {};
+    const end = findEnd_(sh, tab), idsOn = ids_(), old = !(cv >= 40), gone = [], twoRows = {}, elsewhere = {};
     const again = [];                                                  // [{id, row}] written by an earlier try
-    const todo = idsOn ? againIds_(rows, who, tab, sh, c, again, gone, twoRows, elsewhere) : rows.filter(r => {
+    const said = () => idsOn && !old ? idsAnswer_(gone, twoRows, elsewhere) : {};   // (an older app: v10's answer shapes)
+    const todo = idsOn ? againIds_(rows, who, tab, sh, c, again, gone, twoRows, elsewhere, old) : rows.filter(r => {
       const p = JSON.parse(c.get('sent:' + r.id) || 'null');
       if (p && p.tab === tab && p.row >= 2) {        // its row must still hold exactly what was written there (A–G),
         const was = sh.getRange(p.row, 1, 1, 7).getDisplayValues()[0];   // not just the same text: "DELIVERED BY VENDOR"
@@ -952,12 +988,12 @@ function appendRows_(rows, checkDupes, who, cv) {
       const d = dupesAll_(todo.map(r => String(r.cells[1] || '')), tab, sh, end.L), hit = Object.keys(d.hits);
       if (hit.length) {
         const other = hit.some(t => d.info[t].tab !== tab);
-        const more = idsOn ? Object.assign({ placed: again }, idsAnswer_(gone, twoRows, elsewhere)) : { placed: [] };   // (codes: what was found is said too)
+        const more = idsOn && !old ? Object.assign({ placed: again }, said()) : { placed: [] };   // (codes: what was found is said too)
         if (checkDupes && (cv >= 38 || !other)) return Object.assign({ dupes: d.hits, dupeInfo: d.info, tab }, more);
         return Object.assign({ error: dupMsg_(d.info, 'Not sent.'), dupes: d.hits, dupeInfo: d.info, tab }, more);
       }
     }
-    if (!todo.length) return Object.assign({ placed: again, nextRow: +prop(key_('NEXT_ROW', tab)) || end.L + 1, tab }, idsOn ? idsAnswer_(gone, twoRows, elsewhere) : {});
+    if (!todo.length) return Object.assign({ placed: again, nextRow: +prop(key_('NEXT_ROW', tab)) || end.L + 1, tab }, said());
     let L = end.L;
     // Another person's log is also typed by hand, so its last separator is looked up in the sheet itself.
     let sep = lastSep_(end.vals, end.from) || (main ? JSON.parse(prop('LAST_SEP') || 'null') : sepAbove_(sh, end.from));
@@ -971,20 +1007,38 @@ function appendRows_(rows, checkDupes, who, cv) {
       if (!sep || day > sep.day || newer) { L = sepRow_(sh, L, day, stop, tab); sep = { row: L, day }; }
       const k = group.length;
       L = nextFree_(sh, L + 1, k, stop, tab) - 1;
-      sh.getRange(L + 1, 2, k, 1).setNumberFormat('@');
-      sh.getRange(L + 1, 1, k, 8).setValues(group.map(g => {
+      const vals = group.map(g => {
         const c = g.cells;
         const pcs = Number(c[2]) || 1, wt = c[3] === '' || c[3] == null || isNaN(Number(c[3])) ? (c[3] || '') : Number(c[3]);
         return [caps_(c[0]), String(c[1] || ''), pcs, wt, caps_(c[4]), c[5], String(c[6] || ''), dateOf_(day)];
-      }));
-      sh.getRange(L + 1, 8, k, 1).setNumberFormat('d mmm yyyy');
+      }), w7 = vals.map(v => v.slice(0, 7).map(x => String(x == null ? '' : x)));
       const stamps = group.map(g => BOXID_RE_.test(String(g.id || '')) ? stampOf_(String(g.id), who) : '');   // (codes: each row its box's)
+      let near = null;
+      if (idsOn) {
+        // A send cut off part-way (an error, or a row inserted or deleted by hand while it was written) leaves a mark
+        // (pend: the row it was writing, and what): its retry is written when nothing of it reached the sheet, and gets
+        // its row back when that row holds exactly what was written there and no code (againIds_), never a second row.
+        const pend = {};
+        group.forEach((g, i) => { pend['sent:' + g.id] = JSON.stringify({ tab, row: L + 1 + i, pend: true, w: w7[i] }); });
+        c.putAll(pend, 21600);
+        near = cutStart_(sh, L, k, stamps);
+        // A row taken as free may still hold the photo links of a box emptied out of it by hand (A–G cleared): they are
+        // not this box's, as its old code is not. Only formulas are links; a value typed there by hand stays.
+        const pc = idCfg_().photo;
+        sh.getRange(L + 1, pc, k, 15).getFormulas().forEach((f, i) => f.forEach((x, j) => { if (x) sh.getRange(L + 1 + i, pc + j).setValue(''); }));
+      }
+      sh.getRange(L + 1, 2, k, 1).setNumberFormat('@');
+      sh.getRange(L + 1, 1, k, 8).setValues(vals);
+      sh.getRange(L + 1, 8, k, 1).setNumberFormat('d mmm yyyy');
       if (idsOn) sh.getRange(L + 1, idCol_(), k, 1).setValues(stamps.map(x => [x]));
       SpreadsheetApp.flush();
       const back = sh.getRange(L + 1, 1, k, 7).getDisplayValues(), backIds = idsOn ? sh.getRange(L + 1, idCol_(), k, 1).getValues() : [];
+      const bad = group.findIndex((g, i) => caps_(back[i][0]) !== caps_(g.cells[0]) || alnum_(back[i][1]) !== alnum_(g.cells[1]) || (idsOn && String(backIds[i][0] == null ? '' : backIds[i][0]).trim() !== stamps[i]));
+      if (bad >= 0) {
+        if (idsOn) cutOff_(sh, tab, c, near, group, stamps, w7);
+        throw new Error('Sheet row ' + (L + 1 + bad) + ' didn’t read back as written. Check the sheet.');
+      }
       group.forEach((g, i) => {
-        if (caps_(back[i][0]) !== caps_(g.cells[0]) || alnum_(back[i][1]) !== alnum_(g.cells[1]) || (idsOn && String(backIds[i][0] == null ? '' : backIds[i][0]).trim() !== stamps[i]))
-          throw new Error('Sheet row ' + (L + 1 + i) + ' didn’t read back as written. Check the sheet.');
         placed.push(idsOn && stamps[i] ? { id: g.id, row: L + 1 + i, stamp: stamps[i] } : { id: g.id, row: L + 1 + i });
         fps[g.id] = back[i].join('\u0001'); rqs[g.id] = JSON.stringify(g.cells);
       });
@@ -994,7 +1048,7 @@ function appendRows_(rows, checkDupes, who, cv) {
     PROPS.setProperty(key_('NEXT_ROW', tab), String(L + 1));
     PROPS.setProperty(key_('LAST_SEP', tab), JSON.stringify(sep));
     placed.forEach(p => c.put('sent:' + p.id, JSON.stringify(Object.assign({ tab, row: p.row, fp: fps[p.id], rq: rqs[p.id] }, p.stamp ? { stamped: true } : {})), 21600));   // a lost answer: see above
-    return Object.assign({ placed: placed.concat(again), nextRow: L + 1, tab }, idsOn ? idsAnswer_(gone, twoRows, elsewhere) : {});
+    return Object.assign({ placed: placed.concat(again), nextRow: L + 1, tab }, said());
   } finally {
     lock.releaseLock();
   }
@@ -1007,37 +1061,92 @@ function idsAnswer_(gone, twoRows, elsewhere) {
   if (Object.keys(elsewhere).length) o.elsewhere = elsewhere;
   return o;
 }
+/** appendRows_, box codes: the code column around the rows about to be written (L+1 … L+k), read just before, with
+ *  those rows' codes as they will be. A row inserted or deleted by hand while they are written: cutOff_ puts it right. */
+const CUT_NEAR_ = 20;
+function cutStart_(sh, L, k, stamps) {
+  const from = Math.max(2, L + 1 - CUT_NEAR_), to = Math.min(L + k + CUT_NEAR_, sh.getMaxRows());
+  const ids = sh.getRange(from, idCol_(), to - from + 1, 1).getValues().map(r => String(r[0] == null ? '' : r[0]).trim());
+  stamps.forEach((s, i) => { ids[L + 1 + i - from] = s; });
+  return { L, k, from, ids };
+}
+/** appendRows_, box codes: the rows just written didn't read back as written, so a row was inserted or deleted by hand
+ *  meanwhile. It moved them by d rows: the one count (within CUT_NEAR_) that puts every box's cells on a row holding
+ *  exactly what was written for it (none, or two such counts: not known). A code this send wrote onto a row that is not
+ *  its box's gets back the code that row had (the one d rows away in cutStart_'s read; d not known: none); where a box's
+ *  cells went without its code, its pend mark points (its retry gets that row back); a ROWLOG line says where. */
+function cutOff_(sh, tab, c, near, group, stamps, w7) {
+  const col = idCol_(), D = CUT_NEAR_, L = near.L, k = near.k, top = near.from, max = sh.getMaxRows();
+  const cells = sh.getRange(top, 1, Math.min(L + k + D, max) - top + 1, 7).getDisplayValues(), at = n => cells[n - top] || [];
+  const fits = [];
+  for (let d = -D; d <= D; d++) if (group.every((g, i) => L + 1 + i + d >= top && exact_(at(L + 1 + i + d), w7[i]))) fits.push(d);
+  const d = fits.length === 1 ? fits[0] : 0;
+  for (let n = L + 1; n <= L + k; n++) {
+    const cur = idAt_(sh, n), i = stamps.indexOf(cur);
+    if (!cur || i < 0 || exact_(at(n), w7[i])) continue;           // (not this send's code, or on its box's row)
+    const want = d ? near.ids[n - d - top] || '' : '', j = want ? stamps.indexOf(want) : -1;
+    sh.getRange(n, col).setValue(j < 0 || exact_(at(n), w7[j]) ? want : '');
+  }
+  SpreadsheetApp.flush();
+  if (d) group.forEach((g, i) => { const q = L + 1 + i + d; if (!idAt_(sh, q)) c.put('sent:' + g.id, JSON.stringify({ tab, row: q, pend: true, w: w7[i] }), 21600); });
+  rowLog_('MOVED ' + stamps.filter(Boolean).join(',') + ' ' + (L + 1) + (k > 1 ? '-' + (L + k) : '') + ' ' + nowText_() + ' (append' + (d ? ', rows moved ' + d : '') + ')');
+}
 /** Box codes (appendRows_, under its lock): which boxes of this send are in the sheet already, by their code → the rest
  *  (to write). again: [{id, row, stamp, again, cells}]; gone: [id]; twoRows: {id: [{row, stamp, cells}]}; elsewhere:
  *  {id: {tab, row}}. A box sent before codes (backend v10, or before setup) is found by the cache as before; its row then
- *  gets its code. */
-function againIds_(rows, who, tab, sh, c, again, gone, twoRows, elsewhere) {
-  const ids = readIds_(sh, tab), col = idCol_();
+ *  gets its code. A send cut off part-way (its cache mark pend) is written when nothing of it reached the sheet and gets
+ *  its row back when that row holds exactly what was written there and no code; otherwise it is gone.
+ *  old: an app before round 8 (no cv 40) knows only placed, dupes and error, so it gets v10's answers: again is {id, row}
+ *  (and its code); a box whose code is on an emptied row, or whose cache entry no longer matches, is written again as a
+ *  new row (v10 wrote it again too); two rows with its code, or its row in another log, are an error it shows. */
+function againIds_(rows, who, tab, sh, c, again, gone, twoRows, elsewhere, old) {
+  let ids = readIds_(sh, tab);
+  const col = idCol_(), ownOf = id => BOXID_RE_.test(id) ? rowsOfBox_(ids, id) : [];
+  if (old) rows.forEach(r => {                         // (before anything is changed for any box of the send)
+    const own = ownOf(String(r.id || ''));
+    if (own.length >= 2) throw new Error('Not sent: rows ' + own.join(' and ') + ' of the sheet both carry the box code of ' + caps_(r.cells && r.cells[0]) + ' (a row copied by hand?). Delete the extra row in the sheet, then send again.');
+  });
   let others = null;
   return rows.filter(r => {
-    const id = String(r.id || ''), own = BOXID_RE_.test(id) ? rowsOfBox_(ids, id) : [];
+    const id = String(r.id || ''), own = ownOf(id);
+    const p = r.fresh ? null : JSON.parse(c.get('sent:' + id) || 'null'), mine = p && p.tab === tab && p.row >= 2;
     if (own.length >= 2) { twoRows[id] = own.map(n => ({ row: n, stamp: ids[n - 2], cells: sh.getRange(n, 1, 1, 7).getDisplayValues()[0] })); return false; }
     if (own.length === 1) {
-      const n = own[0], live = sh.getRange(n, 1, 1, 8).getDisplayValues()[0];
-      if (!empty_(live, tab)) { again.push({ id, row: n, stamp: ids[n - 2], again: true, cells: live.slice(0, 7) }); return false; }
-      if (r.fresh) { sh.getRange(n, col).setValue(''); return true; }   // "Send as a new row": the emptied row's code goes
-      gone.push(id); return false;
-    }
-    if (r.retry && BOXID_RE_.test(id)) {               // tried before: it may have gone to another log (the device was moved)
+      const n = own[0], live = sh.getRange(n, 1, 1, 8).getDisplayValues()[0], s = ids[n - 2];
+      if (!empty_(live, tab)) { again.push(old ? { id, row: n, stamp: s } : { id, row: n, stamp: s, again: true, cells: live.slice(0, 7) }); return false; }
+      // Its code on an emptied row goes for "Send as a new row" (fresh), for an older app, and for a send of its own cut off
+      // after its code (pend); the box is then written anew, or (cut off) found as below. Otherwise it is gone.
+      if (!r.fresh && !old && !(mine && p.pend)) { gone.push(id); return false; }
+      sh.getRange(n, col).setValue('');
+      ids = codesCheck_(sh, tab, ids, [n], x => x === s, a => !rowsWith_(a, s).length);
+      if (r.fresh || !mine) return true;
+    } else if (r.retry && BOXID_RE_.test(id)) {        // tried before: it may have gone to another log (the device was moved)
       others = others || logTabs_().filter(t => t !== tab).map(t => { try { const s2 = sheetOf_(t); return { t, ids: readIds_(s2, t) }; } catch (e) { return null; } }).filter(Boolean);
-      for (const o of others) { const hit = rowsOfBox_(o.ids, id); if (hit.length) { elsewhere[id] = { tab: o.t, row: hit[0] }; return false; } }
+      for (const o of others) {
+        const hit = rowsOfBox_(o.ids, id);
+        if (!hit.length) continue;
+        if (old) throw new Error('Not sent: ' + caps_(r.cells && r.cells[0]) + ' is in ' + o.t + ' (row ' + hit[0] + '), the log this device wrote to before. Look for it there.');
+        elsewhere[id] = { tab: o.t, row: hit[0] }; return false;
+      }
     }
-    const p = !r.fresh && JSON.parse(c.get('sent:' + id) || 'null');
-    if (p && p.tab === tab && p.row >= 2) {
-      if (p.stamped) { gone.push(id); return false; }  // its code went with its row (deleted, or the code removed)
-      const was = sh.getRange(p.row, 1, 1, 7).getDisplayValues()[0];   // written before codes: today's check, as before
-      const same = p.fp && p.rq
-        ? p.rq === JSON.stringify(r.cells) && was.join('\u0001') === p.fp
-        : caps_(was[0]) === caps_(r.cells[0]) && alnum_(was[1]) === alnum_(r.cells[1]);
-      if (!same) { gone.push(id); return false; }
-      const st = BOXID_RE_.test(id) ? stampOf_(id, who) : '', had = idAt_(sh, p.row);
-      if (st && !had) sh.getRange(p.row, col).setValue(st);
-      again.push(Object.assign({ id, row: p.row, again: true, cells: was }, st && (!had || had === st) ? { stamp: st } : {}));
+    if (mine) {
+      if (p.stamped) { if (old) return true; gone.push(id); return false; }   // its code went with its row (deleted, or the code removed)
+      const was = sh.getRange(p.row, 1, 1, 7).getDisplayValues()[0], had = idAt_(sh, p.row);
+      if (p.pend && !had && empty_(was, tab)) return true;   // cut off before anything of it reached the sheet: written now
+      const same = p.pend ? !had && exact_(was, p.w)          // cut off: its row holds exactly what was written there
+        : p.fp && p.rq                                        // written before codes: today's check, as before
+          ? p.rq === JSON.stringify(r.cells) && was.join('\u0001') === p.fp
+          : caps_(was[0]) === caps_(r.cells[0]) && alnum_(was[1]) === alnum_(r.cells[1]);
+      if (!same) { if (old) return true; gone.push(id); return false; }
+      const st = BOXID_RE_.test(id) ? stampOf_(id, who) : '';
+      let row = p.row;
+      if (st && !had) {                                // its row gets its code (read back: a row moved by hand then is MOVED)
+        sh.getRange(row, col).setValue(st);
+        ids = codesCheck_(sh, tab, ids, [row], x => x === st, a => { const at = rowsWith_(a, st); return at.length === 1 && exact_(sh.getRange(at[0], 1, 1, 7).getDisplayValues()[0], was); }, st);
+        row = rowsWith_(ids, st)[0];
+      }
+      const code = st && (!had || had === st) ? { stamp: st } : {};
+      again.push(Object.assign(old ? { id, row } : { id, row, again: true, cells: was }, code));
       return false;
     }
     return true;

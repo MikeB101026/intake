@@ -2245,7 +2245,7 @@ async function planSend(only, auto) {
     if (!list.length) { S.busy = false; barMsg(''); render(); autoSend(); return; }
     let hits, dupeInfo = null, responseTab = null;
     if (await backendV() >= 3) {                      // v3+ backend: repeat check + write in one round trip (an early v2 ignored checkDupes)
-      const rows = rowsOf(list, retry), r = await api('append', { rows, checkDupes: true, cv: 39 });
+      const rows = rowsOf(list, retry), r = await api('append', { rows, checkDupes: true, cv: SEND_CV });
       if (!r.dupes) return await finishSend(list, r, rows);
       const done = (await noteAnswer(r, rows)).done;    // (boxes found by their code while others are repeats)
       for (const id of done) S.sending.delete(id);
@@ -2291,6 +2291,9 @@ function takeRowFix(x, rowCells) {
 }
 // retry: the box was tried before (backend v11 then looks for its row by its code, also in other logs); fresh: "Send as
 // a new row" (its code on an emptied row is taken off, and a new row is written).
+// SEND_CV: this app knows backend v11's append answers by box code (gone, twoRows, elsewhere, again with cells). Apps
+// before it (v39 sends no cv, the round-7 build sends 39) get v10's answers from v11, so it must be 40 or more.
+const SEND_CV = 40;
 const rowsOf = (list, retry) => list.map(b => Object.assign({ id: b.id, day: b.day, cells: cells(b).slice(0, 7) }, retry && retry.has(b.id) ? { retry: true } : {}, b.resendFresh ? { fresh: true } : {}));
 const FIELDS = ['customer', 'tracking', 'pieces', 'weight', 'shipper', 'invoice', 'contents'];   // A–G, in cells() order
 const asSent = (c, day) => cells({ row: rowFromCells(c), day }).slice(0, 7);   // A–G (sheet's or the app's) the way the app writes them
@@ -2377,7 +2380,7 @@ async function executeSend(list, automatic, retry) {
   S.busy = true; S.plan = null; for (const b of list) S.sending.add(b.id); renderPlan(); render();
   barMsg(`Writing ${list.length} row${list.length === 1 ? '' : 's'}…`);
   try {
-    const rows = rowsOf(list, retry), r = await api('append', { rows, checkDupes: true, cv: 39 });
+    const rows = rowsOf(list, retry), r = await api('append', { rows, checkDupes: true, cv: SEND_CV });
     if (r.dupes) {
       const done = (await noteAnswer(r, rows)).done;
       list = list.filter(b => !done.has(b.id));

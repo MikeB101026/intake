@@ -10,7 +10,7 @@ try {
   const be = G.idsBackend({ props: { NEXT_ROW: '101' } }), sh = be.sh;
   G.fillLog(sh, 99, [day], 2);                           // 99 separator, 100-101 typed rows
   const C = (name, trk, w = '4') => [name, trk, '1', w, 'UPS', 'NO INVOICE', name + ' THING (1 TOTAL)'];
-  const send = (rows, extra = {}, token) => be.call(Object.assign({ op: 'append', checkDupes: true, cv: 39, rows }, token ? { token } : {}, extra));
+  const send = (rows, extra = {}, token) => be.call(Object.assign({ op: 'append', checkDupes: true, cv: 40, rows }, token ? { token } : {}, extra));
   const rowsWith = trk => sh.findRows(r => r[1] === trk);
 
   // 1. stamped
@@ -85,12 +85,12 @@ try {
   // 8. a send from before codes (v10 cache): exact → again plus its code; inexact → gone
   const be2 = G.loadBackend({ props: { NEXT_ROW: '101' } }), s2 = be2.sh;
   G.fillLog(s2, 99, [day], 2);
-  const v = be2.call({ op: 'append', checkDupes: true, cv: 39, rows: [{ id: 'boxffff1', day, cells: C('FOX', 'DELIVERED BY ACME') }, { id: 'boxgggg1', day, cells: C('GOLF', 'DELIVERED BY ACME CO') }] });
+  const v = be2.call({ op: 'append', checkDupes: true, cv: 40, rows: [{ id: 'boxffff1', day, cells: C('FOX', 'DELIVERED BY ACME') }, { id: 'boxgggg1', day, cells: C('GOLF', 'DELIVERED BY ACME CO') }] });
   const [rf, rg] = v.placed.map(p => p.row);
   if (s2.id(rf) || v.ids) fail('codes off: a code was written: ' + JSON.stringify(v));
   be2.props.set('ID_READY', '1');
   s2.set(rg, 4, 77);                                      // GOLF's row typed over since
-  r = be2.call({ op: 'append', checkDupes: true, cv: 39, rows: [{ id: 'boxffff1', day, cells: C('FOX', 'DELIVERED BY ACME'), retry: true }, { id: 'boxgggg1', day, cells: C('GOLF', 'DELIVERED BY ACME CO'), retry: true }] });
+  r = be2.call({ op: 'append', checkDupes: true, cv: 40, rows: [{ id: 'boxffff1', day, cells: C('FOX', 'DELIVERED BY ACME'), retry: true }, { id: 'boxgggg1', day, cells: C('GOLF', 'DELIVERED BY ACME CO'), retry: true }] });
   const pf = (r.placed || []).find(p => p.id === 'boxffff1');
   if (!pf || pf.row !== rf || !pf.again || pf.stamp !== G.stampOf('boxffff1', '') || s2.id(rf) !== pf.stamp) fail('a v10-era send was not given back with its code: ' + JSON.stringify(r));
   if (!(r.gone || []).includes('boxgggg1') || s2.id(rg)) fail('an inexact v10-era row was not gone: ' + JSON.stringify(r));
@@ -99,14 +99,14 @@ try {
   const be3 = G.idsBackend({ props: { NEXT_ROW: '101', 'NEXT_ROW:MARC': '11' } }), marc = be3.ss.getSheetByName('MARC');
   G.fillLog(be3.sh, 99, [day], 2); G.fillLog(marc, 10, [day], 1);
   const m = G.device(be3, 'MARC');
-  const mr = be3.call({ op: 'append', token: m.token, checkDupes: true, cv: 39, rows: [{ id: 'boxhhhh1', day, cells: C('HOTEL', 'DELIVERED BY HOTEL') }] });
+  const mr = be3.call({ op: 'append', token: m.token, checkDupes: true, cv: 40, rows: [{ id: 'boxhhhh1', day, cells: C('HOTEL', 'DELIVERED BY HOTEL') }] });
   const hr = mr.placed && mr.placed[0] && mr.placed[0].row;
   if (!hr || marc.id(hr) !== G.stampOf('boxhhhh1', m.id)) fail('a MARC device did not stamp its row: ' + JSON.stringify(mr));
   be3.call({ op: 'setTab', id: m.id, tab: 'MAIN LOG (MBS)' });
-  r = be3.call({ op: 'append', token: m.token, checkDupes: true, cv: 39, rows: [{ id: 'boxhhhh1', day, cells: C('HOTEL', 'DELIVERED BY HOTEL'), retry: true }] });
+  r = be3.call({ op: 'append', token: m.token, checkDupes: true, cv: 40, rows: [{ id: 'boxhhhh1', day, cells: C('HOTEL', 'DELIVERED BY HOTEL'), retry: true }] });
   if (!r.elsewhere || !r.elsewhere.boxhhhh1 || r.elsewhere.boxhhhh1.tab !== 'MARC' || r.elsewhere.boxhhhh1.row !== hr || r.placed.length) fail('a retry did not find its row in MARC: ' + JSON.stringify(r));
   if (be3.sh.findRows(x => x[1] === 'DELIVERED BY HOTEL').length) fail('elsewhere still wrote a row in the main log');
-  r = be3.call({ op: 'append', token: m.token, checkDupes: true, cv: 39, rows: [{ id: 'boxiiii1', day, cells: C('INDIA', 'DELIVERED BY INDIA') }] });
+  r = be3.call({ op: 'append', token: m.token, checkDupes: true, cv: 40, rows: [{ id: 'boxiiii1', day, cells: C('INDIA', 'DELIVERED BY INDIA') }] });
   if (r.elsewhere) fail('a first try looked in other logs: ' + JSON.stringify(r));
   if (be.violations.length || be2.violations.length || be3.violations.length) fail('harness invariant: ' + [...be.violations, ...be2.violations, ...be3.violations].join(' | '));
 } catch (e) { fail('exception ' + (e.stack || e.message)); }
