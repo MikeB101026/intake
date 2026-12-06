@@ -12,6 +12,6 @@ const app = fs.readFileSync(require('path').resolve(__dirname, '..', 'index.html
 assert(app.includes('photoId: p.id') && app.includes('intake ${b.id} ${p.id}.jpg'), 'Drive names must use each photo id');
 const saved = app.slice(app.indexOf('function driveSavedIds'), app.indexOf('function purgeCandidates'));
 assert(!saved.includes('savedIds.length') && !saved.includes('legacySavedCount'), 'purge may only trust exact Drive confirmations');
-assert(app.includes('legacySavedCount = Math.min(b.legacySavedCount || 15, b.photos.length)') && app.includes('b.legacyPhotoLinks = true'), 'legacy linked boxes must stay linked at boot without becoming purgeable');
+assert(app.includes('markLegacy(b); b.linkedBv = S.bv') && app.includes('x.legacyPhotoLinks = true'), 'legacy linked boxes must be noted at boot without becoming purgeable (behaviour: v40_photos_legacy_boot, r_R25)');
 assert(app.includes("api('ping').then(async j =>") && app.includes("ls.set('bv3:' + S.cfg.url, String(S.bv))"), 'boot ping must refresh a cached backend version');
 assert(app.includes("x.linkedBv = exact ? Math.max(11, version) : version"), 'each completed link records which backend confirmed it');

@@ -32,6 +32,9 @@ class Range {
   getDisplayValues() { this.sh.reads.push([this.r, this.nr]); return this.grid((r, c) => this.sh.disp(r, c)); }
   getDisplayValue() { return this.sh.disp(this.r, this.c); }
   getFormulas() { return this.grid((r, c) => { const v = this.sh.get(r, c); return typeof v === 'string' && v.startsWith('=') ? v : ''; }); }
+  // a formula's value is what it shows (HYPERLINK: its label); other cells give what is stored
+  getValues() { return this.grid((r, c) => { const v = this.sh.get(r, c); return v == null ? '' : typeof v === 'string' && v.startsWith('=') ? this.sh.disp(r, c) : v; }); }
+  setValue(v) { return this.setValues([[v]]); }
   setValues(vals) {
     if (vals.length !== this.nr || vals.some(row => row.length !== this.nc)) throw new Error('The number of rows or columns in the data does not match the range.');
     vals.forEach((row, i) => row.forEach((v, j) => this.sh.set(this.r + i, this.c + j, v)));

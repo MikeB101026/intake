@@ -1,7 +1,8 @@
-// R7: two phones, one sheet. Every photo save makes new Drive files, so when phone A saves its sent box again, phone B's
-// copies of the row's old links must leave B's card (B's own shots stay) and the new set loads once.
+// R7: two phones, one sheet, backend v11 (a save adds links; a photo removed on the phone drops only its own link). When
+// the row's links change, phone B's copies of links that are gone must leave B's card (B's own shots stay) and each new
+// link loads once. (v40 needs backend v11 to save a photo on another phone's row: r_R2_stale_links_v10.)
 //  1) B has A's card open (3 photos loaded). A adds a photo (+ Camera, DONE): B's next sync shows 4, not 7, and B's own
-//     added photo then saves 5 links, no duplicates (v38: 7 on the card, 8 links).
+//     added photo then goes alone and makes 5 links, no duplicates (v38: 7 on the card, 8 links).
 //  2) B opened A's card #2 once and closed it. A removes a wrong photo in the viewer: when B opens the card again it holds
 //     the 3 left, and B's next save doesn't bring the removed one back into AV–BJ.
 //  3) B saves A's card #3 itself while a 30-s sync whose answer was read before that save is on its way: the old links
@@ -11,7 +12,7 @@ const G = require('./lib_g2.js'), L = G.L;
 const NAME = 'r_R7_no_dupes';
 const PORT = +process.env.PORT || 10220;
 (async () => {
-  const ctl = {}, inner = G.makeBackend2(ctl);
+  const ctl = {}, inner = G.makeBackend11(ctl);
   let stale = null;   // { up0 }: the next dayRows of B answers with the sheet as it is now, once the next photo save landed
   const forB = async (op, body, calls) => {
     if (op === 'dayRows' && stale) {
@@ -65,7 +66,7 @@ const PORT = +process.env.PORT || 10220;
     const u1 = ctl.uploads.length;
     await shoot(B, c1.b);
     const up1 = ctl.uploads.slice(u1).filter(u => u.row === 100).pop();
-    if (!up1 || up1.n !== 5 || linked(100) !== '?,?,A,B,L1') fail('1) B\'s save ' + JSON.stringify(up1 && up1.who) + ' → row 100 ' + linked(100));
+    if (!up1 || up1.n !== 1 || linked(100) !== '?,?,A,B,L1') fail('1) B\'s save ' + JSON.stringify(up1 && up1.who) + ' → row 100 ' + linked(100));
     // 2) opened once and closed; A removes a wrong photo
     const c2 = await aSends(['L2', 'C', 'D', 'E'], 101);
     await expandB(c2.b);
