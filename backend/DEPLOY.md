@@ -2,6 +2,17 @@
 
 Deploy `backend/Code.gs` as one Apps Script version, then point all three existing web app deployments at that same version. This guide contains no access codes or other secret values.
 
+## Before you deploy: the watch list
+
+The code's built-in watch-list place (`WATCH_RANGE` B9070:B9110, `WATCH_START` 9070) is years out of date: on 7 Dec
+2026 the watch list sat at B10075 on the live MAIN LOG (MBS), and boxes ran past row 9,400. With only the built-in place,
+every send to MAIN LOG fails with "Not enough empty rows above the watch list block (row 9070)" (this happened on the
+TEST copy, 7 Dec). Before deploying, open **Project Settings → Script properties** and check that `WATCH_RANGE` and
+`WATCH_START` point at the real watch list block (the names in column B at the bottom of MAIN LOG (MBS)). Or, better,
+name the block in the sheet: select the watch list cells in column B → **Data → Named ranges** → `WATCH_LIST`. A named
+range moves with the rows the office inserts; v11 uses it first, and creates it from `WATCH_RANGE` when that property
+is set.
+
 ## Deploy
 
 1. Open `script.google.com` → **My projects** → **700 Islands Intake backend**. Open **Deploy → Manage deployments** and confirm the project lists the three existing web app deployments. Use those deployments; do not create a fourth address.
