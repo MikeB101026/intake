@@ -1,6 +1,7 @@
 // SPEC-HOLD 7.3 A8 (3.3, 3.7, 4.1): a hold on a box whose row needs a decision. CHECK: the hold waits on the phone ("check
 // its row") and goes after "Still this box". "Not this box" on a held row sends only the claim — the backend takes the red
-// off that row (NOT HELD) — and the card stays held, GONE; "Send as a new row" holds the new row under a new key. A GONE
+// off that row (NOT HELD) — and the card stays held, GONE; "Send as a new row" holds the new row under a new key, its
+// quick reasons and typed text in the new row's note. A GONE
 // card has no Hold box; a held card whose row was deleted, or cleared as a whole, is released (noRow; the cleared row is
 // cleaned). Another log: no Hold box, no Release, and the panel says where to release it. A typed card: Hold attaches it
 // first, then holds; refused (the office changed the row), the hold stays on the phone and the card stays through the
@@ -32,7 +33,7 @@ const strong = n => ({ customer: 'STATE ' + n, tracking: '1Z00000000000080' + St
     await I.tap(T, 'checkw01', 'still'); await H.idle(T);
     if (H.holdOps(T, from).length !== 1 || !H.allRed(T.sh, r.checkw01)) fail('after Still: ' + H.holdOps(T, from).length);
     // Not this box on a held row
-    await H.holdTap(T, 'notw0002');
+    await H.holdTap(T, 'notw0002', { why: ['Wrong label', 'Damaged'], text: 'two labels on it' });
     const k0 = (await H.app(T.t, 'notw0002')).onHold.k;
     T.sh.set(r.notw0002, 4, 66);
     await I.sync(T); await H.idle(T);
@@ -49,6 +50,9 @@ const strong = n => ({ customer: 'STATE ' + n, tracking: '1Z00000000000080' + St
     if (!n2.row || n2.row === r.notw0002 || !H.allRed(T.sh, n2.row) || H.anyRed(T.sh, r.notw0002)) fail('Send as a new row: row ' + n2.row);
     if (h2.length !== 1 || h2[0].key === k0) fail('Send as a new row: hold requests ' + JSON.stringify(h2.map(q => q.key)) + ' old ' + k0);
     if (!(await H.app(T.t, 'notw0002')).held) fail('Send as a new row: the card is not held');
+    // (its reasons go with it: the new row's note has them all, the typed text too)
+    if (h2[0] && JSON.stringify([h2[0].why, h2[0].text]) !== '[["Damaged","Wrong label"],"two labels on it"]') fail('Send as a new row: the hold request\'s reason ' + JSON.stringify([h2[0].why, h2[0].text]));
+    if (!n2.row || !/^HELD [^\n]+ · main code · DELIVERED BY VENDOR 2\nDamaged, Wrong label: two labels on it$/.test(H.noteAt(T.sh, n2.row))) fail('Send as a new row: the new row\'s note ' + JSON.stringify(n2.row && H.noteAt(T.sh, n2.row)));
     // GONE
     T.sh.deleteRows(rowOf(st.gonex003.rid), 1);
     await H.holdTap(T, 'goned004');

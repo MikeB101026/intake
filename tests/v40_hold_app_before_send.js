@@ -1,10 +1,12 @@
 // SPEC-HOLD 7.3 A2 (3.3): a box held before it is in the sheet goes in at once, as if Send were tapped the moment it is
-// Ready, and the hold follows the append's answer. Auto-send is off. (a) Ready: one append, then one hold — no Send tap.
-// (b) Being read: nothing goes while it reads; the card says so; the read ends Ready → append + hold. (c) Warnings: nothing
-// goes; the card says what to do; the bar counts it and opens it; fixed and "Looks good" → append + hold. (d) A repeat:
-// the repeat bar opens (no hold); Skip → the card says to tap Send, and no repeat bar comes back by itself. (e) A
-// watch-list name that appeared after the hold stops its send with a notice. (f) Released before it was sent: no request
-// at all. (g) A count being fixed (+ / −) holds the send until the 2-second pause ends; the append has the final count.
+// Ready, and the hold follows the append's answer. Auto-send is off. (a) Ready: one append, then one hold — no Send tap;
+// its two quick reasons and typed text reach the red row's note. (b) Being read: nothing goes while it reads; the card
+// says so; the read ends Ready → append + hold. (c) Warnings: nothing goes; the card says what to do; the bar counts it
+// and opens it; fixed and "Looks good" → append + hold. (d) A repeat: the repeat bar opens (no hold); Skip → the card
+// says to tap Send, and no repeat bar comes back by itself — (d2) nor when it was the box in progress and the operator's
+// own Send tap found the repeat. (e) A watch-list name that appeared after the hold stops its send with a notice. (f)
+// Released before it was sent: no request at all. (g) A count being fixed (+ / −) holds the send until the 2-second pause
+// ends; the append has the final count.
 'use strict';
 const I = require('./lib_ids.js'), H = require('./lib_hold.js'), { G, L } = I;
 const NAME = 'v40_hold_app_before_send';
@@ -21,12 +23,15 @@ const box = (id, seq, o = {}) => G.readyBox(Object.assign({ id, seq }, o, { row:
       box('checkc01', 3, { ok: false, row: { weight: '' }, flags: [COUNT] }), box('watche01', 5, { ok: false, row: { customer: 'WATCH ME', weight: '' } }),
       box('relf0001', 6, { ok: false, row: { weight: '' } }), box('countg01', 7, { ok: false, flags: [COUNT] })]);
     await H.idle(T);
-    // (a) Ready
+    // (a) Ready: two quick reasons and typed text, all in the red row's note
     let from = I.mark(T);
-    await H.holdTap(T, 'readya01');
+    await H.holdTap(T, 'readya01', { why: ['Damaged', 'Wrong count'], text: 'corner crushed' });
     const a = await I.st(T.t, 'readya01');
     if (JSON.stringify(ops(from)) !== '["append","hold"]') fail('(a) requests: ' + JSON.stringify(ops(from)));
     if (!a.row || !H.allRed(T.sh, a.row) || !(await H.app(T.t, 'readya01')).held) fail('(a) row ' + a.row + ' red ' + (a.row && H.allRed(T.sh, a.row)));
+    const ha = H.holdOps(T, from)[0] || {};
+    if (JSON.stringify([ha.why, ha.text]) !== '[["Damaged","Wrong count"],"corner crushed"]') fail('(a) the hold request\'s reason: ' + JSON.stringify([ha.why, ha.text]));
+    if (!a.row || !/^HELD [^\n]+ · main code · 1Z0000000000002001\nDamaged, Wrong count: corner crushed$/.test(H.noteAt(T.sh, a.row))) fail('(a) the note: ' + JSON.stringify(a.row && H.noteAt(T.sh, a.row)));
     // (b) being read
     let open; const gate = new Promise(r => { open = r; });
     T.ctl.hook = async op => { if (op === 'claude') await gate; };
@@ -76,6 +81,23 @@ const box = (id, seq, o = {}) => G.readyBox(Object.assign({ id, seq }, o, { row:
     from = I.mark(T);
     for (let i = 0; i < 3; i++) { await T.t.ev('autoSend(), 1'); await T.t.page.waitForTimeout(300); }
     if (ops(from).length || await T.t.ev('!!S.plan')) fail('(d) a repeat bar came back: ' + JSON.stringify(ops(from)));
+    // (d2) the box in progress held (it goes in once it is finished), then the operator's own Send tap on it finds a
+    // repeat: Skip — the repeat bar never comes back by itself, and nothing more is sent
+    await G.seed(T.t, [box('curbox08', 8, { row: { customer: 'ECHO', tracking: '1Z0000000000002098' } })]);
+    await H.idle(T);
+    I.other(T, { id: 'otherd08', cells: ['ECHO', '1Z0000000000002098', '1', '4', 'UPS', 'NO INVOICE', 'X (1 TOTAL)'], photo: false });
+    await T.t.ev("S.current = 'curbox08', ls.set('curBox', 'curbox08'), render(), 1");
+    from = I.mark(T);
+    await H.holdTap(T, 'curbox08');
+    if (ops(from).length) fail('(d2) sent while it was the box in progress: ' + JSON.stringify(ops(from)));
+    await I.tap(T, 'curbox08', 'send1'); await T.t.page.waitForTimeout(800);
+    if (!(await T.t.ev("!!S.plan && !document.querySelector('#plan').hidden"))) fail('(d2) no repeat bar after the Send tap');
+    await T.t.page.click('#planSkip'); await T.t.page.waitForTimeout(800); await H.idle(T);
+    if (await T.t.ev('!!S.plan')) fail('(d2) the repeat bar came back by itself after Skip');
+    for (let i = 0; i < 3; i++) { await T.t.ev('autoSend(), 1'); await T.t.page.waitForTimeout(300); }
+    const d2 = await H.app(T.t, 'curbox08');
+    if (await T.t.ev('!!S.plan') || ops(from).filter(o => o === 'append').length !== 1 || H.holdOps(T, from).length) fail('(d2) after Skip: ' + JSON.stringify(ops(from)));
+    if (!d2.held || !d2.card.panel.includes('Not in the sheet. Tap Send to sheet to put it in (red).')) fail('(d2) panel after Skip: ' + d2.card.panel);
     // (e) a watch-list name that appeared after the hold
     from = I.mark(T);
     await H.holdTap(T, 'watche01');

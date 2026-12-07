@@ -1,5 +1,6 @@
 // SPEC-HOLD 7.3 A9 (3.8): Delete box and the photo purge on held boxes. The delete confirm warns (a hold in the sheet stays
-// red and its card comes back; a hold only on this phone ends with the card). A held card deleted comes back at the
+// red and its card comes back; a hold only on this phone — never sent, or sent with no answer yet — ends with the card).
+// A held card deleted comes back at the
 // next sheet check, held, and its Release works; deleted again once released, it stays away, and so does one whose hold
 // never reached the sheet. "Delete photos…" never deletes the photos of a held box — held on this phone, or held by
 // another phone since this phone's last sheet check (the purge's own look-up says so) — and says how many it kept.
@@ -47,6 +48,10 @@ const row = n => ({ customer: 'PURGE ' + n, tracking: '1Z00000000000090' + Strin
     await T.t.ev("HOLD_TRIES = [0, 100, 100, 100], 1");
     T.ctl.hook = async op => (op === 'hold' ? 'ABORT' : undefined);
     await H.holdTap(T, 'purgebx6');
+    // (its confirm says so: never "the red stays" or "its card comes back" for a hold the sheet never got)
+    const c6 = await T.t.ev(`(S.confirmDel = 'purgebx6', S.expanded.add('purgebx6'), render(), (document.querySelector('[data-id="purgebx6"] .confirm') || {}).textContent || '')`);
+    if (!c6.includes('Its hold is only on this phone and ends with it.') || /red off|comes back/.test(c6)) fail('confirm of a hold not in the sheet: ' + c6);
+    await T.t.ev("S.confirmDel = null, render(), 1");
     await T.t.ev("deleteBox('purgebx6').then(() => 1)");
     T.ctl.hook = null;
     await I.sync(T); await H.idle(T);

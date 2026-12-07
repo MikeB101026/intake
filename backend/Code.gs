@@ -704,19 +704,22 @@ function oneRow_(sh, tab, stamp) {
 /** The day of a row: its column H on the main log, the separator above it in another person's log. */
 const rowDay_ = (sh, tab, row, h) => isMain_(tab) ? dayOf_(h) : ((sepAbove_(sh, row) || {}).day || dayOf_(h));
 
-/** locate {stamps (20 at most), tab}: where each box's row is now → {at: {stamp: [{row, cells, day, empty, linkIds, hold?}]}}
- *  (5 rows at most each; hold: the box is held). Writes nothing. */
+/** locate {stamps (20 at most), tab}: where each box's row is now → {at: {stamp: [{row, cells, day, empty, linkIds, hold?}]},
+ *  noRowHold: {stamp: hold}} (5 rows at most each; hold: the box is held). noRowHold: each code asked that is on no row
+ *  and still held (its row deleted, or cleared as a whole): a code on no row missing there is held no more — released on
+ *  another phone, or ended — so its phone lets go of it too. Writes nothing. */
 function locate_(req, who) {
   const tab = tabCheck_(req, who), sh = sheetOf_(tab), ids = readIds_(sh, tab), col = idCfg_().photo, held = holds_(tab);
-  const stamps = (Array.isArray(req.stamps) ? req.stamps : []).map(String).filter(s => STAMP_RE_.test(s)).slice(0, 20), at = {};
+  const stamps = (Array.isArray(req.stamps) ? req.stamps : []).map(String).filter(s => STAMP_RE_.test(s)).slice(0, 20), at = {}, noRowHold = {};
   stamps.forEach(st => {
     at[st] = rowsWith_(ids, st).slice(0, 5).map(row => {
       const v = sh.getRange(row, 1, 1, 8).getDisplayValues()[0];
       const o = { row, cells: v.slice(0, 7), day: rowDay_(sh, tab, row, v[7]) || '', empty: empty_(v, tab), linkIds: picsIn_(sh.getRange(row, col, 1, 15).getFormulas()[0]).map(p => p.id) };
       return held[st] ? Object.assign(o, { hold: pub_(held[st]) }) : o;
     });
+    if (!at[st].length && held[st]) noRowHold[st] = pub_(held[st]);
   });
-  return { hold: 1, at, tab };
+  return { hold: 1, at, tab, noRowHold };
 }
 
 /** photosId {stamp, tab, row (a hint for messages only), expect: A–G accepted, photos: [{label, photoId, name, b64}], keep:
@@ -971,12 +974,15 @@ function noteJoin_(old, lines) {
   lines.forEach(l => { s = s ? s + (/^HELD /.test(l) ? '\n\n' : '\n') + l : l; });
   return s;
 }
-/** The note holds this hold's HELD block, and nothing ended it since (no RELEASED, NOT HELD or newer HELD line after it).
- *  A retry never writes the block twice; a new hold on the row in the same minute as an earlier one (the same header)
- *  writes its own. */
+/** The note holds this hold's HELD block, and nothing ended it since: no RELEASED or NOT HELD line this backend wrote
+ *  (they all carry " · ") and no newer HELD block (always after a blank line) below it. The block's reason line, right
+ *  under its header, is never read as an end: a reason typed as "HELD AT DOCK" or "RELEASED seal broken" is the
+ *  operator's text. Nor is a line the office adds ("HELD UNTIL FRIDAY"). A retry never writes the block twice; a new
+ *  hold on the row in the same minute as an earlier one (the same header) writes its own. */
+const HOLD_END_RE_ = /\n(\nHELD |(RELEASED|NOT HELD) [^\n]* · )/;
 function ownNote_(note, rec) {
-  const i = rec.hdr ? String(note || '').lastIndexOf(rec.hdr) : -1;
-  return i >= 0 && !/\n(RELEASED|NOT HELD|HELD) /.test(note.slice(i + rec.hdr.length));
+  const s = String(note || ''), i = rec.hdr ? s.lastIndexOf(rec.hdr) : -1;
+  return i >= 0 && !HOLD_END_RE_.test(s.slice(i + rec.hdr.length).replace(/^\n[^\n]*/, ''));   // (its reason line skipped)
 }
 /** A line added to the hold's own note only (read now): the office's or another delivery's note is left as it is. */
 function noteLine_(sh, R, rec, line) {
@@ -997,14 +1003,16 @@ function restore_(sh, R, rec) {
   return { restored, kept: n - restored };
 }
 /** A held code on no row (its row deleted, or cleared as a whole with its code): at the row it was last written on, a row
- *  with no code whose note holds this hold's HELD line is its own cleared row — its colors come back (cleaned); a row
- *  all in the hold red that can't be shown to be its own is said (redLeft). The hold ends. */
+ *  with no code whose note holds this hold's HELD line is its own cleared row — its colors come back (cleaned); an empty
+ *  row with no code all in the hold red that can't be shown to be its own is said (redLeft). Never a row with a code
+ *  (another box's row moved up there, held or not) nor one holding a delivery (the office's own red): recoloring it
+ *  would take the red off something else. The hold ends. */
 function noRowEnd_(sh, tab, stamp, rec, by) {
   const out = {}, now = nowText_(), r = +rec.row, n = idCol_() - 1;
-  if (r >= 2 && r <= sh.getMaxRows()) {
-    if (!idAt_(sh, r) && ownNote_(sh.getRange(r, 1).getNote(), rec)) {
+  if (r >= 2 && r <= sh.getMaxRows() && !idAt_(sh, r)) {
+    if (ownNote_(sh.getRange(r, 1).getNote(), rec)) {
       restore_(sh, r, rec); noteLine_(sh, r, rec, 'RELEASED ' + now + ' · ' + by); out.cleaned = r;
-    } else if (sh.getRange(r, 1, 1, n).getBackgrounds()[0].every(c => String(c).toLowerCase() === rec.c)) out.redLeft = r;
+    } else if (empty_(sh.getRange(r, 1, 1, 8).getDisplayValues()[0], tab) && sh.getRange(r, 1, 1, n).getBackgrounds()[0].every(c => String(c).toLowerCase() === rec.c)) out.redLeft = r;
   }
   done_(stamp, tab, rec, now, by);
   return out;

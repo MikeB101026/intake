@@ -4,7 +4,8 @@
 // "again" — one HELD block. (c) A release whose answer was lost: the next sheet check (no hold on the row) ends
 // "Releasing…", with no second RELEASED line. (d) Held before it was sent, the send finds no connection: the hold's send
 // is kept, and the next sheet check sends it in red. (e) A hold that failed 5 times (a 32-minute wait) goes at once when a
-// sheet check answers; one the backend refused keeps its wait.
+// sheet check answers; one the backend refused keeps its wait. (f) A release with no connection: the bar counts it, and
+// its tap opens that card in the day's list (not the "held" filter, which would hide it).
 'use strict';
 const I = require('./lib_ids.js'), H = require('./lib_hold.js'), { G } = I;
 const NAME = 'v40_hold_app_offline';
@@ -81,6 +82,20 @@ const row = (n, o = {}) => Object.assign({ customer: 'OFFLINE ' + n, tracking: '
     from = I.mark(T);
     await T.t.page.click('#sendBtn'); await T.t.page.waitForTimeout(300); await H.idle(T);
     if (H.holdOps(T, from).length !== 1 || !H.allRed(T.sh, r.offbox06)) fail('(e) the bar tap did not send the refused hold: ' + H.holdOps(T, from).length);
+    // (f) a release with no connection: after its tries the bar counts it, and its tap shows that card (the "held" filter
+    // would hide it: it isn't held any more); the next sheet check that answers releases the row
+    T.ctl.hook = async op => (op === 'hold' ? 'ABORT' : undefined);
+    await H.releaseTap(T, 'offbox06');
+    if (await bar() !== '1 hold not in the sheet yet — tap to see') fail('(f) bar: ' + await bar());
+    await T.t.ev("S.expanded.clear(), statusFilter = '', render(), 1");
+    await T.t.page.click('#sendBtn'); await T.t.page.waitForTimeout(400);
+    const f = await T.t.ev("JSON.stringify({ filter: statusFilter, ex: S.expanded.has('offbox06'), shown: [...document.querySelectorAll('#boxes > .card')].map(e => e.dataset.id) })").then(JSON.parse);
+    if (f.filter === 'onhold' || !f.ex || !f.shown.includes('offbox06')) fail('(f) the bar tap: ' + JSON.stringify(f));
+    if (!((await H.app(T.t, 'offbox06')).card || {}).text || !(await H.app(T.t, 'offbox06')).card.text.includes('Release not in the sheet yet (')) fail('(f) the card it shows');
+    T.ctl.hook = null;
+    await I.sync(T); await H.idle(T);
+    if (H.anyRed(T.sh, r.offbox06) || (await H.app(T.t, 'offbox06')).onHold) fail('(f) not released after the sheet check');
+    await T.t.ev("statusFilter = '', render(), 1");
     if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
     if (G.pageErrors(T.t).length) fail('page errors ' + JSON.stringify(G.pageErrors(T.t)));
   } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }

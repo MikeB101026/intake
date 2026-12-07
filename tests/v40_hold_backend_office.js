@@ -1,7 +1,8 @@
 // SPEC-HOLD 7.2 B3 (and section 5): what the office does by hand to a held row. Each case holds row 101 (or the log's
 // last row, 102) on a fresh backend first. Whole rows moved (inserted above, dragged, sorted) carry the red and the note:
 // release finds the row by its code and puts it back exactly. A cell the office recolored meanwhile stays. A deleted row
-// ends the hold with nothing written; an emptied row (A:G cleared) is released and can't be held again; a row whose A:G
+// ends the hold with nothing written, and never says the row that moved up "may still be red" when it is another box's
+// held row or a delivery the office colored red; an emptied row (A:G cleared) is released and can't be held again; a row whose A:G
 // were cut away is released only where it is still red, and a row now holding another delivery waits (CHECK). A held
 // row cleared as a whole keeps its red: new rows and date separators never land on it, and release cleans it by its HELD
 // line (or says it may still be red). Blank rows that took the red are skipped too. A MARC separator keeps its look. A
@@ -46,6 +47,27 @@ try {
     if (!r.ok || !r.noRow || r.row !== 0 || 'cleaned' in r || 'redLeft' in r) fail('deleted row: ' + JSON.stringify(r));
     if (H.dump(x.be) !== d0) fail('deleted row: release wrote something');
     if (H.holdRec(x.be, x.hb.stamp)) fail('deleted row: record left');
+  }
+  // deleted, and the row that moves up is another box's held row (both held, neighbours): never "may still be red" about
+  // it — recoloring it would take the red off that box's live hold
+  {
+    const x = H.setup({ office: false }), a = x.boxes.find(q => q.row === 101), b = x.boxes.find(q => q.row === 102), ka = H.key(), kb = H.key();
+    if (!H.holdCall(x.be, a.stamp, { key: ka, expect: a.exp, why: ['Wrong count'] }).ok || !H.holdCall(x.be, b.stamp, { key: kb, expect: b.exp, why: ['Wrong count'] }).ok) throw new Error('setup: two holds');
+    x.sh.deleteRows(101, 1);
+    const d0 = H.dump(x.be), r = H.relCall(x.be, a.stamp, { key: ka, expect: a.exp });
+    if (!r.ok || !r.noRow || r.row !== 0 || 'redLeft' in r || 'cleaned' in r) fail('deleted, a held box moved up: ' + JSON.stringify(r));
+    if (H.dump(x.be) !== d0) fail('deleted, a held box moved up: release wrote something');
+    if (x.sh.id(101) !== b.stamp || !H.allRed(x.sh, 101) || !H.holdRec(x.be, b.stamp)) fail('deleted, a held box moved up: the other box\'s hold changed');
+  }
+  // deleted, and the row that moves up is a delivery typed by hand (no code) the office colored solid red on purpose
+  {
+    const x = held({ last: true });
+    ['TYPED RED', '1Z0000000000000T01', '1', '3', 'UPS', 'NO INVOICE', 'RUG (1 TOTAL)'].forEach((v, i) => x.sh.set(103, i + 1, v));
+    x.sh.paint(103, 1, 62, H.RED);
+    x.sh.deleteRows(102, 1);
+    const d0 = H.dump(x.be), r = H.relCall(x.be, x.hb.stamp, { key: x.k, expect: x.hb.exp });
+    if (!r.ok || !r.noRow || 'redLeft' in r || 'cleaned' in r) fail('deleted, an office-red delivery moved up: ' + JSON.stringify(r));
+    if (H.dump(x.be) !== d0 || !H.allRed(x.sh, 102)) fail('deleted, an office-red delivery moved up: release wrote something');
   }
   // A:G cleared
   {
