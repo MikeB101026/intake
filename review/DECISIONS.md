@@ -21,3 +21,10 @@ requests (keep), Print 1/N… stays on the card's More row.
   online; with the code, it can. Nothing the laptop's printer program does today may break.
 - Auto-send after 3 failures in a row: pause until the app is reopened (do not save auto-send = off). Hold the failing
   box with its error shown on its card so clean boxes behind it still go out.
+
+## Dec 7 2026
+- Box-code column BK on the live log → **yes** ("Yes, you can make a bk column", 8:10 AM ET). It is made by `setup()`
+  during the live install, not by hand: MAIN LOG (MBS) and MARC end at column BJ (62 columns) today, so setup() adds
+  BK to each, titles it "APP BOX ID - do not edit", hides it and protects it with a warning only.
+- The bug loop is stopped (8:04 AM ET, "Stop now"): the owner tests the test app as it is and decides live from that.
+  The 9 kinds the fuzzers flagged this morning are saved unsorted in SideProjects\fuzz-run\tests\fuzz-found.
