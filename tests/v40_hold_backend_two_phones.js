@@ -42,6 +42,17 @@ try {
   if (!H.holdCall(be, s, { token: C.token, key: c, expect: exp }).released) fail('C\'s key after the office\'s recolor is not answered released');
   const re = H.relCall(be, s, { token: B.token, key: e, expect: exp });
   if (!re.ok || sh.bg(101, 3) !== '#fff2cc' || H.anyRed(sh, 101)) fail('release after the office\'s recolor: ' + JSON.stringify(re) + ' C ' + sh.bg(101, 3));
+  // the same phone holds again in the same minute after the office took the red off: its HELD line is the same as the
+  // ended hold's, and the new hold still writes its own block
+  {
+    const y = H.setup({ office: false }), D = G.device(y.be, '', 'Dock phone'), k1 = H.key(), k2 = H.key();
+    y.be.ctx.Utilities.formatDate = () => '7 Dec 2026 14:32';   // (one minute for both holds: the same header)
+    if (!H.holdCall(y.be, y.b.stamp, { token: D.token, key: k1, expect: y.b.exp, why: ['Damaged'] }).ok) fail('same minute: first hold');
+    y.sh.paint(101, 1, 62, '#ffffff');
+    const r = H.holdCall(y.be, y.b.stamp, { token: D.token, key: k2, expect: y.b.exp, why: ['Wrong label'] });
+    const nt = H.noteAt(y.sh, 101);
+    if (!r.ok || !H.allRed(y.sh, 101) || (nt.match(/(^|\n)HELD 7 DEC 2026 14:32 · Dock phone · /g) || []).length !== 2 || !/\nRELEASED in the sheet \(red taken off by hand\), seen [^\n]+\n\nHELD [^\n]+\nWrong label$/.test(nt)) fail('same minute: ' + JSON.stringify(nt));
+  }
   // 12 phones
   {
     const y = H.setup({ office: false }), phones = Array.from({ length: 12 }, (_, i) => G.device(y.be, '', 'Phone ' + (i + 1)));

@@ -57,6 +57,7 @@ const row = (n, o = {}) => Object.assign({ customer: 'OFFLINE ' + n, tracking: '
     await H.holdTap(T, 'offbox04');
     const d = await H.app(T.t, 'offbox04'), off = await T.t.ev('!!S.sendOffline');
     if (d.row || !d.onHold || d.onHold.send == null || !off) fail('(d) after the failed send: ' + JSON.stringify({ send: d.onHold && d.onHold.send, off }));
+    if (!/Not in the sheet yet \(.+\)\. It goes again by itself\./.test(d.card.panel)) fail('(d) panel after the failed send: ' + d.card.panel);
     T.ctl.hook = null;
     await I.sync(T); await H.idle(T);
     const d2 = await I.st(T.t, 'offbox04');
@@ -75,6 +76,11 @@ const row = (n, o = {}) => Object.assign({ customer: 'OFFLINE ' + n, tracking: '
     const sent = H.holdOps(T, from).map(q => q.stamp);
     if (!H.allRed(T.sh, r.offbox05)) fail('(e) the 5-times hold did not go at the sheet check');
     if (sent.includes(S6.rid) || H.anyRed(T.sh, r.offbox06)) fail('(e) the refused hold went at the sheet check');
+    // the bar still counts it, and its tap sends it at once (the operator asks)
+    if (await bar() !== '1 hold not in the sheet yet — tap to see') fail('(e) bar: ' + await bar());
+    from = I.mark(T);
+    await T.t.page.click('#sendBtn'); await T.t.page.waitForTimeout(300); await H.idle(T);
+    if (H.holdOps(T, from).length !== 1 || !H.allRed(T.sh, r.offbox06)) fail('(e) the bar tap did not send the refused hold: ' + H.holdOps(T, from).length);
     if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
     if (G.pageErrors(T.t).length) fail('page errors ' + JSON.stringify(G.pageErrors(T.t)));
   } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }

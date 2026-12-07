@@ -113,6 +113,20 @@ const row = n => ({ customer: 'PHONE ' + n, tracking: '1Z00000000000050' + Strin
     await I.tap(T, imp.id, 'notthis');
     const after = T.ctl.bodies.slice(from).filter(q => q.op === 'hold' || q.op === 'claim');
     if (after.length || !H.allRed(T.sh, p.row) || !H.holdRec(T.be, p.stamp)) fail('8. Not this box: ' + JSON.stringify(after.map(q => q.op)) + ' red ' + H.allRed(T.sh, p.row));
+    // 9. this phone's box marked as phone 2's held row (bindForeign, as "Mark as sent" does): one card for that row — this
+    // box, held from the sheet; the other phone's card goes
+    const c9 = ['PHONE TWO HELD', '1Z0000000000005097', '1', '3', 'UPS', 'NO INVOICE', 'BOWL (1 TOTAL)'];
+    const p9 = T.be.call({ op: 'append', token: P2.token, checkDupes: true, cv: 39, rows: [{ id: 'p2box009', day: T.day, cells: c9 }] }).placed[0];
+    if (!T.be.call(H.holdBody(p9.stamp, { token: P2.token, expect: T.sh.row(p9.row).slice(0, 7), why: ['Damaged'] })).ok) throw new Error('setup: phone 2 hold 9');
+    await I.sync(T); await H.idle(T);
+    const imp9 = (await I.cards(T.t, T.day)).find(c => c.rid === p9.stamp);
+    if (!imp9 || !imp9.imported || !(await H.app(T.t, imp9.id)).held) throw new Error('setup: imported held card 9 ' + JSON.stringify(imp9));
+    await G.seed(T.t, [G.readyBox({ id: 'mine0009', seq: 9, row: { customer: 'PHONE TWO HELD', tracking: '1Z0000000000005097', weight: '3', shipper: 'UPS', contents: 'BOWL (1 TOTAL)' } })]);
+    await H.idle(T);
+    await T.t.ev(`bindForeign(S.boxes.get('mine0009'), { rid: ${JSON.stringify(p9.stamp)}, row: ${p9.row}, cells: ${JSON.stringify(c9)}, tab: ${JSON.stringify(H.MAIN)}, day: ${JSON.stringify(T.day)} }, true).then(() => 1)`);
+    await I.sync(T); await H.idle(T);
+    const on9 = (await I.cards(T.t, T.day)).filter(c => c.rid === p9.stamp).map(c => c.id);
+    if (JSON.stringify(on9) !== '["mine0009"]' || !(await H.app(T.t, 'mine0009')).held) fail('9. cards on phone 2\'s held row: ' + JSON.stringify(on9) + ' held ' + (await H.app(T.t, 'mine0009')).held);
     if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
     if (G.pageErrors(T.t).length) fail('page errors ' + JSON.stringify(G.pageErrors(T.t)));
   } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }

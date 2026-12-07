@@ -47,6 +47,10 @@ const row = n => ({ customer: 'OLD ' + n, tracking: '1Z00000000000070' + String(
     const flags = await T.t.ev('JSON.stringify({ hold: S.hold, ids: S.ids })').then(JSON.parse);
     if (H.holdOps(T, from).length !== 1 || flags.hold !== 0 || flags.ids !== 1) fail('(c) forced hold: ' + JSON.stringify(flags) + ' requests ' + H.holdOps(T, from).length);
     if (!(await H.app(T.t, 'oldboxc1')).held) fail('(c) the card let go after the refusal');
+    // Release of that hold, kept on this phone only: it ends here, with no request
+    from = I.mark(T);
+    await H.releaseTap(T, 'oldboxc1');
+    if (H.holdOps(T, from).length || (await H.app(T.t, 'oldboxc1')).onHold) fail('(c) release of a hold kept on this phone: ' + H.holdOps(T, from).length + ' ' + JSON.stringify((await H.app(T.t, 'oldboxc1')).onHold));
     if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
     if (G.pageErrors(T.t).length) fail('page errors ' + JSON.stringify(G.pageErrors(T.t)));
   } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }

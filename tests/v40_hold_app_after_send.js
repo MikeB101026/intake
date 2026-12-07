@@ -2,7 +2,8 @@
 // reason sheet, whose "Hold box" stays off until a reason is given (a quick word, or 2 letters typed). One hold request
 // by the box's code goes; the row turns solid red with the reason in its note; the card turns red (red header, HELD in
 // front of its status, a HELD chip, the hold panel with its red strip) and Hold box leaves MORE. The day's stats and a
-// "held" chip count it. A box of yesterday is held the same way from its own day.
+// "held" chip count it. A box of yesterday is held the same way from its own day. The reason sheet closes when its card
+// is deleted.
 'use strict';
 const I = require('./lib_ids.js'), H = require('./lib_hold.js'), { G } = I;
 const NAME = 'v40_hold_app_after_send';
@@ -87,6 +88,11 @@ const NAME = 'v40_hold_app_after_send';
     if (await T.t.page.isDisabled('#hpGo')) fail('two letters keep Hold box off');
     await T.t.page.click('#hpCancel');
     if (!(await T.t.page.isHidden('#holdPrompt')) || (await H.app(T.t, 'holdboxc')).onHold) fail('Cancel kept something');
+    // the card deleted while its reason sheet is open: the sheet closes
+    await T.t.page.click('[data-id="holdboxc"] .card-more [data-act="hold"]');
+    await T.t.page.waitForSelector('#holdPrompt:not([hidden])');
+    await T.t.ev("deleteBox('holdboxc').then(() => 1)"); await T.t.page.waitForTimeout(200);
+    if (!(await T.t.page.isHidden('#holdPrompt')) || await T.t.ev('S.holdFor')) fail('the reason sheet stayed open on a deleted card');
     if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
     if (G.pageErrors(T.t).length) fail('page errors ' + JSON.stringify(G.pageErrors(T.t)));
   } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
