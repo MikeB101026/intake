@@ -1002,18 +1002,35 @@ function restore_(sh, R, rec) {
   const restored = want.filter(w => w !== undefined).length;
   return { restored, kept: n - restored };
 }
-/** A held code on no row (its row deleted, or cleared as a whole with its code): at the row it was last written on, a row
- *  with no code whose note holds this hold's HELD line is its own cleared row — its colors come back (cleaned); an empty
- *  row with no code all in the hold red that can't be shown to be its own is said (redLeft). Never a row with a code
- *  (another box's row moved up there, held or not) nor one holding a delivery (the office's own red): recoloring it
- *  would take the red off something else. The hold ends. */
-function noRowEnd_(sh, tab, stamp, rec, by) {
-  const out = {}, now = nowText_(), r = +rec.row, n = idCol_() - 1;
+/** A held code on no row (its row deleted, or cleared as a whole with its code): its own cleared row is a row with no code
+ *  whose note holds this hold's HELD block — its colors come back and it gets a RELEASED line (cleaned). The row it was
+ *  last written on (rec.row) is looked at first; when that row doesn't prove it (the office inserted, deleted or dragged
+ *  rows since), every row of the log is, by its note (one read of column A's notes, and the code column: memo.ids, or
+ *  read): the one EMPTY row with no code and the hold's block is cleaned. A copy of the cells still holding a delivery
+ *  is never touched; two or more such empty rows can't be told apart: nothing is written and the first is said (redLeft),
+ *  as is an empty row with no code all in the hold red at rec.row that can't be shown to be its own. Never a row with a
+ *  code (another box's row moved up there, held or not) nor one holding a delivery (the office's own red): recoloring it
+ *  would take the red off something else. The hold ends. memo {ids, notes}: reads shared by the caller (pruneHolds_). */
+function noRowEnd_(sh, tab, stamp, rec, by, memo) {
+  const out = {}, now = nowText_(), r = +rec.row, n = idCol_() - 1, m = memo || {};
+  const isEmpty = row => empty_(sh.getRange(row, 1, 1, 8).getDisplayValues()[0], tab);
+  let at = 0, red = 0;
   if (r >= 2 && r <= sh.getMaxRows() && !idAt_(sh, r)) {
-    if (ownNote_(sh.getRange(r, 1).getNote(), rec)) {
-      restore_(sh, r, rec); noteLine_(sh, r, rec, 'RELEASED ' + now + ' · ' + by); out.cleaned = r;
-    } else if (empty_(sh.getRange(r, 1, 1, 8).getDisplayValues()[0], tab) && sh.getRange(r, 1, 1, n).getBackgrounds()[0].every(c => String(c).toLowerCase() === rec.c)) out.redLeft = r;
+    if (ownNote_(sh.getRange(r, 1).getNote(), rec)) at = r;
+    else if (isEmpty(r) && sh.getRange(r, 1, 1, n).getBackgrounds()[0].every(c => String(c).toLowerCase() === rec.c)) red = r;
   }
+  if (!at && rec.hdr) {                                  // rec.row doesn't prove it: the hold's own block, wherever its row is now
+    // (to the last row the app may write, not only the last with content: a row cleared as a whole at the end of the log,
+    // or dragged below it, has none; a row past the code column's last value has no code)
+    const ids = m.ids || (m.ids = readIds_(sh, tab)), last = Math.max(ids.length + 1, Math.min(stopOf_(sh, tab), sh.getMaxRows()));
+    const notes = m.notes || (m.notes = last >= 2 ? sh.getRange(2, 1, last - 1, 1).getNotes().map(x => String(x[0] || '')) : []);
+    const mine = [];
+    notes.forEach((t, i) => { if (t && !ids[i] && i + 2 !== r && t.indexOf(rec.hdr) >= 0 && ownNote_(t, rec) && isEmpty(i + 2)) mine.push(i + 2); });
+    if (mine.length === 1) { at = mine[0]; red = 0; }
+    else if (mine.length > 1) red = red || mine[0];
+  }
+  if (at) { restore_(sh, at, rec); noteLine_(sh, at, rec, 'RELEASED ' + now + ' · ' + by); out.cleaned = at; }
+  else if (red) out.redLeft = red;
   done_(stamp, tab, rec, now, by);
   return out;
 }
@@ -1032,18 +1049,21 @@ function lift_(sh, tab, stamp, R, who, why) {
   noteLine_(sh, R, rec, 'NOT HELD ' + now + ' · ' + by + ' — box code taken off this row (' + why + ')');
   done_(stamp, tab, rec, now, by);
 }
-/** More than 20 boxes on hold: a record older than 30 days whose code is on no row of its log ends ('pruned'). */
+/** More than 20 boxes on hold: a record older than 30 days whose code is on no row of its log ends ('pruned'), as a
+ *  release of it would: its own cleared row, if one is found, goes back to its colors with a RELEASED line (noRowEnd_). */
 function pruneHolds_() {
   const isRec = k => k !== 'HOLD_COLOR' && HOLD_PROP_RE_.test(k);
   if (Object.keys(idCfg_().all).filter(isRec).length <= 20) return;   // (counted from this request's one read: no extra read)
   const all = PROPS.getProperties() || {}, keys = Object.keys(all).filter(isRec);
   if (keys.length <= 20) return;
-  const old = Date.now() - 30 * 86400000, ids = {};
+  const old = Date.now() - 30 * 86400000, logs = {};
   keys.forEach(k => {
     const m = k.match(HOLD_PROP_RE_), stamp = m[1], tab = m[2] || mainTab_(), rec = parseHold_(all[k]);
     if (!STAMP_RE_.test(stamp) || !rec || !(+rec.at < old)) return;
-    if (!(tab in ids)) { try { ids[tab] = readIds_(sheetOf_(tab), tab); } catch (e) { ids[tab] = null; } }   // (can't read it now: kept)
-    if (ids[tab] && !rowsWith_(ids[tab], stamp).length) done_(stamp, tab, rec, nowText_(), 'pruned');
+    if (!(tab in logs)) { try { const sh = sheetOf_(tab); logs[tab] = { sh, memo: { ids: readIds_(sh, tab) } }; } catch (e) { logs[tab] = null; } }   // (can't read it now: kept)
+    const l = logs[tab];
+    if (!l || rowsWith_(l.memo.ids, stamp).length) return;
+    try { noRowEnd_(l.sh, tab, stamp, rec, 'pruned', l.memo); } catch (e) {}   // (a Sheets error: kept, pruned another time)
   });
 }
 /** hold {mode: 'hold', stamp, tab, row (a hint), key, tap (ms), expect: A–G accepted, why: [quick reasons], text} or
@@ -1128,9 +1148,9 @@ function release_(req, who, tab, stamp, sh, key) {
   const rec = readHold_(stamp, tab), by = holdBy_(who);
   if (!rec) { const d = doneOf_(key); return d ? { ok: true, row: 0, hold: null, released: { when: d.when, by: d.by } } : { ok: true, row: 0, hold: null, again: true }; }
   if (holdKeys_(rec).indexOf(key) < 0) refuse_('HOLD_CHANGED', 'Box was held again since (' + rec.by + ', ' + rec.when + '). Nothing was released.', { hold: pub_(rec) });
-  const hit = rowsWith_(readIds_(sh, tab), stamp);
+  const ids = readIds_(sh, tab), hit = rowsWith_(ids, stamp);
   if (hit.length > 1) refuse_('TWO_ROWS', 'Rows ' + hit.join(' and ') + ' both carry this box’s code (a row copied in the sheet?). Nothing was released.', { rows: hit });
-  if (!hit.length) return Object.assign({ ok: true, row: 0, hold: null, noRow: true }, noRowEnd_(sh, tab, stamp, rec, by));
+  if (!hit.length) return Object.assign({ ok: true, row: 0, hold: null, noRow: true }, noRowEnd_(sh, tab, stamp, rec, by, { ids }));
   const R = hit[0], live = sh.getRange(R, 1, 1, 8).getDisplayValues()[0], own = ownNote_(sh.getRange(R, 1).getNote(), rec);
   const expect = Array.isArray(req.expect) && req.expect.length === 7 ? req.expect.map(v => String(v == null ? '' : v)) : null;
   if (!own && !empty_(live, tab) && gate_(live.slice(0, 7), expect)) refuse_('CHECK', 'Row ' + R + ' was changed in the sheet. The release waits until the box is checked.', { row: R, cells: live.slice(0, 7) });

@@ -2457,9 +2457,12 @@ async function planSend(only, auto) {
     if (!list.length) return;
   }
   // A box held before it was sent, sent by this tap: this is its hold's send (as autoSend's, cleared before it goes, so
-  // a repeat Skipped here never comes back by itself; kept to go again if this send gets no answer: sendFailed).
-  if (!auto) for (const b of list) if (b.onHold && b.onHold.send != null) {
-    HOLD_SEND.set(b.id, b.onHold.send); delete b.onHold.send;
+  // a repeat Skipped here never comes back by itself; kept to go again if this send gets no answer: sendFailed) — also
+  // one whose hold has no send of its own (held while a repeat bar or a skipped send waited for the operator).
+  if (!auto) for (const b of list) if (b.onHold && b.onHold.due !== 'release') {
+    HOLD_SEND.set(b.id, b.onHold.send != null ? b.onHold.send : watchHits(b).join(' · '));
+    if (b.onHold.send == null) continue;
+    delete b.onHold.send;
     patchBox(b.id, x => { if (x.onHold) delete x.onHold.send; }).catch(() => {});
   }
   S.busy = true; for (const b of list) { S.sending.add(b.id); S.sendAfter.delete(b.id); } render();
@@ -2504,7 +2507,7 @@ async function planSend(only, auto) {
     const dupes = list.filter(b => hits[b.row.tracking]).map(b => ({ b, row: hits[b.row.tracking], trk: b.row.tracking, info: dupeInfo && dupeInfo[b.row.tracking] }));
     await triedNothing(dupes.map(d => d.b.id));
     if (!dupes.length) return await executeSend(list, auto, retry);
-    for (const d of dupes) S.sending.delete(d.b.id);
+    for (const d of dupes) { S.sending.delete(d.b.id); HOLD_SEND.delete(d.b.id); }   // (held: a repeat is the operator's, never sent again by itself)
     if (auto) {                                       // automatic sending never decides about repeats: hold it for the operator
       // The hold is kept on the box while its tracking stays the same, so a later start doesn't check it again (autoSend).
       for (const d of dupes) { S.held.add(d.b.id); await patchBox(d.b.id, x => { x.heldTrk = alnum(x.row.tracking); }); notice(`Box #${d.b.seq}: tracking ${d.b.row.tracking} is already in the sheet at row ${d.row}. Check it, then tap Send.`, true); }
@@ -2555,6 +2558,7 @@ async function bindTo(b, { rid, row, cells: c7, tab, day }) {
   placedNote([{ id: b.id, row: +row, tab, cells: sentFrom(b, c7), stamp: rid || null, acc: c7 }]);   // (see finishSend)
   rowWrites++;                                                                         // (a sheet check on its way: see syncDay)
   await patchBox(b.id, x => {
+    const lost = x.rowState === 'gone' || !!x.resendFresh;   // (held: its old hold ended with its old row)
     if (rid && (x.rowState === 'gone' || (x.rowState === 'legacy' && +x.sheetRow !== +row))) resetRowLinks(x);
     x.sheetRow = +row; if (tab) x.tab = tab; x.rowDay = day || x.day;
     if (!wasSent) { x.status = 'sent'; x.sentAt = Date.now(); x.sentCells = sentFrom(x, c7); }
@@ -2562,7 +2566,7 @@ async function bindTo(b, { rid, row, cells: c7, tab, day }) {
     x.accepted = (c7 && c7.length ? c7 : x.sentCells.slice(0, 7)).map(v => String(v ?? ''));
     if (rid) { x.rid = rid; x.rowState = 'ok'; } else { delete x.rid; x.rowState = 'legacy'; }
     delete x.stateInfo; delete x.sendTry; delete x.sendError; delete x.mayBeIn; delete x.heldTrk; delete x.resendFresh; delete x.resendFrom;
-    holdToRow(x);                                       // (held: the hold goes to this row)
+    holdToRow(x, lost);                                 // (held: the hold goes to this row)
   });
   placedNote([], b.id);
   S.held.delete(b.id); S.sending.delete(b.id); S.sendAfter.delete(b.id); HOLD_SEND.delete(b.id);
@@ -2738,7 +2742,7 @@ async function noteAnswer(r, rows) {
     done.add(p.id);
     try {
       await patchBox(p.id, x => {
-        const n = noteOf(p, x);
+        const n = noteOf(p, x), lost = !!x.resendFresh;  // ("Send as a new row": its old hold ended there)
         x.sheetRow = +p.row; x.status = 'sent'; x.sentCells = n.cells; x.sentAt = Date.now(); if (tab) x.tab = tab; x.rowDay = x.day;
         if (n.check) { checked.add(p.id); x.rid = p.stamp; x.accepted = n.acc.slice(); x.rowState = 'check'; x.stateInfo = { why: 'changed', cells: n.check, row: +p.row, at: Date.now() }; x.labelDue = 1; }
         else {
@@ -2749,7 +2753,7 @@ async function noteAnswer(r, rows) {
           delete x.stateInfo;
         }
         delete x.sendTry; delete x.sendError; delete x.resendFresh; delete x.resendFrom; delete x.mayBeIn;
-        holdToRow(x);                                     // (held: the hold follows the answer, queued below)
+        holdToRow(x, lost);                               // (held: the hold follows the answer, queued below)
       });
       placedNote([], p.id);
     } catch (e) { lostSave = lostSave || e; }                // (the box in memory has its row: the rest are noted all the same)
@@ -3037,7 +3041,9 @@ const sheetHold = h => ({ k: h.k, why: h.why || [], txt: h.txt || '', at: +h.at 
 const holdKeysOf = h => [h.k, ...(h.also || []).map(a => a.k)];
 const holdClock = ms => { const d = new Date(+ms || Date.now()), t = pad(d.getHours()) + ':' + pad(d.getMinutes()); return dayKeyOf(d) === TODAY() ? t : `${d.getDate()} ${MON[d.getMonth()]} ${t}`; };
 /* A box that lost its row (Not this box, Send as a new row, Attach): its hold goes to its next row under a new key — the
-   old one is the backend's "released" from then on. */
+   old one is the backend's "released" from then on. rekey is set only once the backend took the hold off its old row (or
+   may have): never at a tap that opens a list or a repeat bar the operator may close — until then the box's hold is an
+   ordinary gone hold, which a release on another phone ends here too (goneHold). */
 function rekeyHold(x) {
   const h = x.onHold;
   if (!h || !h.rekey || h.due === 'release') return false;
@@ -3045,14 +3051,17 @@ function rekeyHold(x) {
   return true;
 }
 /* The box just got its row (a send's answer, an attach, its row found): its hold goes there afresh — no send left, no
-   failure of the send before it, and a new key if it lost its old row. */
-function holdToRow(x) {
+   failure of the send before it, and a new key if it lost its old row (lost: a GONE box attached, or "Send as a new row":
+   the backend ended its old hold when the code went onto the new row). */
+function holdToRow(x, lost) {
   const h = x.onHold; if (!h) return;
   for (const k of ['send', 'err', 'errAt', 'fails', 'refused']) delete h[k];
+  if (lost && h.due !== 'release') h.rekey = 1;
   rekeyHold(x);
 }
 /* A box held before it was in the sheet goes in by itself (autoSend) once it is Ready — not while it is worked on, while
-   a count is being fixed (+ / −), or while it may be a repeat the operator decides on. */
+   a count is being fixed (+ / −), or while it may be a repeat the operator decides on. (A box held while the operator
+   decides — the repeat bar open on it, a send skipped or refused — gets no send of its own: holdBox.) */
 const holdSends = x => !x.sheetRow && !S.sending.has(x.id) && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && !countHeld(x) && viewStatus(x) === 'ready' && !x.mayBeIn && !x.heldTrk;
 let HOLD_TRIES = [0, 2000, 6000, 15000];                  // a hold's first failure: up to 4 tries; then one each round (retryHoldOps)
 const HOLDQ = { q: [], running: false, cur: null };
@@ -3161,16 +3170,26 @@ async function holdFailed(id, k0, mode0, e, first) {
 async function holdBox(id, why, txt) {
   if (!S.boxes.get(id) || !holdOk(why, txt)) return;
   const now = Date.now();
+  let flying = false, decides = false;
   await patchBox(id, x => {
     x.onHold = { k: uid(), why, txt, at: now, tap: now, by: 'this phone', also: [], due: 'hold' };
-    if (!x.sheetRow) x.onHold.send = watchHits(x).join(' · ');
+    if (!x.sheetRow) {
+      // Its own send on its way: that send is the hold's (kept to go again if it gets no answer; refused, or a repeat: the
+      // operator's). Waiting for the operator (the repeat bar open on it, or a send he skipped or that was refused): he
+      // sends it. Otherwise it goes in by itself once Ready (autoSend).
+      const seen = watchHits(x).join(' · ');
+      flying = S.sending.has(x.id); decides = !flying && (S.held.has(x.id) || (!!S.plan && S.plan.list.some(p => p.id === x.id)));
+      if (flying) HOLD_SEND.set(x.id, seen); else if (!decides) x.onHold.send = seen;
+    }
     x.holdAt = now;
   });
   const x = S.boxes.get(id); if (!x) return;
   if (x.sheetRow) queueHoldOp(id);
   else {
-    const go = holdSends(x);
-    notice(go ? `Box #${x.seq} is on hold. It goes into the sheet in red now.` : `Box #${x.seq} is on hold on this phone. It goes into the sheet in red once it is ready.`);
+    const go = !flying && !decides && holdSends(x);
+    notice(flying ? `Box #${x.seq} is on hold. It goes into the sheet in red with its send.`
+      : decides ? `Box #${x.seq} is on hold on this phone. It goes into the sheet in red when you send it.`
+      : go ? `Box #${x.seq} is on hold. It goes into the sheet in red now.` : `Box #${x.seq} is on hold on this phone. It goes into the sheet in red once it is ready.`);
     autoSend();
   }
   render();
@@ -3398,7 +3417,9 @@ async function bindRow(b, r, day, tab, bid, asked, holdOn) {
   const c7 = s7(r.cells);
   const found = await withBoxWrite(b.id, async () => {
     const x = S.boxes.get(b.id); if (!x) return false;
-    const before = JSON.stringify(x), fresh = !x.sheetRow;
+    const before = JSON.stringify(x), fresh = !x.sheetRow, lost = !!x.resendFresh;
+    // (a hold whose old row the backend may have ended — an Attach whose answer got lost — goes to the row it is found on)
+    const rekeyed = !!x.onHold && !!x.onHold.rekey && x.onHold.due !== 'release';
     if (x.updTry && sameKeys(c7, x.updTry.cells)) updateTook(x, x.updTry, c7);   // its own Update, whose answer got lost: it worked
     // Found by its code for the first time (its send's answer got lost, "Send as a new row" not answered yet, a box said
     // gone): the row is its own only while it passes the gate against what it sent — never against nothing. Otherwise it
@@ -3438,7 +3459,7 @@ async function bindRow(b, r, day, tab, bid, asked, holdOn) {
         x.rowState = 'check'; x.accepted = base;
       }
     }
-    if (first) holdToRow(x);                             // (held, found on its row: the hold goes there)
+    if (first || rekeyed) holdToRow(x, lost);            // (held, found on its row: the hold goes there)
     // The row's hold, as every phone sees it — only from a backend that has holds (one without them can't say "not held":
     // the hold stays), and only from a sheet check asked after this box's last hold tap or answer (an older one is stale).
     if (holdOn && asked >= (x.holdAt || 0)) {
@@ -3576,7 +3597,7 @@ async function located(b, at, tab, asked, holdOn, noRowHold) {
    — released on another phone, or ended there — ends here too: "Send as a new row" never brings it back. Only from a
    sheet check asked after its last hold tap or answer (as bindRow). */
 const goneHold = (id, rid, rh, asked) => patchBox(id, x => {
-  const h = x.onHold; if (!h || h.due || h.rekey || x.rid !== rid || asked < (x.holdAt || 0)) return;
+  const h = x.onHold; if (!h || h.due || h.rekey || x.rid !== rid || asked < (x.holdAt || 0) || rowActions.has(id)) return;   // (an Attach on its way: its answer decides)
   if (!rh) delete x.onHold;
   else { const s = sheetHold(rh); if (JSON.stringify(s) !== JSON.stringify(h)) x.onHold = s; }
 }).then(() => render());
@@ -3934,11 +3955,13 @@ let confirmDelPanel = false;
 function deleteConfirmHtml(b) {
   const count = b.photos.filter(id => S.photos.has(id)).length, unsure = b.sheetRow ? count - driveSavedIds(b).size : 0;
   // (what the sheet has of the hold: confirmed there — its row is red; not there yet — a tap still on its way, or kept on
-  // this phone: it ends with the card, and comes back with it only if it reached the sheet after all)
-  const h = b.onHold, held = !isOnHold(b) ? '' : !b.rid || h.due ? ' Its hold is only on this phone and ends with it.'
+  // this phone: it ends with the card, and comes back with it only if it reached the sheet after all. Its row gone —
+  // deleted or emptied by the office: no sheet check lists it, so its card never comes back and no phone can release it)
+  const h = b.onHold, gone = b.rowState === 'gone', held = !isOnHold(b) ? '' : !b.rid || h.due ? ' Its hold is only on this phone and ends with it.'
     : b.rowState === 'otherlog' ? ` Deleting the card doesn’t take the red off its row in ${b.tab || 'the other log'}: release it from a phone that logs into ${b.tab || 'that log'}.`
+    : gone ? ' Its row is no longer in the sheet, but its hold is still on: tap Release hold (above) first. Once the card is deleted, no phone can release it, and a row the office only emptied stays red.'
     : ' Release it first if the problem is solved: deleting the card doesn’t take the red off. While its row is held, its card comes back.';
-  return `<div class="confirm"><span>Delete box #${b.seq} and its ${count} photo${count === 1 ? '' : 's'}?${b.sheetRow ? ' Its row stays in the sheet.' : ''}${unsure > 0 ? ` <b>${unsure} of ${count === 1 ? 'it' : 'them'} ${unsure === 1 ? 'isn’t' : 'aren’t'} confirmed in Drive and will be lost.</b>` : ''}${held}</span>
+  return `<div class="confirm"><span>Delete box #${b.seq} and its ${count} photo${count === 1 ? '' : 's'}?${b.sheetRow && !gone ? ' Its row stays in the sheet.' : ''}${unsure > 0 ? ` <b>${unsure} of ${count === 1 ? 'it' : 'them'} ${unsure === 1 ? 'isn’t' : 'aren’t'} confirmed in Drive and will be lost.</b>` : ''}${held}</span>
     <button type="button" class="btn small danger" data-act="del-yes">Delete</button><button type="button" class="btn small" data-act="del-no">Keep</button></div>`;
 }
 /* The amber or red panel shows only while something of the box waits (photos, a change, a resend); otherwise one muted line. */
@@ -4326,9 +4349,16 @@ async function markSent(d, tab) {
   render();
   return true;
 }
-/* "Send as a new row" set aside (Skip) or cancelled: the box keeps the row it had, so no sync takes that row for another card. */
+/* "Send as a new row" set aside (Skip) or cancelled: the box keeps the row it had, so no sync takes that row for another card.
+   Held: its hold is as it was — unless its code was on a row the office had emptied, which that send took off (and the
+   hold with it, in the backend): then its hold goes to the box's next row under a new key (rekey). */
 async function undoResend(ids) {
-  for (const id of ids) await patchBox(id, x => { const r = x.resendFrom; delete x.resendFrom; if (r && !x.sheetRow && !x.rid) { Object.assign(x, r); delete x.resendFresh; } });
+  for (const id of ids) await patchBox(id, x => {
+    const r = x.resendFrom; delete x.resendFrom;
+    if (!r || x.sheetRow || x.rid) return;
+    Object.assign(x, r); delete x.resendFresh;
+    if ((r.stateInfo || {}).why === 'emptied' && x.onHold && x.onHold.due !== 'release') x.onHold.rekey = 1;
+  });
   render();
 }
 function renderCurrent() {
@@ -4445,8 +4475,7 @@ document.addEventListener('click', e => {
       }
       patchBox(id, x => { x.resendFrom = { sheetRow: x.sheetRow, sentCells: x.sentCells, status: x.status, photosLinked: !!x.photosLinked, fullSave: x.fullSave, dropLinks: x.dropLinks, dropNames: x.dropNames, rowLinkIds: x.rowLinkIds, rid: x.rid, accepted: x.accepted, rowState: x.rowState, stateInfo: x.stateInfo, rowDay: x.rowDay };   // Skip / Cancel put it back
         x.sheetRow = null; x.sentCells = null; x.status = 'read'; x.ok = true; x.photosLinked = false; delete x.sendTry; delete x.rid; delete x.accepted; delete x.rowState; delete x.stateInfo; delete x.rowDay;
-        if (x.onHold && x.onHold.due !== 'release') x.onHold.rekey = 1;   // (held: the new row is held, under a new key)
-        resetRowLinks(x); x.resendFresh = true; })   // the new row gets every photo (linkPhotos: uploads plus keep)
+        resetRowLinks(x); x.resendFresh = true; })   // the new row gets every photo (linkPhotos: uploads plus keep); held: its hold goes there under a new key (holdToRow)
         .then(() => planSend([S.boxes.get(id)]));
       break;
     case 'still':                                     // the row as it is now is still this box: its writes go again
@@ -4455,8 +4484,7 @@ document.addEventListener('click', e => {
       break;
     case 'notthis': rowAction(id, () => notThisBox(id)); break;
     case 'keep': rowAction(id, () => keepRow(id, +a.dataset.row)); break;
-    case 'attach':                                    // (held: the row it is attached to is held, under a new key)
-      if (b.rowState === 'gone' && b.onHold && b.onHold.due !== 'release' && !b.onHold.rekey) patchBox(id, x => { if (x.onHold && x.onHold.due !== 'release') x.onHold.rekey = 1; });
+    case 'attach':                                    // (held: the row it is attached to is held, under a new key — bindTo)
       rowAction(id, () => openAttach(id)); break;
     case 'attach-close': S.attach = null; render(); break;
     case 'attach-row': rowAction(id, () => attachTo(id, +a.dataset.row)); break;
@@ -5094,7 +5122,12 @@ async function attachTo(id, row) {
       attached = res.row;
     }
   }
-  catch (e) { notice(e.backend && e.code ? claimText(e, row, b) : e.message, true, true); return; }
+  catch (e) {
+    // Held and GONE: a claim cut off after the backend ended the box's old hold (MOVED), or one with no answer (it may have
+    // gone through): its hold goes to the box's next row under a new key (a refusal before that wrote nothing: as it was)
+    if (b.rowState === 'gone' && (!e.backend || e.code === 'MOVED')) await patchBox(id, x => { const h = x.onHold; if (h && h.due !== 'release') h.rekey = 1; }).catch(() => {});
+    notice(e.backend && e.code ? claimText(e, row, b) : e.message, true, true); return;
+  }
   if (!attached) return;
   if (S.attach === A) S.attach = null;
   notice(`✓ Box #${b.seq} is attached to row ${attached}.`);

@@ -98,6 +98,66 @@ const box = (id, seq, o = {}) => G.readyBox(Object.assign({ id, seq }, o, { row:
     const d2 = await H.app(T.t, 'curbox08');
     if (await T.t.ev('!!S.plan') || ops(from).filter(o => o === 'append').length !== 1 || H.holdOps(T, from).length) fail('(d2) after Skip: ' + JSON.stringify(ops(from)));
     if (!d2.held || !d2.card.panel.includes('Not in the sheet. Tap Send to sheet to put it in (red).')) fail('(d2) panel after Skip: ' + d2.card.panel);
+    // (d3) Send tapped, the repeat bar open, and THEN Hold: the notice never says it goes in now (the bar waits for the
+    // operator); Skip — nothing more is sent by itself and the repeat bar never comes back
+    await G.seed(T.t, [box('planbx09', 9, { row: { customer: 'FOXTROT', tracking: '1Z0000000000002097' } })]);
+    await H.idle(T);
+    const rep9 = I.other(T, { id: 'otherd09', cells: ['FOXTROT', '1Z0000000000002097', '1', '4', 'UPS', 'NO INVOICE', 'X (1 TOTAL)'], photo: false });
+    from = I.mark(T);
+    await I.tap(T, 'planbx09', 'send1'); await T.t.page.waitForTimeout(600);
+    if (!(await T.t.ev("!!S.plan && !document.querySelector('#plan').hidden"))) fail('(d3) no repeat bar after the Send tap');
+    await H.holdTap(T, 'planbx09', { wait: false }); await T.t.page.waitForTimeout(400);
+    const n3 = await H.notice(T.t);
+    if (n3 !== 'Box #9 is on hold on this phone. It goes into the sheet in red when you send it.') fail('(d3) notice with the repeat bar open: ' + n3);
+    await T.t.page.click('#planSkip'); await T.t.page.waitForTimeout(800); await H.idle(T);
+    for (let i = 0; i < 3; i++) { await T.t.ev('autoSend(), 1'); await T.t.page.waitForTimeout(300); }
+    await H.idle(T);
+    const d3 = await H.app(T.t, 'planbx09');
+    if (await T.t.ev('!!S.plan') || ops(from).filter(o => o === 'append').length !== 1 || H.holdOps(T, from).length) fail('(d3) after Skip: ' + JSON.stringify(ops(from)) + ' bar ' + await T.t.ev('!!S.plan'));
+    if (!d3.held || !d3.card.panel.includes('Not in the sheet. Tap Send to sheet to put it in (red).')) fail('(d3) panel after Skip: ' + d3.card.panel);
+    if (await T.t.ev('!!S.plan')) { await T.t.page.click('#planSkip'); await T.t.page.waitForTimeout(500); await H.idle(T); }
+    // (d3, then) the repeat row goes; the operator taps Send and gets no answer: that tap is its hold's send — it goes
+    // again at the next sheet check that answers, and the hold follows
+    T.sh.deleteRows(rep9.row, 1);
+    T.ctl.hook = async op => (op === 'append' ? 'ABORT' : undefined);
+    from = I.mark(T);
+    await I.tap(T, 'planbx09', 'send1'); await T.t.page.waitForTimeout(400);
+    T.ctl.hook = null;
+    await I.sync(T); await H.idle(T);
+    const d3b = await I.st(T.t, 'planbx09');
+    if (JSON.stringify(ops(from)) !== '["append","append","hold"]' || !d3b.row || !H.allRed(T.sh, d3b.row)) fail('(d3) Send with no answer, then the sheet check: ' + JSON.stringify(ops(from)) + ' row ' + d3b.row);
+    // (d4) Hold tapped while its own send is on its way, and the backend refuses that send: it is the operator's (Send),
+    // never sent again by itself
+    await G.seed(T.t, [box('flybx010', 10, { row: { customer: 'GOLF' } })]);
+    await H.idle(T);
+    let go4; const gate4 = new Promise(r => { go4 = r; });
+    T.ctl.hook = async op => { if (op === 'append') { await gate4; return { error: 'The sheet refused this send (test).' }; } };
+    from = I.mark(T);
+    await T.t.ev("planSend([S.boxes.get('flybx010')]), 1");
+    await L.waitFor(T.t, "S.sending.has('flybx010')", 5000);
+    await H.holdTap(T, 'flybx010', { wait: false });
+    const n4 = await H.notice(T.t);
+    if (/in red now|once it is ready/.test(n4)) fail('(d4) notice while its send is on its way: ' + n4);
+    go4(); await T.t.page.waitForTimeout(500); T.ctl.hook = null; await H.idle(T);
+    for (let i = 0; i < 3; i++) { await T.t.ev('autoSend(), 1'); await T.t.page.waitForTimeout(300); }
+    await H.idle(T);
+    const d4 = await H.app(T.t, 'flybx010');
+    if (ops(from).filter(o => o === 'append').length !== 1 || H.holdOps(T, from).length || d4.row) fail('(d4) a refused send went again by itself: ' + JSON.stringify(ops(from)));
+    if (!d4.held || !d4.card.panel.includes('Not in the sheet. Tap Send to sheet to put it in (red).')) fail('(d4) panel: ' + d4.card.panel);
+    // (d5) the same, but the send gets no answer (no signal): it is the hold's send now — it goes again once the sheet
+    // answers (the next sheet check), and the hold follows
+    await G.seed(T.t, [box('flybx011', 11, { row: { customer: 'HOTEL' } })]);
+    await H.idle(T);
+    let go5; const gate5 = new Promise(r => { go5 = r; });
+    T.ctl.hook = async op => { if (op === 'append') { await gate5; return 'ABORT'; } };
+    from = I.mark(T);
+    await T.t.ev("planSend([S.boxes.get('flybx011')]), 1");
+    await L.waitFor(T.t, "S.sending.has('flybx011')", 5000);
+    await H.holdTap(T, 'flybx011', { wait: false });
+    go5(); await T.t.page.waitForTimeout(500); T.ctl.hook = null; await H.idle(T);
+    await I.sync(T); await H.idle(T);
+    const d5 = await I.st(T.t, 'flybx011');
+    if (JSON.stringify(ops(from)) !== '["append","append","hold"]' || !d5.row || !H.allRed(T.sh, d5.row)) fail('(d5) no answer, then the sheet check: ' + JSON.stringify(ops(from)) + ' row ' + d5.row);
     // (e) a watch-list name that appeared after the hold
     from = I.mark(T);
     await H.holdTap(T, 'watche01');

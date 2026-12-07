@@ -289,7 +289,7 @@ function loadBackend({ file = path.join(process.env.REPO || require('path').reso
   const be = { ss, sh, props: store, cache, drive, ctx, violations: [], logged, setup: () => ctx.__api.setup() };
   be.call = body => {
     const active = ctx.SpreadsheetApp.openById(), previous = active.writeAudit;
-    const who = requestDevice(store, body, be.version), rowLog = store.get('ROWLOG');
+    const who = requestDevice(store, body, be.version), rowLog = store.get('ROWLOG'), done0 = store.get('HOLDS_DONE');
     const audit = {
       idCol: +store.get('ID_COL') || 63, photoCol: +store.get('PHOTO_COL') || 48,
       writes: [], fmtWrites: [], extraCodes: new Set(), repairs: new Map(),
@@ -300,6 +300,9 @@ function loadBackend({ file = path.join(process.env.REPO || require('path').reso
     try { out = raw(body); }
     finally { active.writeAudit = previous; }
     audit.loggedMove = rowLog !== store.get('ROWLOG');
+    // holds this request ended as 'pruned' (an old hold on no row: its own cleared row may be cleaned, as by a release)
+    const doneList = v => { try { const l = JSON.parse(v || '[]'); return Array.isArray(l) ? l : []; } catch (e) { return []; } };
+    audit.pruned = doneList(store.get('HOLDS_DONE')).filter(e => e.by === 'pruned').length > doneList(done0).filter(e => e.by === 'pruned').length;
     const why = checkInvariant(active, body, out, who, audit);
     if (why) invariantFailure(be, why);
     return out;
@@ -419,7 +422,8 @@ function checkInvariant(ss, body, out, who, audit) {
   }
   // Holds (SPEC-HOLD 7.1). Backgrounds and notes are written only by a hold (the one row carrying its code, or the row a
   // release cleaned) and by a hold ending: on a row whose code this same request took off (a lift), or on a row with no
-  // code whose A note has a HELD line (a cleared held row). Notes only in column A, backgrounds only left of the code.
+  // code whose A note has a HELD line (a cleared held row; in a hold request, only when it pruned an old hold). Notes
+  // only in column A, backgrounds only left of the code.
   if (op === 'hold' && writes.length) reason.push(`hold: wrote cell values (rows ${[...new Set(writes.map(w => w.row))].join(', ')})`);
   for (const f of audit.fmtWrites || []) {
     const at = `${f.kind === 'bg' ? 'colors' : 'notes'} of row ${f.row} of ${f.sheet}`;
@@ -428,7 +432,8 @@ function checkInvariant(ss, body, out, who, audit) {
     if (op === 'hold') {
       const raced = audit.loggedMove && out.code === 'MOVED';
       const own = sh && codeAt(sh.rowCopy(f.row), idCol) === body.stamp && (out.error ? true : +out.row === f.row);
-      if (!raced && !own && !(+out.cleaned === f.row)) reason.push(`hold: changed ${at}, not the held box's row`);
+      const pruned = audit.pruned && !f.code && /(^|\n)HELD /.test(f.note);
+      if (!raced && !own && !(+out.cleaned === f.row) && !pruned) reason.push(`hold: changed ${at}, not the held box's row`);
       continue;
     }
     const lifted = writes.some(w => w.sheet === f.sheet && w.row === f.row && w.columns.includes(idCol) && codes(w.before) && !codes(w.after));

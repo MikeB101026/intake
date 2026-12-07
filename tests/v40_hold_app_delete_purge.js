@@ -2,7 +2,8 @@
 // red and its card comes back; a hold only on this phone — never sent, or sent with no answer yet — ends with the card).
 // A held card deleted comes back at the
 // next sheet check, held, and its Release works; deleted again once released, it stays away, and so does one whose hold
-// never reached the sheet. "Delete photos…" never deletes the photos of a held box — held on this phone, or held by
+// never reached the sheet. A held card whose row the office emptied (GONE) never comes back once deleted: its confirm
+// says to release it first and promises nothing of the kind (nor that its row stays in the sheet). "Delete photos…" never deletes the photos of a held box — held on this phone, or held by
 // another phone since this phone's last sheet check (the purge's own look-up says so) — and says how many it kept.
 'use strict';
 const I = require('./lib_ids.js'), H = require('./lib_hold.js'), { G, G6 } = I;
@@ -13,7 +14,7 @@ const row = n => ({ customer: 'PURGE ' + n, tracking: '1Z00000000000090' + Strin
   const fail = m => { ok = false; why += m + '; '; };
   try {
     T = await I.open();
-    const r = await I.sendBoxes(T, [1, 2, 3, 4, 6].map(n => ({ id: 'purgebx' + n, seq: n, row: row(n) })));
+    const r = await I.sendBoxes(T, [1, 2, 3, 4, 6, 7].map(n => ({ id: 'purgebx' + n, seq: n, row: row(n) })));
     await I.save(T);
     // the delete confirm
     await H.holdTap(T, 'purgebx1');
@@ -56,6 +57,15 @@ const row = n => ({ customer: 'PURGE ' + n, tracking: '1Z00000000000090' + Strin
     T.ctl.hook = null;
     await I.sync(T); await H.idle(T);
     if ((await I.cards(T.t, T.day)).some(c => c.rid === s6.rid) || H.anyRed(T.sh, r.purgebx6)) fail('a card deleted with a hold only on this phone came back');
+    // a held card whose row the office emptied (A:H; its red, note and code stay): GONE + held
+    await H.holdTap(T, 'purgebx7');
+    T.sh.clearCells(r.purgebx7, 1, 8);
+    for (let i = 0; i < 2; i++) { await T.t.ev('LOCATED.clear(), 1'); await I.sync(T); await H.idle(T); }
+    const a7 = await H.app(T.t, 'purgebx7');
+    if (a7.state !== 'gone' || !a7.held) throw new Error('setup: GONE + held ' + a7.state);
+    const c7 = await T.t.ev(`(S.confirmDel = 'purgebx7', S.expanded.add('purgebx7'), render(), (document.querySelector('[data-id="purgebx7"] .confirm') || {}).textContent || '')`);
+    if (/comes back|stays in the sheet/.test(c7) || !c7.includes('Its row is no longer in the sheet, but its hold is still on: tap Release hold (above) first. Once the card is deleted, no phone can release it, and a row the office only emptied stays red.')) fail('GONE held confirm: ' + c7);
+    await T.t.ev("S.confirmDel = null, render(), 1");
     // the purge
     await T.t.ev("Promise.all(['purgebx2', 'purgebx3', 'purgebx4'].map(id => patchBox(id, x => { x.createdAt = Date.now() - 8 * 86400000; }))).then(() => 1)");
     await H.holdTap(T, 'purgebx2');
