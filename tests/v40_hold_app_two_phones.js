@@ -24,6 +24,7 @@ const row = n => ({ customer: 'PHONE ' + n, tracking: '1Z00000000000050' + Strin
     const k1 = H.key();
     if (!p2hold(1, { key: k1, why: ['Missing items'], text: 'two short' }).ok) throw new Error('setup: phone 2 hold');
     await I.sync(T); await H.idle(T);
+    await H.openCard(T, 'twobox01');
     const a = await H.app(T.t, 'twobox01');
     if (!a.held || !/· Phone 2$/.test(a.card.strip.trim()) || !a.card.panel.includes('Missing items: two short') || a.card.release !== 'Release hold') fail('1. after one sync: ' + JSON.stringify({ held: a.held, strip: a.card.strip, panel: a.card.panel.slice(0, 120) }));
     // 2. this phone releases it
@@ -48,7 +49,7 @@ const row = n => ({ customer: 'PHONE ' + n, tracking: '1Z00000000000050' + Strin
     await I.sync(T); await H.idle(T);
     const c4 = await H.app(T.t, 'twobox02'), n4 = await H.notice(T.t);
     if (!c4.held || !c4.onHold || c4.onHold.k !== k3 || !c4.card.panel.includes('Wrong label')) fail('4. card: ' + JSON.stringify(c4.onHold).slice(0, 200));
-    if (!/^Box #2 was held again on another phone \(Phone 2, [^:]+: Wrong label\)\. Your release was not done\./.test(n4)) fail('4. notice: ' + n4);
+    if (!/^Box #2 was held again on another phone \(Phone 2, .+?: Wrong label\)\. Your release was not done\./.test(n4)) fail('4. notice: ' + n4);
     if (!H.allRed(T.sh, r.twobox02)) fail('4. row 2 is not red');
     // 5. a new tap while the request before it is on its way
     await H.holdTap(T, 'twobox03', { why: ['Damaged'] });

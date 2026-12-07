@@ -33,6 +33,7 @@ const row = n => ({ customer: 'PURGE ' + n, tracking: '1Z00000000000090' + Strin
     const back = (await I.cards(T.t, T.day)).find(c => c.rid === s1.rid);
     if (!back) fail('the held card did not come back');
     else {
+      await H.openCard(T, back.id);
       const b = await H.app(T.t, back.id);
       if (!b.held || b.card.release !== 'Release hold') fail('the card that came back: ' + JSON.stringify(b.onHold));
       await H.releaseTap(T, back.id);

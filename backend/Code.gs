@@ -9,6 +9,14 @@
  * has no row (nothing is written). The sheet cells only ever pause a write (gate_) or, in a claim, stamp an unstamped
  * row the operator was shown, exactly as shown. setup() turns box codes on (ID_READY) once column ID_COL is empty.
  *
+ * v11 holds (7 DEC 2026): a phone can hold a box (op "hold", by its code, under the lock). Its row's A..BJ turn solid red
+ * (HOLD_COLOR) and a note on its customer cell says when, who and why; release puts back the colors the row had and adds
+ * a RELEASED line. A hold never writes a cell value, and nothing else writes colors or notes, except an op that takes a
+ * held box's code off its row (Not this box, Keep row N, Attach, Send as a new row, an older app's resend): it ends that
+ * hold right there. The hold's truth is one script property per box on hold now (HOLD_<code>, HOLD_<code>:<tab>); ended
+ * holds' keys are kept in HOLDS_DONE, so a retried request never brings a hold back. dayRows and locate tell every phone
+ * which rows are held (from the properties already read: no extra Sheets read). New rows never land on a held row.
+ *
  * v10: one log per person. A device is linked to a log (a tab): MAIN LOG (MBS) unless another one from the
  * Script property LOGS (default "MARC") is picked when it is linked; the main access code always writes to
  * MAIN LOG (MBS). append, dupes, dayRows, update and photos all work on the device's own tab; the watch list
@@ -58,6 +66,9 @@
  *   DEV_…              one per linked device (written by the app; delete one to unlink that device)
  *   LOGS               optional, default "MARC": other people's tabs a device can be linked to, '|' between
  *                      names. Setting it replaces the default list, so adding a person is "MARC|KEVIN".
+ *   HOLD_COLOR         optional, default #ff0000: the solid red of a held row (#rrggbb or #rgb; anything else is ignored)
+ *   HOLD_…             one per box on hold now (written by the app; HOLD_<code>, or HOLD_<code>:<tab> for another log)
+ *   HOLDS_DONE         the keys of holds that ended (written by the app, kept small)
  *
  * Update all three deployments together: create one New version, then set the other two to that same version.
  * Open script.google.com → My projects and confirm this project lists all three deployments before editing.
@@ -79,7 +90,7 @@ const prop = k => PROPS.getProperty(k) || DEFAULTS[k] || '';
 const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const VERSION = 11;
 
-function doGet() { idsMemo_ = null; return out({ ok: true, app: '700 Islands Intake backend', v: VERSION, ids: ids_() ? 1 : 0 }); }
+function doGet() { idsMemo_ = null; return out({ ok: true, app: '700 Islands Intake backend', v: VERSION, ids: ids_() ? 1 : 0, hold: 1 }); }
 
 function doPost(e) {
   idsMemo_ = null;                                       // (read again for each request: setup() may have run meanwhile)
@@ -100,7 +111,7 @@ function doPost(e) {
       // The app's "Logs into tab" picker (1 DEC 2026): the logs a new device may be linked to, main first.
       case 'tabs': { const t = tabOf_(who); return out({ tabs: isMain_(t) ? logTabs_() : [t], tab: t, mainTab: mainTab_() }); }
       case 'setTab': return out(setTab_(req, who));
-      case 'ping': return out({ ok: true, v: VERSION, ids: ids_() ? 1 : 0, model: model_(), fastModel: fastModel_(), tab: tabOf_(who), mainTab: mainTab_(), tabs: true, logs: logTabs_(), nextRow: +prop(key_('NEXT_ROW', tabOf_(who))), hasKey: !!PROPS.getProperty('ANTHROPIC_API_KEY') });
+      case 'ping': return out({ ok: true, v: VERSION, ids: ids_() ? 1 : 0, hold: 1, model: model_(), fastModel: fastModel_(), tab: tabOf_(who), mainTab: mainTab_(), tabs: true, logs: logTabs_(), nextRow: +prop(key_('NEXT_ROW', tabOf_(who))), hasKey: !!PROPS.getProperty('ANTHROPIC_API_KEY') });
       case 'claude': return out(callClaude_(req));
       case 'warm': return out(warm_(req));
       case 'watch': return out({ names: watchList_() });
@@ -114,6 +125,7 @@ function doPost(e) {
       case 'photosId': return out(needIds_(() => photosId_(req, who)));
       case 'updateId': return out(needIds_(() => updateId_(req, who)));
       case 'claim': return out(needIds_(() => claim_(req, who)));
+      case 'hold': return out(needIds_(() => hold_(req, who)));          // v11 holds: hold a box, or release it
       case 'photoGet': return out(photoGet_(req));
       case 'printAdd': return out(printAdd_(req, who));
       case 'printTake': return out(printTake_());
@@ -516,12 +528,14 @@ function lastSep_(vals, from) {
   return null;
 }
 /** First of n consecutive rows with free A–G and no photo formulas. An old link can belong to a delivery the office
- *  intends to restore. Leave it there; clearing it separately by row number can hit a live row moved by hand. */
+ *  intends to restore. Leave it there; clearing it separately by row number can hit a live row moved by hand.
+ *  v11 holds: nor a row a hold keeps (heldIn_): a held row emptied or cleared by hand stays as it is until it is released. */
 function nextFree_(sh, row, n, stop, tab) {
   while (row + n - 1 <= stop) {
     let hit = -1;
     sh.getRange(row, idCfg_().photo, n, 15).getFormulas().forEach((r, i) => { if (r.some(Boolean)) hit = i; });
     if (hit < 0) sh.getRange(row, 1, n, 7).getDisplayValues().forEach((r, i) => { if (!freeRow_(r, tab)) hit = i; });
+    if (hit < 0) hit = heldIn_(sh, row, n, tab);
     if (hit < 0) return row;
     row += hit + 1;
   }
@@ -531,12 +545,14 @@ function nextFree_(sh, row, n, stop, tab) {
 }
 
 /** Every row logged on one day, from any device or typed by hand (read-only; pages back up to 3,000 rows). With box codes
- *  each row also gives its stamp (bid, '' for none), and the answer says the version and whether codes are on. */
+ *  each row also gives its stamp (bid, '' for none), and the answer says the version and whether codes are on. A held
+ *  box's row also gives its hold (from the properties already read: no extra Sheets read). */
 function dayRows_(req, who) {
   const day = String(req.day || '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('Bad day.');
-  const tab = tabOf_(who), b = dayBlock_(sheetOf_(tab), tab, day), on = ids_();
-  return { rows: b.rows.map(r => on ? r : { row: r.row, cells: r.cells, pics: r.pics }), tab, from: b.from, v: VERSION, ids: on ? 1 : 0 };
+  const tab = tabOf_(who), b = dayBlock_(sheetOf_(tab), tab, day), on = ids_(), held = on ? holds_(tab) : {};
+  const rows = b.rows.map(r => !on ? { row: r.row, cells: r.cells, pics: r.pics } : r.bid && held[r.bid] ? Object.assign({}, r, { hold: pub_(held[r.bid]) }) : r);
+  return { rows, tab, from: b.from, v: VERSION, ids: on ? 1 : 0, hold: 1 };
 }
 /** A day's block of rows → {rows: [{row, cells: A–H as shown, pics, bid}], from} (bid read only with box codes on). */
 function dayBlock_(sh, tab, day) {
@@ -592,7 +608,7 @@ let idsMemo_ = null;
 function idCfg_() {                                    // once per request (doPost resets it): no Properties read per row
   if (idsMemo_) return idsMemo_;
   const all = PROPS.getProperties() || {}, get = k => all[k] || DEFAULTS[k] || '';
-  return (idsMemo_ = { ready: get('ID_READY') === '1', col: +get('ID_COL') || 63, photo: +get('PHOTO_COL') || 48 });
+  return (idsMemo_ = { ready: get('ID_READY') === '1', col: +get('ID_COL') || 63, photo: +get('PHOTO_COL') || 48, all });   // (all: the hold records, holds_)
 }
 const ids_ = () => idCfg_().ready;
 const idCol_ = () => idCfg_().col;
@@ -688,18 +704,19 @@ function oneRow_(sh, tab, stamp) {
 /** The day of a row: its column H on the main log, the separator above it in another person's log. */
 const rowDay_ = (sh, tab, row, h) => isMain_(tab) ? dayOf_(h) : ((sepAbove_(sh, row) || {}).day || dayOf_(h));
 
-/** locate {stamps (20 at most), tab}: where each box's row is now → {at: {stamp: [{row, cells, day, empty, linkIds}]}}
- *  (5 rows at most each). Writes nothing. */
+/** locate {stamps (20 at most), tab}: where each box's row is now → {at: {stamp: [{row, cells, day, empty, linkIds, hold?}]}}
+ *  (5 rows at most each; hold: the box is held). Writes nothing. */
 function locate_(req, who) {
-  const tab = tabCheck_(req, who), sh = sheetOf_(tab), ids = readIds_(sh, tab), col = idCfg_().photo;
+  const tab = tabCheck_(req, who), sh = sheetOf_(tab), ids = readIds_(sh, tab), col = idCfg_().photo, held = holds_(tab);
   const stamps = (Array.isArray(req.stamps) ? req.stamps : []).map(String).filter(s => STAMP_RE_.test(s)).slice(0, 20), at = {};
   stamps.forEach(st => {
     at[st] = rowsWith_(ids, st).slice(0, 5).map(row => {
       const v = sh.getRange(row, 1, 1, 8).getDisplayValues()[0];
-      return { row, cells: v.slice(0, 7), day: rowDay_(sh, tab, row, v[7]) || '', empty: empty_(v, tab), linkIds: picsIn_(sh.getRange(row, col, 1, 15).getFormulas()[0]).map(p => p.id) };
+      const o = { row, cells: v.slice(0, 7), day: rowDay_(sh, tab, row, v[7]) || '', empty: empty_(v, tab), linkIds: picsIn_(sh.getRange(row, col, 1, 15).getFormulas()[0]).map(p => p.id) };
+      return held[st] ? Object.assign(o, { hold: pub_(held[st]) }) : o;
     });
   });
-  return { at, tab };
+  return { hold: 1, at, tab };
 }
 
 /** photosId {stamp, tab, row (a hint for messages only), expect: A–G accepted, photos: [{label, photoId, name, b64}], keep:
@@ -811,6 +828,7 @@ function claim_(req, who) {
         if (!exact_(cellsAt(hit[0]), exp)) refuse_('NOT_EXACT', 'Row ' + hit[0] + ' changed in the sheet since it was shown. Nothing was changed.', { row: hit[0] });
         sh.getRange(hit[0], col).setValue('');
         codesCheck_(sh, tab, ids, [hit[0]], x => x === stamp, a => !rowsWith_(a, stamp).length);   // (read back: MOVED)
+        lift_(sh, tab, stamp, hit[0], who, 'not this box');   // (held: the red comes off with the code)
         return { ok: true, row: hit[0] };
       }
       const same = hit.filter(r => exact_(cellsAt(r), exp));
@@ -821,6 +839,13 @@ function claim_(req, who) {
       others.forEach(r => { if (idAt_(sh, r) === stamp) sh.getRange(r, col).setValue(''); });
       // read back: the stamp is on the one row holding what was shown, or the answer is MOVED
       const left = rowsWith_(codesCheck_(sh, tab, ids, others, x => x === stamp, a => { const at = rowsWith_(a, stamp); return at.length === 1 && exact_(cellsAt(at[0]), exp); }), stamp);
+      // Held: the copies lose the red with the code (a NOT HELD line on a copy of the hold's note); the hold stays on the kept row.
+      const rec = readHold_(stamp, tab);
+      if (rec) {
+        const by = holdBy_(who), now = nowText_();
+        others.forEach(r => { restore_(sh, r, rec); noteLine_(sh, r, rec, 'NOT HELD ' + now + ' · ' + by + ' — copy of row ' + left[0] + '; the hold stays on row ' + left[0]); });
+        rec.row = left[0]; saveHold_(stamp, tab, rec);
+      }
       return { ok: true, row: left[0], stamp };
     }
     if (mode !== 'attach' && mode !== 'byTracking') throw new Error('Unknown claim.');
@@ -849,6 +874,8 @@ function claim_(req, who) {
     if (had) refuse_('TAKEN', 'Row ' + R + ' already belongs to another box. Nothing was attached.', { row: R, bid: had });
     own.forEach(r => { const v = idAt_(sh, r); if (v && idPart_(v) === boxId) sh.getRange(r, col).setValue(''); });   // its old code on an emptied row
     if (own.length) codesCheck_(sh, tab, ids, own, x => idPart_(x) === boxId, a => !rowsOfBox_(a, boxId).length);   // (read back: MOVED)
+    own.forEach(r => lift_(sh, tab, ids[r - 2], r, who, 'attached to row ' + R));   // (held: the red comes off with the code)
+    endNoRow_(sh, tab, s, who);                         // its code held while it had no row: that hold ends here
     sh.getRange(R, col).setValue(s);
     SpreadsheetApp.flush();
     if (!exact_(cellsAt(R), exp) || idAt_(sh, R) !== s) {
@@ -860,6 +887,249 @@ function claim_(req, who) {
   } finally {
     lock.releaseLock();
   }
+}
+
+/* ---------------- Holds (v11) ----------------
+   A phone holds a box (Hold box on its card, with a reason): the row carrying the box's code turns solid red, A..BJ (every
+   column of the log left of the code; never BK, never a value), and a note on its customer cell (A) says HELD, when, who,
+   the box's tracking and why. Release puts back the colors the row had (only where the hold red is still there: a cell
+   the office recolored meanwhile keeps the office's color; white goes back to "no fill") and adds a RELEASED line. The note
+   is only ever added to, and RELEASED / NOT HELD lines go only on a note that holds this hold's own HELD line.
+   The hold's truth is its record, HOLD_<code> (HOLD_<code>:<tab> for another log), which exists exactly while the box is
+   held: the key of the tap that made it (k), who and when, the reasons, the red it painted (c), the row's colors before
+   (bg, run-length), the row it was last written on, whether its write finished (painted), and the other phones that held
+   it too (also, the last 10). A record is saved before the row is painted, so a red row always has a record behind it;
+   a write cut off (an error, a lost run, a row inserted by hand at that instant: MOVED) is finished by its retry with the
+   same key, and a cell already red keeps its saved original. Release deletes the record and keeps its keys in HOLDS_DONE:
+   a retried hold or release by such a key is answered "released" and writes nothing. */
+const HOLD_WHY_ = ['Damaged', 'Wrong count', 'Missing items', 'Opened/customs', 'Wrong label'];   // the app's quick reasons
+const HOLD_KEY_RE_ = /^[0-9a-z]{8,40}$/, HOLD_PROP_RE_ = /^HOLD_([^:]+)(?::(.+))?$/, HOLD_DONE_MAX = 8000;
+const holdKey_ = (stamp, tab) => key_('HOLD_' + stamp, tab);
+const parseHold_ = v => { try { const r = JSON.parse(v); return r && typeof r === 'object' && typeof r.k === 'string' ? r : null; } catch (e) { return null; } };   // (a value edited by hand: none)
+/** The hold records of a log, from the properties the request read once (idCfg_) → {stamp: record}. */
+function holds_(tab) {
+  const cfg = idCfg_(), memo = cfg.holds || (cfg.holds = {});
+  if (memo[tab]) return memo[tab];
+  const out = {};
+  Object.keys(cfg.all).forEach(k => {
+    const m = k.match(HOLD_PROP_RE_);
+    if (!m || !STAMP_RE_.test(m[1]) || (m[2] ? isMain_(m[2]) || m[2] !== tab : !isMain_(tab))) return;
+    const rec = parseHold_(cfg.all[k]); if (rec) out[m[1]] = rec;
+  });
+  return (memo[tab] = out);
+}
+// Inside the lock a record is read again: another request may have changed it since this one read the properties.
+const readHold_ = (stamp, tab) => parseHold_(PROPS.getProperty(holdKey_(stamp, tab)) || '');
+const saveHold_ = (stamp, tab, rec) => PROPS.setProperty(holdKey_(stamp, tab), JSON.stringify(rec));
+const holdKeys_ = rec => [rec.k].concat((rec.also || []).map(a => a.k));
+/** A record as the phones get it (not its colors or note header). */
+const pub_ = rec => ({ k: rec.k, at: rec.at, when: rec.when, by: rec.by, why: rec.why || [], txt: rec.txt || '', also: rec.also || [], painted: rec.painted ? 1 : 0 });
+function doneList_() { try { const v = JSON.parse(PROPS.getProperty('HOLDS_DONE') || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
+/** A hold ends: its record goes, its keys are kept (newest last, the oldest dropped past HOLD_DONE_MAX characters). */
+function done_(stamp, tab, rec, when, by) {
+  PROPS.deleteProperty(holdKey_(stamp, tab));
+  const list = doneList_().concat({ ks: holdKeys_(rec), when, by });
+  let s = JSON.stringify(list);
+  while (s.length > HOLD_DONE_MAX && list.length > 1) { list.shift(); s = JSON.stringify(list); }
+  PROPS.setProperty('HOLDS_DONE', s);
+}
+function doneOf_(key) { const l = doneList_(); for (let i = l.length - 1; i >= 0; i--) if ((l[i].ks || []).indexOf(key) >= 0) return l[i]; return null; }
+/** Who held: the device's own name from its record (never one the request gives); the main access code: 'main code'. */
+function holdBy_(who) {
+  if (!who || !who.id) return 'main code';
+  let name = ''; try { name = (JSON.parse(idCfg_().all['DEV_' + who.id] || '{}') || {}).name || ''; } catch (e) {}
+  return String(name).replace(/[\r\n]+/g, ' ').trim().slice(0, 40) || 'a linked device';
+}
+/** HOLD_COLOR as Sheets reports colors (#rrggbb, lowercase), so a release always finds its red; default solid red. */
+function holdColor_() {
+  let c = String(idCfg_().all.HOLD_COLOR || '').trim().toLowerCase();
+  if (/^#[0-9a-f]{3}$/.test(c)) c = '#' + c.slice(1).split('').map(x => x + x).join('');
+  return /^#[0-9a-f]{6}$/.test(c) ? c : '#ff0000';
+}
+const holdColors_ = tab => { const s = new Set([holdColor_()]); Object.values(holds_(tab)).forEach(r => { if (r.c) s.add(String(r.c)); }); return s; };
+/** nextFree_: the last of rows row … row+n-1 a hold keeps (its A cell is a hold red, or its code is held) → its index, or -1. */
+function heldIn_(sh, row, n, tab) {
+  const red = holdColors_(tab), bgs = sh.getRange(row, 1, n, 1).getBackgrounds(), codes = ids_() ? sh.getRange(row, idCol_(), n, 1).getValues() : [];
+  let hit = -1;
+  for (let i = 0; i < n; i++) {
+    const c = codes.length ? String(codes[i][0] == null ? '' : codes[i][0]).trim() : '';
+    if (red.has(String(bgs[i][0]).toLowerCase()) || (c && STAMP_RE_.test(c) && PROPS.getProperty(holdKey_(c, tab)))) hit = i;
+  }
+  return hit;
+}
+const rle_ = a => a.reduce((o, c) => { const l = o[o.length - 1]; if (l && l[0] === c) l[1]++; else o.push([c, 1]); return o; }, []);
+function unrle_(runs, n) {
+  const o = []; (Array.isArray(runs) ? runs : []).forEach(x => { for (let i = 0; i < +x[1] && o.length < n; i++) o.push(String(x[0])); });
+  while (o.length < n) o.push('');
+  return o;
+}
+const timeText_ = ms => Utilities.formatDate(new Date(ms), 'America/New_York', 'd MMM yyyy HH:mm').toUpperCase();
+const reasonLine_ = (why, txt) => (why || []).length ? why.join(', ') + (txt ? ': ' + txt : '') : (txt || '');
+/** The note with lines added: a HELD block after a blank line, any other line on the next line. */
+function noteJoin_(old, lines) {
+  let s = String(old || '').replace(/\s+$/, '');
+  lines.forEach(l => { s = s ? s + (/^HELD /.test(l) ? '\n\n' : '\n') + l : l; });
+  return s;
+}
+/** The note holds this hold's HELD block, and nothing ended it since (no RELEASED, NOT HELD or newer HELD line after it).
+ *  A retry never writes the block twice; a new hold on the row in the same minute as an earlier one (the same header)
+ *  writes its own. */
+function ownNote_(note, rec) {
+  const i = rec.hdr ? String(note || '').lastIndexOf(rec.hdr) : -1;
+  return i >= 0 && !/\n(RELEASED|NOT HELD|HELD) /.test(note.slice(i + rec.hdr.length));
+}
+/** A line added to the hold's own note only (read now): the office's or another delivery's note is left as it is. */
+function noteLine_(sh, R, rec, line) {
+  const n = sh.getRange(R, 1).getNote();
+  if (ownNote_(n, rec)) sh.getRange(R, 1).setNote(noteJoin_(n, [line]));
+}
+/** Row R's colors back: a cell still the hold's red gets its saved color ("no fill" for white or none); one the office
+ *  recolored keeps the office's. Written in runs of equal neighbours. → {restored, kept} */
+function restore_(sh, R, rec) {
+  const n = idCol_() - 1, cur = sh.getRange(R, 1, 1, n).getBackgrounds()[0].map(c => String(c).toLowerCase()), orig = unrle_(rec.bg, n);
+  const want = cur.map((c, i) => c === rec.c ? (!orig[i] || orig[i] === '#ffffff' ? null : orig[i]) : undefined);
+  for (let i = 0; i < n;) {
+    let j = i; while (j + 1 < n && want[j + 1] === want[i]) j++;
+    if (want[i] !== undefined) sh.getRange(R, i + 1, 1, j - i + 1).setBackground(want[i]);
+    i = j + 1;
+  }
+  const restored = want.filter(w => w !== undefined).length;
+  return { restored, kept: n - restored };
+}
+/** A held code on no row (its row deleted, or cleared as a whole with its code): at the row it was last written on, a row
+ *  with no code whose note holds this hold's HELD line is its own cleared row — its colors come back (cleaned); a row
+ *  all in the hold red that can't be shown to be its own is said (redLeft). The hold ends. */
+function noRowEnd_(sh, tab, stamp, rec, by) {
+  const out = {}, now = nowText_(), r = +rec.row, n = idCol_() - 1;
+  if (r >= 2 && r <= sh.getMaxRows()) {
+    if (!idAt_(sh, r) && ownNote_(sh.getRange(r, 1).getNote(), rec)) {
+      restore_(sh, r, rec); noteLine_(sh, r, rec, 'RELEASED ' + now + ' · ' + by); out.cleaned = r;
+    } else if (sh.getRange(r, 1, 1, n).getBackgrounds()[0].every(c => String(c).toLowerCase() === rec.c)) out.redLeft = r;
+  }
+  done_(stamp, tab, rec, now, by);
+  return out;
+}
+/** appendRows_ and claim, before a code goes onto a row: that code's hold, if any (it has no row by then), ends. */
+function endNoRow_(sh, tab, stamp, who) {
+  if (!stamp || !holds_(tab)[stamp]) return;
+  const rec = readHold_(stamp, tab);
+  if (rec) noRowEnd_(sh, tab, stamp, rec, holdBy_(who));
+}
+/** An op took code stamp off row R (its read-back confirmed it): a hold of that code ends there, for every app build. */
+function lift_(sh, tab, stamp, R, who, why) {
+  const rec = stamp && readHold_(stamp, tab);
+  if (!rec) return;
+  const by = holdBy_(who), now = nowText_();
+  restore_(sh, R, rec);
+  noteLine_(sh, R, rec, 'NOT HELD ' + now + ' · ' + by + ' — box code taken off this row (' + why + ')');
+  done_(stamp, tab, rec, now, by);
+}
+/** More than 20 boxes on hold: a record older than 30 days whose code is on no row of its log ends ('pruned'). */
+function pruneHolds_() {
+  const all = PROPS.getProperties() || {}, keys = Object.keys(all).filter(k => k !== 'HOLD_COLOR' && HOLD_PROP_RE_.test(k));
+  if (keys.length <= 20) return;
+  const old = Date.now() - 30 * 86400000, ids = {};
+  keys.forEach(k => {
+    const m = k.match(HOLD_PROP_RE_), stamp = m[1], tab = m[2] || mainTab_(), rec = parseHold_(all[k]);
+    if (!STAMP_RE_.test(stamp) || !rec || !(+rec.at < old)) return;
+    if (!(tab in ids)) { try { ids[tab] = readIds_(sheetOf_(tab), tab); } catch (e) { ids[tab] = null; } }   // (can't read it now: kept)
+    if (ids[tab] && !rowsWith_(ids[tab], stamp).length) done_(stamp, tab, rec, nowText_(), 'pruned');
+  });
+}
+/** hold {mode: 'hold', stamp, tab, row (a hint), key, tap (ms), expect: A–G accepted, why: [quick reasons], text} or
+ *  {mode: 'release', stamp, tab, key, expect}. Found by the box's code only, under the lock.
+ *  → hold: {ok, row, hold} (added: another phone's hold had it; again: this key's, done already; released: {when, by}: this
+ *  key's hold was released since, nothing written). release: {ok, row, hold: null, restored, kept} (noRow, cleaned,
+ *  redLeft: its row is gone; again / released: nothing of it was held). Refused (nothing written): BAD_KEY, NO_REASON,
+ *  NO_ROW, TWO_ROWS, CLEARED, CHECK, HOLD_CHANGED (a release by an older key), MOVED (a row inserted or deleted by hand at
+ *  that instant: the retry with the same key finishes it). */
+function hold_(req, who) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const tab = tabCheck_(req, who), stamp = stampCheck_(req.stamp), sh = sheetOf_(tab), key = String(req.key || '');
+    if (!HOLD_KEY_RE_.test(key)) refuse_('BAD_KEY', 'This hold has no valid key. Nothing was written.');
+    if (req.mode === 'release') return release_(req, who, tab, stamp, sh, key);
+    if (req.mode !== 'hold') throw new Error('Unknown hold.');
+    const given = (Array.isArray(req.why) ? req.why : []).map(String), why = HOLD_WHY_.filter(w => given.indexOf(w) >= 0);
+    const txt = String(req.text == null ? '' : req.text).replace(/\s+/g, ' ').trim().slice(0, 300);
+    if (!why.length && (txt.match(/[\p{L}\p{N}]/gu) || []).length < 2) refuse_('NO_REASON', 'Say why the box is held. Nothing was written.');
+    const expect = seven_(req.expect, 'the cells this box was accepted with');
+    pruneHolds_();
+    let rec = readHold_(stamp, tab);
+    const R = oneRow_(sh, tab, stamp), mine = !!rec && holdKeys_(rec).indexOf(key) >= 0;
+    if (mine && rec.painted) return { ok: true, row: R, hold: pub_(rec), again: true };   // (a lost answer: nothing to write)
+    if (!mine) {                                         // released since: never brought back, not even as an ALSO line
+      const d = doneOf_(key);
+      if (d) return { ok: true, row: R, hold: rec ? pub_(rec) : null, released: { when: d.when, by: d.by } };
+    }
+    const live = sh.getRange(R, 1, 1, 8).getDisplayValues()[0], live7 = live.slice(0, 7);
+    if (empty_(live, tab)) refuse_('CLEARED', 'Row ' + R + ', which carries this box’s code, was emptied in the sheet. Nothing was written.', { row: R });
+    if (gate_(live7, expect)) refuse_('CHECK', 'Row ' + R + ' was changed in the sheet. The hold waits until the box is checked.', { row: R, cells: live7 });
+    const n = idCol_() - 1, cur = sh.getRange(R, 1, 1, n).getBackgrounds()[0].map(c => String(c).toLowerCase());
+    const now = Date.now(), by = holdBy_(who), tap = Number(req.tap);
+    // A tap made with no signal and sent more than 5 minutes later: the HELD line shows when it was tapped.
+    const late = isFinite(tap) && tap <= now + 60000 && tap >= now - 30 * 86400000 && tap < now - 300000, when = late ? timeText_(tap) : nowText_();
+    const lines = [];
+    let also = null;
+    if (rec && !mine) {                                  // held already, by another tap (another phone)
+      if (rec.painted && cur.indexOf(rec.c) < 0) {      // the office took the red off by hand: that hold ended there
+        const seen = nowText_();
+        done_(stamp, tab, rec, seen, 'the sheet (red taken off by hand)');
+        lines.push('RELEASED in the sheet (red taken off by hand), seen ' + seen);
+        rec = null;
+      } else also = { k: key, at: now, when, by, why, txt };
+    }
+    if (!rec) {                                          // a new hold: its record first, then the red
+      const id = (String(live[1] || '').trim() || String(live[0] || '').trim()).slice(0, 40);
+      rec = { k: key, at: now, tap: isFinite(tap) ? tap : now, when, by, hdr: 'HELD ' + when + (late ? ' (in the sheet ' + nowText_() + ')' : '') + ' · ' + by + ' · ' + id,
+        why, txt, c: holdColor_(), bg: rle_(cur), row: R, painted: 0, also: [] };
+      saveHold_(stamp, tab, rec);
+    } else if (!rec.painted) {                           // its write was cut off: a cell red from it keeps its saved original
+      const orig = unrle_(rec.bg, n);
+      rec.bg = rle_(cur.map((c, i) => c === rec.c ? orig[i] : c)); rec.row = R;
+      saveHold_(stamp, tab, rec);
+    }
+    if (!rec.painted) sh.getRange(R, 1, 1, n).setBackground(rec.c);   // (a painted hold keeps the colors the office gave it)
+    const note0 = sh.getRange(R, 1).getNote();
+    if (!ownNote_(note0, rec)) lines.push(rec.hdr + '\n' + reasonLine_(rec.why, rec.txt));   // (never twice: a retry)
+    if (also) lines.push('ALSO ' + when + ' · ' + by + ': ' + reasonLine_(why, txt));
+    if (lines.length) sh.getRange(R, 1).setNote(noteJoin_(note0, lines));
+    SpreadsheetApp.flush();
+    if (idAt_(sh, R) !== stamp) {                        // a row inserted or deleted by hand at that instant: said, and the retry finishes it
+      rowLog_('MOVED ' + stamp + ' ' + R + ' ' + nowText_() + ' (hold)');
+      refuse_('MOVED', 'A row was inserted or deleted in the sheet at the moment row ' + R + ' was made red. Check rows ' + Math.max(2, R - 1) + '–' + (R + 1) + ' (File → Version history).', { row: R });
+    }
+    if (also) rec.also = (rec.also || []).concat(also).slice(-10);
+    rec.painted = 1; rec.row = R;
+    saveHold_(stamp, tab, rec);
+    return Object.assign({ ok: true, row: R, hold: pub_(rec) }, also ? { added: true } : {});
+  } finally {
+    lock.releaseLock();
+  }
+}
+/** Release (under hold_'s lock): by a key of the current hold only. The row carrying the code gets its colors back if
+ *  its note is the hold's own, it is emptied, or it still passes the gate — otherwise it may hold another delivery now
+ *  (part of it moved by hand), and nothing is written (CHECK). */
+function release_(req, who, tab, stamp, sh, key) {
+  const rec = readHold_(stamp, tab), by = holdBy_(who);
+  if (!rec) { const d = doneOf_(key); return d ? { ok: true, row: 0, hold: null, released: { when: d.when, by: d.by } } : { ok: true, row: 0, hold: null, again: true }; }
+  if (holdKeys_(rec).indexOf(key) < 0) refuse_('HOLD_CHANGED', 'Box was held again since (' + rec.by + ', ' + rec.when + '). Nothing was released.', { hold: pub_(rec) });
+  const hit = rowsWith_(readIds_(sh, tab), stamp);
+  if (hit.length > 1) refuse_('TWO_ROWS', 'Rows ' + hit.join(' and ') + ' both carry this box’s code (a row copied in the sheet?). Nothing was released.', { rows: hit });
+  if (!hit.length) return Object.assign({ ok: true, row: 0, hold: null, noRow: true }, noRowEnd_(sh, tab, stamp, rec, by));
+  const R = hit[0], live = sh.getRange(R, 1, 1, 8).getDisplayValues()[0], own = ownNote_(sh.getRange(R, 1).getNote(), rec);
+  const expect = Array.isArray(req.expect) && req.expect.length === 7 ? req.expect.map(v => String(v == null ? '' : v)) : null;
+  if (!own && !empty_(live, tab) && gate_(live.slice(0, 7), expect)) refuse_('CHECK', 'Row ' + R + ' was changed in the sheet. The release waits until the box is checked.', { row: R, cells: live.slice(0, 7) });
+  const r = restore_(sh, R, rec), now = nowText_();
+  noteLine_(sh, R, rec, 'RELEASED ' + now + ' · ' + by);
+  SpreadsheetApp.flush();
+  if (idAt_(sh, R) !== stamp) {                          // the record stays: the retry releases the real row
+    rowLog_('MOVED ' + stamp + ' ' + R + ' ' + now + ' (release)');
+    refuse_('MOVED', 'A row was inserted or deleted in the sheet at the moment row ' + R + ' was released. Check rows ' + Math.max(2, R - 1) + '–' + (R + 1) + ' (File → Version history).', { row: R });
+  }
+  done_(stamp, tab, rec, now, by);
+  return { ok: true, row: R, hold: null, restored: r.restored, kept: r.kept };
 }
 
 /** One photo of a box, by Drive file id. Only files in the intake photo folder are handed out. */
@@ -1010,6 +1280,9 @@ function appendRows_(rows, checkDupes, who, cv) {
       }
     }
     if (!todo.length) return Object.assign({ placed: again, nextRow: +prop(key_('NEXT_ROW', tab)) || end.L + 1, tab }, said());
+    // v11 holds: a box about to get a row whose code is held with no row (its row deleted, or cleared as a whole): that
+    // hold ends first (the phone holds the new row under a new key)
+    if (idsOn) todo.forEach(r => { if (BOXID_RE_.test(String(r.id || ''))) endNoRow_(sh, tab, stampOf_(String(r.id), who), who); });
     let L = end.L;
     // Another person's log is also typed by hand, so its last separator is looked up in the sheet itself.
     let sep = lastSep_(end.vals, end.from) || (main ? JSON.parse(prop('LAST_SEP') || 'null') : sepAbove_(sh, end.from));
@@ -1175,6 +1448,7 @@ function againIds_(rows, who, tab, sh, c, again, gone, twoRows, elsewhere, old) 
       if (theirs) {
         sh.getRange(n, col).setValue('');
         ids = codesCheck_(sh, tab, ids, [n], x => x === s, a => !rowsWith_(a, s).length);   // (read back: MOVED)
+        lift_(sh, tab, s, n, who, 'sent as a new row');  // (held: the red comes off with the code)
         return true;
       }
       if (!empty_(live, tab)) { again.push(old ? { id, row: n, stamp: s } : { id, row: n, stamp: s, again: true, cells: l7 }); return false; }
@@ -1183,6 +1457,7 @@ function againIds_(rows, who, tab, sh, c, again, gone, twoRows, elsewhere, old) 
       if (!r.fresh && !old && !(mine && p.pend)) { gone.push(id); return false; }
       sh.getRange(n, col).setValue('');
       ids = codesCheck_(sh, tab, ids, [n], x => x === s, a => !rowsWith_(a, s).length);
+      lift_(sh, tab, s, n, who, 'sent as a new row');
       if (r.fresh || !mine) return true;
     } else if (r.retry && BOXID_RE_.test(id)) {        // tried before: it may have gone to another log (the device was moved)
       others = others || logTabs_().filter(t => t !== tab).map(t => { try { const s2 = sheetOf_(t); return { t, ids: readIds_(s2, t) }; } catch (e) { return null; } }).filter(Boolean);

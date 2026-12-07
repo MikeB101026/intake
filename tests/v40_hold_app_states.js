@@ -18,7 +18,7 @@ const strong = n => ({ customer: 'STATE ' + n, tracking: '1Z00000000000080' + St
     T = await I.open();
     await T.t.ev("typeof HOLD_TRIES !== 'undefined' && (HOLD_TRIES = [0, 100, 100, 100]), 1");
     const r = await I.sendBoxes(T, [{ id: 'checkw01', seq: 1, row: weak(1) }, { id: 'notw0002', seq: 2, row: weak(2) }, { id: 'gonex003', seq: 3, row: strong(3) },
-      { id: 'goned004', seq: 4, row: strong(4) }, { id: 'gonec005', seq: 5, row: strong(5) }]);
+      { id: 'gonec005', seq: 5, row: strong(5) }, { id: 'goned004', seq: 4, row: strong(4) }]);   // (the cleared row above the deleted one: its saved row number stays right)
     const st = {}; for (const id of Object.keys(r)) st[id] = await I.st(T.t, id);
     // CHECK
     T.sh.set(r.checkw01, 4, 55);

@@ -86,8 +86,9 @@ const row = (n, o = {}) => Object.assign({ customer: 'LOOK ' + n, tracking: '1Z0
         if (!(await T.t.page.isHidden('#holdPrompt'))) fail(`${at}${width}: Escape did not close the sheet`);
       }
     }
-    // copy: no "held"/"hold" outside the hold feature
+    // copy: no "held"/"hold" outside the hold feature (the hold's own notice is part of it: dismissed first)
     await T.t.page.setViewportSize({ width: 412, height: 915 });
+    await T.t.ev('notice(null), render(), 1');
     const words = await T.t.page.evaluate(() => {
       const skip = '.hold-panel, .chip.onhold, .st.onhold, #holdPrompt, [data-act="hold"], .day-chip.onhold, script, style';
       const out = [], w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
