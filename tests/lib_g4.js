@@ -12,6 +12,7 @@
 // without it); one log tab only, so the cross-log (MARC) repeat rule lives in h.js and the Code.gs tests.
 const { start } = require('./h.js');
 const G6 = require('./lib_g6.js');
+const { auditFakeSheet } = require('./lib_sheet_audit.js');
 const L = require('./lib_g1.js');
 const G2 = require('./lib_g2.js');
 const alnum = s => String(s == null ? '' : s).toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -119,7 +120,8 @@ function makeBackend4(ctl = {}) {
     await L.sleep(ctl.delay[op] != null ? ctl.delay[op] : op === 'claude' ? 0 : 60);
     if (op === 'claude') return claude(op, body, calls);
     let out = v11() ? await real()(op, body) : undefined;
-    if (out === undefined) out = ops[op] ? ops[op](body) : { error: 'Unknown request.' };
+    if (out === undefined) out = auditFakeSheet(ctl, body, TAB,
+      () => Array.from(ctl.sheet, ([n, r]) => [TAB, n, r]), () => ops[op] ? ops[op](body) : { error: 'Unknown request.' });
     if (ctl.lose[op] > 0 && !out.error) { ctl.lose[op]--; return 'ABORT'; }
     return out;
   };

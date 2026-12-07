@@ -1,4 +1,4 @@
-const G6 = require('../review/v40/testkit/lib_g6.js');
+const G6 = require('./lib_g6.js');
 const NAME = 'v40_rows_backend_update_guard';
 let ok = true, why = '';
 const fail = m => { ok = false; why += m + '; '; };

@@ -5,6 +5,7 @@
 // harness (h.js) that answers every request with that Code.gs, except Claude's (lib_g1's fake Claude).
 'use strict';
 const fs = require('fs'), vm = require('vm'), path = require('path'), crypto = require('crypto'), cp = require('child_process');
+const { invariantFailure } = require('./lib_sheet_audit.js');
 const MONS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const isDate = v => Object.prototype.toString.call(v) === '[object Date]';
 const colNum = s => s.split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
@@ -16,6 +17,15 @@ const today = () => dayKey(new Date());
 const daysAgo = n => dayKey(new Date(Date.now() - n * 86400000));
 const dateOf = day => { const [y, m, d] = day.split('-').map(Number); return new Date(y, m - 1, d, 12); };
 const shownDay = day => { const d = dateOf(day); return `${d.getDate()} ${MONS[d.getMonth()]} ${d.getFullYear()}`; };
+
+const sameCell = (a, b) => a === b || (isDate(a) && isDate(b) && +a === +b);
+function officeHook(ss, fn) {
+  const audit = ss.writeAudit;
+  ss.writeAudit = null;
+  try { fn(); }
+  catch (e) { if (audit) audit.interrupted = true; throw e; }
+  finally { ss.writeAudit = audit; }
+}
 
 class Range {
   constructor(sh, r, c, nr, nc) {
@@ -38,9 +48,27 @@ class Range {
   setValue(v) { return this.setValues([[v]]); }
   setValues(vals) {
     if (vals.length !== this.nr || vals.some(row => row.length !== this.nc)) throw new Error('The number of rows or columns in the data does not match the range.');
-    const hook = this.sh.ss.beforeWrite;                 // a test's hand edit between the backend's lock read and its write
-    if (hook) { this.sh.ss.beforeWrite = null; hook(this); }
-    vals.forEach((row, i) => row.forEach((v, j) => this.sh.set(this.r + i, this.c + j, v)));
+    const { sh } = this, { ss } = sh, audit = ss.writeAudit;
+    const hook = ss.beforeWrite;                         // the simulated last-instant hand edit
+    const aimed = audit && hook && vals.map((_, i) => [sh.rows.get(this.r + i), sh.rowCopy(this.r + i)]);
+    if (hook) {
+      ss.beforeWrite = null;
+      officeHook(ss, () => hook(this));
+    }
+    vals.forEach((row, i) => {
+      const r = this.r + i, prev = audit && sh.rowCopy(r);
+      const ref = sh.rows.get(r);
+      const id = audit && this.c <= audit.idCol && this.c + this.nc > audit.idCol
+        ? String(row[audit.idCol - this.c] ?? '').trim() : '';
+      if (id && id !== codeAt(prev, audit.idCol) && codeCopies(ss, audit.idCol, id)) audit.extraCodes.add(id);
+      row.forEach((value, j) => sh.set(r, this.c + j, value));
+      if (!audit) return;
+      const columns = row.map((_, j) => this.c + j).filter(c => !sameCell(prev.get(c), sh.get(r, c)));
+      if (columns.length) audit.writes.push({
+        sheet: sh.name, row: r, before: prev, after: sh.rowCopy(r), columns,
+        moved: !!aimed && aimed[i][0] !== ref, aimed: aimed && aimed[i][1],
+      });
+    });
     this.sh.writes.push([this.r, this.c, this.nr, this.nc]);
     return this;
   }
@@ -69,12 +97,10 @@ class Sheet {
   }
   // As Google Sheets does it by hand: rows from r down move, and so do named ranges below (or around) them.
   insertRowsBefore(r, n) {
-    this.ss.handEdits = (this.ss.handEdits || 0) + 1;
     const next = new Map(); for (const [k, v] of this.rows) next.set(k >= r ? k + n : k, v); this.rows = next;
     for (const x of this.ss.named.values()) if (x.sheet === this) { if (r <= x.r1) { x.r1 += n; x.r2 += n; } else if (r <= x.r2) x.r2 += n; }
   }
   deleteRows(r, n) {
-    this.ss.handEdits = (this.ss.handEdits || 0) + 1;
     const next = new Map(); for (const [k, v] of this.rows) { if (k < r) next.set(k, v); else if (k >= r + n) next.set(k - n, v); } this.rows = next;
     for (const [name, x] of [...this.ss.named]) if (x.sheet === this) {
       const above = Math.max(0, Math.min(r + n - 1, x.r1 - 1) - r + 1), upTo = Math.max(0, Math.min(r + n - 1, x.r2) - r + 1);
@@ -100,7 +126,7 @@ class Sheet {
   cutCells(from, to, c1 = 1, c2 = 7) {                 // cut A:G (by default) and paste them on row `to`: BK stays behind
     for (let c = c1; c <= c2; c++) { this.set(to, c, this.get(from, c)); this.set(from, c, ''); }
   }
-  clearCells(r, c1 = 1, c2 = 7) { this.ss.handEdits = (this.ss.handEdits || 0) + 1; for (let c = c1; c <= c2; c++) this.set(r, c, ''); }
+  clearCells(r, c1 = 1, c2 = 7) { for (let c = c1; c <= c2; c++) this.set(r, c, ''); }
   // Sort rows r1..r2 by key(row8 shown) — every column (a whole-sheet sort) or only columns 1..cols (A:H selected).
   sortRows(r1, r2, key, cols) {
     const rs = []; for (let r = r1; r <= r2; r++) rs.push({ r, k: key(this.row(r)), m: this.rowCopy(r) });
@@ -170,7 +196,14 @@ function loadBackend({ file = path.join(process.env.REPO || require('path').reso
     PropertiesService: { getScriptProperties: () => ({
       getProperty: k => (store.has(k) ? store.get(k) : null), setProperty: (k, v) => { store.set(k, String(v)); },
       getProperties: () => Object.fromEntries(store), deleteProperty: k => { store.delete(k); } }) },
-    SpreadsheetApp: { openById: () => ss, flush() { const f = ss.afterFlush; if (f) { ss.afterFlush = null; f(); } } },   // (a test's edit right after a write)
+    SpreadsheetApp: { openById: () => ss, flush() {
+      const active = ctx.SpreadsheetApp.openById();
+      const hook = active.afterFlush;
+      if (!hook) return;
+      active.afterFlush = null;
+      if (active.writeAudit) active.writeAudit.afterFlush = true;
+      officeHook(active, hook);
+    } },
     LockService: { getScriptLock: () => ({ waitLock() {}, tryLock: () => true, releaseLock() {} }) },
     CacheService: { getScriptCache: () => cache },
     DriveApp: drive,
@@ -189,51 +222,145 @@ function loadBackend({ file = path.join(process.env.REPO || require('path').reso
   vm.createContext(ctx);
   vm.runInContext(code + '\n;this.__api = { doPost, doGet, setup: typeof setup === "function" ? setup : null };', ctx, { filename: 'Code.gs' });
   const raw = body => JSON.parse(ctx.__api.doPost({ postData: { contents: JSON.stringify(Object.assign({ token: 'tok' }, body)) } }).s);
-  const be = { ss, sh, props: store, cache, drive, ctx, violations: [], invariant: true, logged, setup: () => ctx.__api.setup() };
-  // Harness invariant (every test that runs Code.gs): a write op changes no row but the one it answers, the rows it placed
-  // and separator rows (and a box code it takes off a row: keep, release, a resend's emptied row); the answered row
-  // carries the request's (or the placed) box code.
+  const be = { ss, sh, props: store, cache, drive, ctx, violations: [], logged, setup: () => ctx.__api.setup() };
   be.call = body => {
-    const watch = be.invariant && /^(append|photosId|updateId|claim|photos|update)$/.test(String(body && body.op));
-    const before = watch ? snapshot(ss) : null, hand = ss.handEdits || 0;
-    const out = raw(body);
-    if (watch) { const v = checkInvariant(ss, before, body, out, (ss.handEdits || 0) !== hand); if (v) { be.violations.push(v); console.log('FAIL invariant ' + v); process.exitCode = 1; } }
+    const active = ctx.SpreadsheetApp.openById(), previous = active.writeAudit;
+    const who = requestDevice(store, body, be.version), rowLog = store.get('ROWLOG');
+    const audit = {
+      idCol: +store.get('ID_COL') || 63, photoCol: +store.get('PHOTO_COL') || 48,
+      writes: [], extraCodes: new Set(), repairs: new Map(),
+    };
+    active.writeAudit = audit;
+    let out;
+    try { out = raw(body); }
+    finally { active.writeAudit = previous; }
+    audit.loggedMove = rowLog !== store.get('ROWLOG');
+    const why = checkInvariant(active, body, out, who, audit);
+    if (why) invariantFailure(be, why);
     return out;
   };
   be.version = JSON.parse(ctx.__api.doGet().s).v;
   return be;
 }
-const isSep = row8 => !String(row8[0] || '').trim() && /^\d{1,2} [A-Z][a-z]{2} \d{4}$/.test(String(row8[1] || ''));
-function snapshot(ss) {
-  const o = new Map();
-  for (const [name, sh] of ss.sheets) { const m = new Map(); for (const [r, row] of sh.rows) if (row.size) m.set(r, JSON.stringify([...row].sort((a, b) => a[0] - b[0]).map(([c, v]) => [c, v instanceof Date ? 'D' + v.getTime() : v]))); o.set(name, m); }
-  return o;
+// Range writes are recorded at the moment they happen. The office's Sheet helpers bypass Range, so an insert, delete,
+// or cell edit during an upload never hides a subsequent backend write, and the office's own changes are not counted.
+const codeAt = (row, col) => String(row.get(col) ?? '').trim();
+const ownBox = code => code.split('.')[0];
+const freeForAppend = (row, main) => Array.from({ length: 7 }, (_, i) => codeAt(row, i + 1)).every(
+  (v, i) => !v || (!main && ((i === 2 && v === '1') || (i === 5 && v.toUpperCase() === 'NO INVOICE'))));
+const separatorRow = row => {
+  const date = row.get(2);
+  return isDate(date) && isDate(row.get(8)) && +date === +row.get(8)
+    && [1, 3, 4, 5, 6, 7].every(col => !codeAt(row, col));
+};
+function requestDevice(store, body, version) {
+  const main = store.get('TAB') || 'MAIN LOG (MBS)';
+  const token = body.token === undefined ? 'tok' : body.token;
+  if (token === store.get('INTAKE_TOKEN')) return { id: '', tab: main, main };
+  const match = /^dev_([a-f0-9]{12})_([a-f0-9]{64})$/.exec(String(token || ''));
+  if (!match) return { tab: null, main };
+  let dev;
+  try { dev = JSON.parse(store.get('DEV_' + match[1]) || 'null'); }
+  catch (e) { return { tab: null, main }; }
+  if (!dev || dev.h !== crypto.createHash('sha256').update(match[2]).digest('hex')) return { tab: null, main };
+  const tab = version < 10 ? main : dev.log || dev.tab || main;
+  const logs = (store.get('LOGS') || 'MARC').split('|').map(name => name.trim());
+  return { id: match[1], tab: tab === main || logs.includes(tab) ? tab : null, main };
 }
-function checkInvariant(ss, before, body, out, handEdited) {
-  const after = snapshot(ss), op = body.op, ok = new Set(), why = [];
-  const idCol = 63, rowsOf = o => [o && o.row, ...((o && o.placed) || []).map(p => p.row)].filter(n => +n >= 2).map(Number);
-  rowsOf(out).forEach(n => ok.add(n));
-  if ((op === 'photos' || op === 'update') && +body.row >= 2) ok.add(+body.row);   // (v39: by row number)
-  const T = out.tab || body.tab || null;
-  for (const [name, sh] of handEdited ? [] : ss.sheets) {     // (rows moved by the test's own hand edit meanwhile: not judged)
-    const b = before.get(name) || new Map(), a = after.get(name) || new Map();
-    for (const r of new Set([...b.keys(), ...a.keys()])) {
-      if (b.get(r) === a.get(r)) continue;
-      if (ok.has(r) && (!T || name === T)) continue;
-      if (isSep(sh.row(r))) continue;
-      // only its box code came off (keep, release, a resend's or a claim's emptied row; a separator) → allowed
-      const was = JSON.parse(b.get(r) || '[]').filter(([c]) => c !== idCol), now = JSON.parse(a.get(r) || '[]').filter(([c]) => c !== idCol);
-      if (JSON.stringify(was) === JSON.stringify(now) && !sh.id(r)) continue;
-      why.push(`${op}: ${name} row ${r} changed but the answer names ${[...ok].join(',') || 'no row'}`);
+function rowMatchesAppend(row, box) {
+  if (!box || !Array.isArray(box.cells)) return false;
+  const caps = value => String(value ?? '').replace(/\s+/g, ' ').trim().toUpperCase();
+  const [name, tracking, pieces, weight, shipper, invoice, contents] = box.cells;
+  const cells = [caps(name), tracking || '', Number(pieces) || 1,
+    weight == null || weight === '' || isNaN(Number(weight)) ? weight || '' : Number(weight),
+    caps(shipper), invoice, contents || ''];
+  return cells.every((value, i) => String(value ?? '') === String(row.get(i + 1) ?? ''))
+    && isDate(row.get(8)) && dayKey(row.get(8)) === box.day;
+}
+function codeCopies(ss, col, code) {
+  let count = 0;
+  for (const sheet of ss.sheets.values()) {
+    for (const [row, cells] of sheet.rows) if (row >= 2 && codeAt(cells, col) === code) count++;
+  }
+  return count;
+}
+function checkInvariant(ss, body, out, who, audit) {
+  const { writes, idCol, photoCol, extraCodes } = audit;
+  const op = body.op, reason = [], sh = ss.getSheetByName(who.tab);
+  const codes = row => codeAt(row, idCol);
+  const photo = col => col >= photoCol && col < photoCol + 15;
+  const placed = new Map((out.placed || []).map(p => [+p.row, p]));
+  const boxes = Array.isArray(body.rows) ? body.rows : [];
+  const requested = new Set(boxes.map(b => String(b.id || '')));
+  const belongs = code => !!code && requested.has(ownBox(code));
+  const interrupted = !!out.error && (audit.interrupted || audit.afterFlush || writes.some(w => w.moved));
+  const newRows = new Map();
+  const separators = new Set();
+  if (op === 'append') for (const w of writes) {
+    if (!w.columns.some(c => c <= 8) || w.sheet !== who.tab) continue;
+    if (!freeForAppend(w.moved ? w.aimed : w.before, who.tab === who.main)) continue;
+    if (separatorRow(w.after)) { separators.add(w.row); continue; }
+    const p = placed.get(w.row);
+    const b = p ? boxes.find(r => r.id === p.id) : interrupted ? boxes.find(r => rowMatchesAppend(w.after, r)) : null;
+    if (rowMatchesAppend(w.after, b)) newRows.set(w.row, b);
+  }
+  for (const w of writes) {
+    const at = 'row ' + w.row + ' of ' + w.sheet;
+    if (w.row < 2 || w.sheet !== who.tab || (/^(photosId|updateId|claim)$/.test(op) && body.tab !== who.tab)) {
+      reason.push(`${op}: ${at} is outside the request's log or rows`);
+      continue;
     }
+    const before = codes(w.before), after = codes(w.after);
+    const atCode = w.columns.length === 1 && w.columns[0] === idCol;
+    const movedOwn = w.moved && codes(w.aimed) === body.stamp;
+    if (op === 'photosId' || op === 'updateId') {
+      const correct = !out.error && +out.row === w.row && before === body.stamp;
+      // The simulated edit in beforeWrite is the documented last-instant race. It must agree with the row selected
+      // before the edit and be reported as MOVED with the right row. An earlier upload-time move never qualifies.
+      const moved = audit.loggedMove && out.code === 'MOVED' && +out.row === w.row && (movedOwn || (audit.afterFlush && before === body.stamp));
+      if ((correct || moved) && w.columns.every(op === 'photosId' ? photo : c => c <= 7)) continue;
+    } else if (op === 'photos' || op === 'update') {
+      if (!out.error && +body.row === w.row && w.columns.every(op === 'photos' ? photo : c => c <= 7)) continue;
+    } else if (op === 'claim' && atCode) {
+      const replacing = body.mode === 'keep' || body.mode === 'release';
+      if (!out.error && replacing && before === body.stamp && !after) continue;
+      if (!out.error && !replacing && !after && before && ownBox(before) === body.boxId) continue;
+      if (!out.error && !replacing && +out.row === w.row && !before && after === stampOf(body.boxId, who.id) && out.stamp === after) continue;
+      if (audit.loggedMove && out.code === 'MOVED' && (w.moved || audit.afterFlush || audit.repairs.has(w.row))) {
+        const intended = replacing ? body.stamp : stampOf(body.boxId, who.id);
+        if (after === audit.repairs.get(w.row) || (!after && before === intended) || (w.moved && (codes(w.aimed) === intended || (!replacing && !codes(w.aimed) && after === intended)))) {
+          if (w.moved) audit.repairs.set(w.row, before);
+          continue;
+        }
+      }
+    } else if (op === 'append') {
+      const b = newRows.get(w.row), p = placed.get(w.row);
+      if (interrupted && atCode && audit.loggedMove) {
+        if (audit.repairs.has(w.row)) {
+          const recovered = boxes.find(box => after === stampOf(box.id, who.id));
+          if (after === audit.repairs.get(w.row) || (!after && belongs(before)) || rowMatchesAppend(w.after, recovered)) continue;
+        }
+        if (w.moved && ((!after && (separators.has(w.row) || belongs(codes(w.aimed)))) || belongs(after))) {
+          audit.repairs.set(w.row, before);
+          continue;
+        }
+      }
+      if (separators.has(w.row) && w.columns.every(c => c <= 8 || (c === idCol && !after))) continue;
+      if (b && w.columns.every(c => c <= 8 || (photo(c) && !w.after.get(c) && String(w.before.get(c)).startsWith('=')) ||
+        (c === idCol && (!after || after === stampOf(b.id, who.id))))) continue;
+      if (atCode && !after && belongs(before) && (freeForAppend(w.before, who.tab === who.main) || !(body.cv >= 40))) continue;
+      if (atCode && !before && p && after === p.stamp && after === stampOf(p.id, who.id)) continue;
+    }
+    reason.push(`${op}: ${at} changed columns ${w.columns.map(colName).join(', ')} outside the write allowed for this answer`);
   }
-  if (!out.error) {
-    const sh = ss.sheets.get(T) || [...ss.sheets.values()][0];
-    if ((op === 'photosId' || op === 'updateId') && sh.id(out.row) !== body.stamp) why.push(`${op}: row ${out.row} carries ${sh.id(out.row) || 'no code'}, not ${body.stamp}`);
-    if (op === 'append') for (const p of out.placed || []) if (p.stamp && sh.id(p.row) !== p.stamp) why.push(`append: row ${p.row} carries ${sh.id(p.row) || 'no code'}, not ${p.stamp}`);
-    if (op === 'claim' && out.stamp && sh.id(out.row) !== out.stamp) why.push(`claim: row ${out.row} carries ${sh.id(out.row) || 'no code'}, not ${out.stamp}`);
-  }
-  return why.join('; ');
+  for (const code of extraCodes) if (codeCopies(ss, idCol, code) > 1) reason.push(`${op}: put box code ${code} on more than one row`);
+  if (sh && !out.error && (op === 'photosId' || op === 'updateId') && codeAt(sh.rowCopy(out.row), idCol) !== body.stamp)
+    reason.push(`${op}: the answered row ${out.row} does not carry ${body.stamp}`);
+  if (sh && !out.error && op === 'claim' && out.stamp && codeAt(sh.rowCopy(out.row), idCol) !== out.stamp)
+    reason.push(`claim: the answered row ${out.row} does not carry ${out.stamp}`);
+  if (sh && op === 'append') for (const p of placed.values()) if (p.stamp && codeAt(sh.rowCopy(p.row), idCol) !== p.stamp)
+    reason.push(`append: placed row ${p.row} does not carry ${p.stamp}`);
+  return reason.join('; ');
 }
 // The original v37 repo's Code.gs (backend v9, as deployed now).
 const v9src = () => cp.execFileSync('git', ['-C', require('path').resolve(__dirname, '..'), 'show', '087d4d5:backend/Code.gs'], { encoding: 'utf8' });
@@ -272,7 +399,11 @@ function harnessBackend(be, ctl = {}) {
     return out;
   };
 }
-function report(name, ok, why) { console.log(ok ? `PASS ${name}` : `FAIL ${name} ${why || ''}`); process.exit(ok ? 0 : 1); }
+function report(name, ok, why) {
+  if (ok && process.exitCode) { ok = false; why = 'sheet write invariant failed'; }
+  console.log(ok ? `PASS ${name}` : `FAIL ${name} ${why || ''}`);
+  process.exit(ok ? 0 : 1);
+}
 // The real Code.gs (box codes on unless ids: false) behind a test's own simple sheet model, so the older test libraries
 // (lib_g4, lib_g2) answer as backend v11 does instead of with a fake of it. model: { rows() → [[n, row]], get(n), set(n,
 // row) } where a row is { day: 'YYYY-MM-DD', cells: A–G as shown, pics: [{id, label}], bid } (bid: its box code, kept on
@@ -304,9 +435,9 @@ function bridge(model, drive, rec = {}, { tab = 'T', ids = true, props = {}, sta
   const pull = () => {
     for (const n of [...sh.rows.keys()].sort((a, b) => a - b)) {
       const row = sh.row(n);
-      if (!row.slice(0, 7).some(v => String(v).trim()) || (n === start - 1 && row[1] === 'LOG' && !model.get(n))) continue;
-      const fresh = { day: dayOf(row[7]), cells: row.slice(0, 7), pics: linksOf(n), bid: sh.id(n) || undefined };
       const r = model.get(n);
+      if (!r && (!row.slice(0, 7).some(v => String(v).trim()) || (n === start - 1 && row[1] === 'LOG'))) continue;
+      const fresh = { day: dayOf(row[7]), cells: row.slice(0, 7), pics: linksOf(n), bid: sh.id(n) || undefined };
       if (r) { r.cells = fresh.cells; r.pics = fresh.pics; if (fresh.day) r.day = fresh.day; if (fresh.bid) r.bid = fresh.bid; else delete r.bid; }
       else model.set(n, fresh);
     }

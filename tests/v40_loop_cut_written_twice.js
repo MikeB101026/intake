@@ -29,11 +29,10 @@ try {
     if (!o || o.row !== 101 || sh.id(101) !== o.stamp) throw new Error('setup: ' + JSON.stringify(o));
     const boxes = [{ id: 'cutbox0001', day, cells: C('CARL CUT', 'DELIVERED BY ACME') }, { id: 'cutbox0002', day, cells: C('CORA CUT', 'DELIVERED BY ACME') }];
     const body = retry => Object.assign({ op: 'append', checkDupes: true, rows: boxes.map(b => Object.assign({}, b, retry && app === 'v40' ? { retry: true } : {})) }, app === 'v40' ? { cv: 40 } : {});
-    be.invariant = false;
     let fired = 0;
     atCodeWrite(be, rng => { fired++; sh.insertRowsBefore(rng.r + 1, 1); });   // between the send's first and second row
     const first = be.call(body(false));
-    be.ss.beforeWrite = null; be.invariant = true;
+    be.ss.beforeWrite = null;
     if (!fired) { fail(`${app}: setup: the send wrote no box code`); continue; }
     const r = first.error ? be.call(body(true)) : first;                // the operator sends them again
     for (const b of boxes) {

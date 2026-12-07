@@ -30,8 +30,7 @@ try {
   const rowlog = be => String(be.props.get('ROWLOG') || '');
   // What must hold after a code-clearing write raced by a row inserted above: ANNA's row still carries ANNA's code, or the
   // answer is MOVED and ROWLOG says so.
-  // (the harness's own invariant line is switched off for the raced call: this test says it in its own words)
-  const raced = (W, n, body) => { W.be.invariant = false; W.be.ss.beforeWrite = () => W.sh.insertRowsBefore(100, n); const r = W.be.call(body); W.be.ss.beforeWrite = null; return r; };
+  const raced = (W, n, body) => { W.be.ss.beforeWrite = () => W.sh.insertRowsBefore(100, n); const r = W.be.call(body); W.be.ss.beforeWrite = null; return r; };
   const judge = (what, W, r) => {
     const annaRow = W.sh.findRows(x => x[0] === 'ANNA')[0], kept = W.sh.id(annaRow) === W.a.stamp;
     const told = r.code === 'MOVED' && /MOVED/.test(rowlog(W.be));

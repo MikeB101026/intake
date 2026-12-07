@@ -1,5 +1,6 @@
 // Helpers for the G1 tests (not a test itself): a fake Apps Script backend with a tiny sheet, a fake Claude that
 // answers from the photos it is sent (each test photo has its own aspect ratio), and page helpers.
+const { auditArraySheet } = require('./lib_sheet_audit.js');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const alnum = s => String(s == null ? '' : s).toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -72,49 +73,52 @@ function makeBackend(ctl = {}) {
         return out;
       }
     }
-    switch (op) {
-      case 'ping': return { ok: true, v: 9, nextRow: sh.next, model: 'm', fastModel: 'f', tab: 'T', hasKey: true };
-      case 'warm': return { ok: true };
-      case 'watch': return { names: [] };
-      case 'claude': {
-        const [kind, ids, out] = answer(body);
-        ctl.log.push({ kind, ids, t: Date.now() });
-        if (ctl.hook) { const r = await ctl.hook(kind, ids, body); if (r !== undefined) return r; }
-        if (kind === 'sortOne' && ctl.sortFail) { await sleep(50); return { error: 'Claude is busy (test).' }; }
-        await sleep(lat[kind] != null ? lat[kind] : 100);
-        return { text: JSON.stringify(out) };
-      }
-      case 'append': {
-        await sleep(ctl.appendMs || 150);
-        const rows = body.rows || [];
-        if (body.checkDupes) {
-          const hits = {};
-          // Code.gs dupKey_ (h.js trackingKey): text with no 4-digit number ("DELIVERED BY VENDOR") is never a repeat; the latest row
-          for (const r of rows) { const k = trackingKey(r.cells[1]); const f = k && sh.rows.filter(x => trackingKey(x.cells[1]) === k).pop(); if (f) hits[r.cells[1]] = f.row; }
-          if (Object.keys(hits).length) return { dupes: hits, placed: [] };
-        }
-        const placed = rows.map(r => { const row = sh.next++; sh.rows.push({ row, day: r.day, cells: r.cells.slice(0, 7), pics: [] }); return { id: r.id, row }; });
-        return { placed, nextRow: sh.next };
-      }
-      case 'update': { const r = sh.rows.find(x => x.row === +body.row); if (r) r.cells = body.cells.slice(0, 7); return { ok: true }; }
-      case 'dayRows': {
-        const day = String(body.day || '');
-        const own = sh.rows.filter(r => r.day === day).map(r => ({ row: r.row, cells: [...r.cells, dispDay(day)], pics: r.pics || [] }));
-        return { rows: own.concat(ctl.dayRows ? ctl.dayRows(day) : []), nextRow: sh.next };
-      }
-      case 'photos': {                                // as the v9/v10 savePhotos_: the first 15 go to Drive, AV–BJ holds exactly those, {links}
-        await sleep(ctl.photosMs || 150); ctl.uploads.push({ row: body.row, who: (body.photos || []).map(p => idOf(p.b64)) });
-        const r = sh.rows.find(x => x.row === +body.row), photos = (body.photos || []).slice(0, 15);
-        if (r && alnum(r.cells[1]) !== alnum(body.expectTracking)) return { error: 'Sheet row ' + body.row + ' no longer holds this box.' };
-        ctl.fileN = ctl.fileN || 0;
-        const links = photos.map(p => ({ label: p.label, id: 'G1F' + String(++ctl.fileN).padStart(5, '0') + 'xxxxxxxxxxxxxxxxxxxx' }));
-        if (r) r.pics = links.map(l => ({ id: l.id, label: l.label }));
-        return { links: links.map(l => ({ label: l.label, url: `https://drive.google.com/file/d/${l.id}/view` })) };
-      }
-      case 'photoGet': { const r = ctl.photoGet ? await ctl.photoGet(body.id) : null; if (r === 'ABORT') return 'ABORT'; return r ? { b64: r } : { error: 'Not found (test).' }; }
-      case 'printAdd': return { ok: true, printerOnline: true };
+    if (op === 'claude') {
+      const [kind, ids, out] = answer(body);
+      ctl.log.push({ kind, ids, t: Date.now() });
+      if (ctl.hook) { const r = await ctl.hook(kind, ids, body); if (r !== undefined) return r; }
+      if (kind === 'sortOne' && ctl.sortFail) { await sleep(50); return { error: 'Claude is busy (test).' }; }
+      await sleep(lat[kind] != null ? lat[kind] : 100);
+      return { text: JSON.stringify(out) };
     }
-    return { error: 'Unknown request.' };
+    if (op === 'photoGet') { const r = ctl.photoGet ? await ctl.photoGet(body.id) : null; if (r === 'ABORT') return 'ABORT'; return r ? { b64: r } : { error: 'Not found (test).' }; }
+    if (op === 'append') await sleep(ctl.appendMs || 150);
+    if (op === 'photos') await sleep(ctl.photosMs || 150);
+    return auditArraySheet(ctl, body, () => {
+      switch (op) {
+        case 'ping': return { ok: true, v: 9, nextRow: sh.next, model: 'm', fastModel: 'f', tab: 'T', hasKey: true };
+        case 'warm': return { ok: true };
+        case 'watch': return { names: [] };
+        case 'append': {
+          const rows = body.rows || [];
+          if (body.checkDupes) {
+            const hits = {};
+            // Code.gs dupKey_ (h.js trackingKey): text with no 4-digit number ("DELIVERED BY VENDOR") is never a repeat; the latest row
+            for (const r of rows) { const k = trackingKey(r.cells[1]); const f = k && sh.rows.filter(x => trackingKey(x.cells[1]) === k).pop(); if (f) hits[r.cells[1]] = f.row; }
+            if (Object.keys(hits).length) return { dupes: hits, placed: [] };
+          }
+          const placed = rows.map(r => { const row = sh.next++; sh.rows.push({ row, day: r.day, cells: r.cells.slice(0, 7), pics: [] }); return { id: r.id, row }; });
+          return { placed, nextRow: sh.next };
+        }
+        case 'update': { const r = sh.rows.find(x => x.row === +body.row); if (r) r.cells = body.cells.slice(0, 7); return { ok: true }; }
+        case 'dayRows': {
+          const day = String(body.day || '');
+          const own = sh.rows.filter(r => r.day === day).map(r => ({ row: r.row, cells: [...r.cells, dispDay(day)], pics: r.pics || [] }));
+          return { rows: own.concat(ctl.dayRows ? ctl.dayRows(day) : []), nextRow: sh.next };
+        }
+        case 'photos': {                                // as the v9/v10 savePhotos_: the first 15 go to Drive, AV–BJ holds exactly those, {links}
+          ctl.uploads.push({ row: body.row, who: (body.photos || []).map(p => idOf(p.b64)) });
+          const r = sh.rows.find(x => x.row === +body.row), photos = (body.photos || []).slice(0, 15);
+          if (r && alnum(r.cells[1]) !== alnum(body.expectTracking)) return { error: 'Sheet row ' + body.row + ' no longer holds this box.' };
+          ctl.fileN = ctl.fileN || 0;
+          const links = photos.map(p => ({ label: p.label, id: 'G1F' + String(++ctl.fileN).padStart(5, '0') + 'xxxxxxxxxxxxxxxxxxxx' }));
+          if (r) r.pics = links.map(l => ({ id: l.id, label: l.label }));
+          return { links: links.map(l => ({ label: l.label, url: `https://drive.google.com/file/d/${l.id}/view` })) };
+        }
+        case 'printAdd': return { ok: true, printerOnline: true };
+      }
+      return { error: 'Unknown request.' };
+    });
   };
 }
 
@@ -151,5 +155,9 @@ const waitFor = (t, expr, timeout = 30000) => t.page.waitForFunction(s => { try 
 const IDLE = '!S.active.size && !S.readQ.length && !S.busy && !LINK.running && !S.sortP.size && !(S.saving > 0) && !(S.ending > 0) && !sorting';
 async function waitIdle(t, timeout = 30000) { await waitFor(t, IDLE, timeout); await t.page.waitForTimeout(300); await waitFor(t, IDLE, timeout); }
 const boxes = t => t.ev(`JSON.stringify(allBoxes().sort((a, b) => a.seq - b.seq).map(b => ({ id: b.id, seq: b.seq, n: b.photos.length, exist: b.photos.filter(id => S.photos.has(id)).length, status: b.status, view: viewStatus(b), sheetRow: b.sheetRow, contents: b.row.contents, customer: b.row.customer, note: b.note, readNote: b.read && b.read.note, reasons: reasons(b), lostShots: b.lostShots || 0, cur: b.id === S.current })))`).then(JSON.parse);
-function report(name, ok, why) { console.log(ok ? `PASS ${name}` : `FAIL ${name} ${why || ''}`); process.exit(ok ? 0 : 1); }
+function report(name, ok, why) {
+  if (ok && process.exitCode) { ok = false; why = 'sheet write invariant failed'; }
+  console.log(ok ? `PASS ${name}` : `FAIL ${name} ${why || ''}`);
+  process.exit(ok ? 0 : 1);
+}
 module.exports = { sleep, SHAPES, ITEMS, LABELS, idOf, makeBackend, jpeg, slowSaves, setSlow, phonePhoto, galleryPhotos, waitFor, waitIdle, boxes, report, photoCount, IDLE };

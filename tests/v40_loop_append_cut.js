@@ -40,10 +40,9 @@ try {
     if (!o || o.row !== 101) throw new Error('setup: ' + JSON.stringify(o));
     const boxes = [{ id: 'cutbox0001', day, cells: C('CARL CUT', 'DELIVERED BY ACME') }].concat(two ? [{ id: 'cutbox0002', day, cells: C('CORA CUT', 'DELIVERED BY ACME') }] : []);
     const body = retry => Object.assign({ op: 'append', checkDupes: true, rows: boxes.map(b => Object.assign({}, b, retry && app === 'v40' ? { retry: true } : {})) }, app === 'v40' ? { cv: 40 } : {});
-    be.invariant = false;                                                // (the cut-off call is answered by an error)
     cut(be);
     const first = be.call(body(false));
-    be.ss.beforeWrite = null; be.ss.afterFlush = null; be.invariant = true;
+    be.ss.beforeWrite = null; be.ss.afterFlush = null;
     if (!first.error) { fail(`${tag}: setup: the cut-off send did not fail: ${JSON.stringify(first)}`); continue; }
     const r = be.call(body(true));                                       // the operator sends it again
     for (const b of boxes) {

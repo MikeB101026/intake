@@ -5,20 +5,20 @@
 // written. Kinds: strong (a real tracking), weak (a vendor's name), pallet (a BOL; its twin pallet typed by hand below),
 // imported (another phone's box: its code), typed (a row typed by hand: no code), legacy (this phone's, sent before codes).
 const KINDS = ['strong', 'weak', 'pallet', 'imported', 'typed', 'legacy'];
-const FOLLOW = { strong: 'ok', weak: 'ok', pallet: 'ok', imported: 'ok', typed: 'typed', legacy: 'legacy' };
+const FOLLOW = { strong: 'ok', weak: 'ok', pallet: 'ok', imported: 'ok', typed: 'ok', legacy: 'legacy' };
 const OPS = {
   'insert above': { exp: FOLLOW, run: (sh, n) => sh.insertRowsBefore(n, 1) },
   'delete above': { exp: FOLLOW, prep: (sh, n, day, G6) => { sh.insertRowsBefore(n, 1); G6.boxRow(sh, n, day, ['FILLER ROW', 'TBA6' + String(n).padStart(11, '0'), '1', '1', 'UPS', 'NO INVOICE', 'F (1 TOTAL)']); }, run: (sh, n) => sh.deleteRows(n - 1, 1) },   // (a filler row of its own above it, seen by a check first)
-  'delete its row': { exp: { strong: 'gone', weak: 'gone', pallet: 'gone', imported: 'gone', typed: 'removed', legacy: 'legacy' }, run: (sh, n) => sh.deleteRows(n, 1) },
-  'clear A:G': { exp: { strong: 'gone', weak: 'gone', pallet: 'gone', imported: 'gone', typed: 'removed', legacy: 'legacy' }, run: (sh, n) => sh.clearCells(n) },
-  'edit C-G': { exp: { strong: 'ok', weak: 'check', pallet: 'check', imported: 'ok', typed: 'removed', legacy: 'legacy' }, run: (sh, n) => sh.set(n, 4, 99) },
-  'edit A': { exp: { strong: 'ok', weak: 'check', pallet: 'check', imported: 'ok', typed: 'removed', legacy: 'legacy' }, run: (sh, n) => sh.set(n, 1, sh.disp(n, 1) + ' JR') },
-  'edit B': { exp: { strong: 'check', weak: 'check', pallet: 'check', imported: 'ok', typed: 'removed', legacy: 'legacy' }, run: (sh, n) => sh.set(n, 2, sh.disp(n, 2) + '9') },
+  'delete its row': { exp: { strong: 'gone', weak: 'gone', pallet: 'gone', imported: 'gone', typed: 'typed-changed', legacy: 'legacy' }, run: (sh, n) => sh.deleteRows(n, 1) },
+  'clear A:G': { exp: { strong: 'gone', weak: 'gone', pallet: 'gone', imported: 'gone', typed: 'typed-changed', legacy: 'legacy' }, run: (sh, n) => sh.clearCells(n) },
+  'edit C-G': { exp: { strong: 'ok', weak: 'check', pallet: 'check', imported: 'ok', typed: 'typed-changed', legacy: 'legacy' }, run: (sh, n) => sh.set(n, 4, 99) },
+  'edit A': { exp: { strong: 'ok', weak: 'check', pallet: 'check', imported: 'ok', typed: 'typed-changed', legacy: 'legacy' }, run: (sh, n) => sh.set(n, 1, sh.disp(n, 1) + ' JR') },
+  'edit B': { exp: { strong: 'check', weak: 'check', pallet: 'check', imported: 'check', typed: 'typed-changed', legacy: 'legacy' }, run: (sh, n) => sh.set(n, 2, sh.disp(n, 2) + '9') },
   'moveRow': { exp: FOLLOW, run: (sh, n, far) => sh.moveRow(n, far) },
   'cutRow': { exp: FOLLOW, run: (sh, n, far) => sh.cutRow(n, far + 1) },
-  'cutCells A:G': { exp: { strong: 'gone', weak: 'gone', pallet: 'gone', imported: 'gone', typed: 'removed', legacy: 'legacy' }, run: (sh, n, far) => sh.cutCells(n, far + 1) },
-  'copyRow': { exp: { strong: 'dup', weak: 'dup', pallet: 'dup', imported: 'dup', typed: 'typed', legacy: 'legacy' }, run: (sh, n) => { sh.copyRow(n, n + 1); sh.set(n, 4, 98); } },
-  'sortRange A:H': { exp: { strong: 'check', weak: 'check', pallet: 'check', imported: 'ok', typed: 'typed', legacy: 'legacy' }, run: (sh, n) => sh.sortRows(n, n + 1, r => r[0] === 'ZZ SWAP' ? 0 : 1, 8), swap: true },
+  'cutCells A:G': { exp: { strong: 'gone', weak: 'gone', pallet: 'gone', imported: 'gone', typed: 'typed-changed', legacy: 'legacy' }, run: (sh, n, far) => sh.cutCells(n, far + 1) },
+  'copyRow': { exp: { strong: 'dup', weak: 'dup', pallet: 'dup', imported: 'dup', typed: 'ok', legacy: 'legacy' }, run: (sh, n) => { sh.copyRow(n, n + 1); sh.set(n, 4, 98); } },
+  'sortRange A:H': { exp: { strong: 'check', weak: 'check', pallet: 'check', imported: 'check', typed: 'ok', legacy: 'legacy' }, run: (sh, n) => sh.sortRows(n, n + 1, r => r[0] === 'ZZ SWAP' ? 0 : 1, 8), swap: true },
   'undo a delete': { exp: FOLLOW, run: (sh, n) => { const keep = sh.rowCopy(n); sh.deleteRows(n, 1); sh.insertRowsBefore(n, 1); sh.rows.set(n, keep); } },
 };
 // Runs the given ops (one round each) in one app session → { ok, why }.
@@ -50,12 +50,30 @@ async function runMatrix(I, ops) {
       T.sh.insertRowsBefore(p + 1, 1); I.G6.boxRow(T.sh, p + 1, T.day, C(`R${r.i}PALLET`, `DELIVERED BY XPO BOL 7${String(r.i).padStart(5, '0')}`, 6));
     }
     for (const r of rounds) { const o = I.other(T, { id: r.tag + 'imported', cells: C(`R${r.i}IMPORTED`, 'TBA8' + String(r.i).padStart(11, '0'), 7), photo: false }); r.impStamp = o.stamp; }
-    await I.hold(T, true); await I.sync(T); await I.hold(T, false);
+    // Each round releases only its own shots. All other rounds remain queued on the phone while the office edits.
+    await T.t.ev(`(() => {
+      const enqueue = queueLinks;
+      window.matrixSaves = new Set();
+      queueLinks = id => { if (window.matrixSaves.has(id)) enqueue(id); };
+      return 1;
+    })()`);
+    await I.sync(T);
+    const shot = (await I.L.jpeg(T.t.page, 'A', 640)).toString('base64');
     for (const r of rounds) {
       const cs = await I.cards(T.t, T.day);
       r.importedId = (cs.find(x => x.rid === r.impStamp) || {}).id;
       r.typedId = (cs.find(x => x.c === r.typedName) || {}).id;
       if (!r.importedId || !r.typedId) throw new Error(`setup ${r.op}: cards ` + JSON.stringify([r.importedId, r.typedId]));
+      // The legacy card already has local shots from G.seed. Give the two display cards a phone shot too.
+      await T.t.ev(`(async () => {
+        const bytes = Uint8Array.from(atob(${JSON.stringify(shot)}), c => c.charCodeAt(0));
+        for (const kind of ['imported', 'typed']) {
+          const id = kind === 'imported' ? ${JSON.stringify(r.importedId)} : ${JSON.stringify(r.typedId)};
+          await attachToBox(id, [{ id: ${JSON.stringify(r.tag)} + kind + 'shot', src: 'camera', kind: 'item',
+            blob: new Blob([bytes], { type: 'image/jpeg' }), w: 640, h: 640, t: Date.now() }]);
+        }
+        return 1;
+      })()`);
     }
     for (const r of rounds) {
       const O = OPS[r.op], far = T.sh.getLastRow() + 3;
@@ -63,7 +81,7 @@ async function runMatrix(I, ops) {
         : k === 'imported' ? I.rowOf(T.sh, r.impStamp)[0] : I.rowOf(T.sh, I.G6.stampOf(r.tag + k, ''))[0];
       if (O.prep) {                                           // (bottom-most first, as below)
         for (const [, at] of KINDS.map(k => [k, rowOfKind(k)]).sort((a, b) => b[1] - a[1])) O.prep(T.sh, at, T.day, I.G6);
-        await I.hold(T, true); await I.sync(T); await I.hold(T, false);
+        await I.sync(T);
       }
       // bottom-most first, so a row's own edit doesn't move the next kind's row before it is found
       const rows = KINDS.map(k => [k, rowOfKind(k)]).sort((a, b) => b[1] - a[1]);
@@ -72,11 +90,24 @@ async function runMatrix(I, ops) {
         if (O.swap) { T.sh.insertRowsBefore(at + 1, 1); I.G6.boxRow(T.sh, at + 1, T.day, ['ZZ SWAP', 'TBA700000000' + r.i + '00', '1', '1', 'UPS', 'NO INVOICE', 'SWAP (1 TOTAL)']); }
         O.run(T.sh, at, farK);
       }
+      const idOf = k => k === 'imported' ? r.importedId : k === 'typed' ? r.typedId : r.tag + k;
+      const from = I.mark(T);
+      await T.t.ev(`(window.matrixSaves = new Set(${JSON.stringify(KINDS.map(idOf))}), 1)`);
       await I.settle(T);
+      await T.t.ev('(window.matrixSaves.clear(), 1)');
+      const requests = I.writes(T, from);
       for (const k of KINDS) {
-        const want = O.exp[k], id = k === 'imported' ? r.importedId : k === 'typed' ? r.typedId : r.tag + k;
-        const b = await I.st(T.t, id), got = !b ? 'removed' : k === 'typed' && b.state === 'typed' && (b.info || {}).why ? 'typed-changed' : b.state;
-        if (got !== want && !(want === 'removed' && got === 'typed-changed')) fail(`${r.op} / ${k}: ${got} (expected ${want})`);
+        const id = idOf(k), want = O.exp[k], b = await I.st(T.t, id);
+        const got = b ? (b.why === 'typed-changed' ? b.why : b.state) : 'removed';
+        if (got !== want) fail(`${r.op} / ${k}: ${got} (expected ${want})`);
+        const save = requests.some(x => x.op === 'photosId' && x.stamp === (b || {}).rid);
+        const claim = requests.some(x => x.op === 'claim' && x.boxId === id);
+        if (want === 'ok') {
+          if (!save || !b.linked || !I.linksAt(T.sh, b.row).length) fail(`${r.op} / ${k}: waiting photo did not reach its row`);
+          if (k === 'typed' && !claim) fail(`${r.op} / typed: the photo was saved without claiming the row`);
+        } else if (save || claim || !b || !b.photos) {
+          fail(`${r.op} / ${k}: the waiting photo must stay on the phone until its row can be used`);
+        }
       }
     }
     if (T.be.violations.length) fail('harness invariant: ' + T.be.violations.join(' | '));
