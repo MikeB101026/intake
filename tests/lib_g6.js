@@ -75,9 +75,67 @@ class Range {
   setNumberFormat() { return this; }
   setFontSize(n) { this.grid((r, c) => this.sh.fonts.set(r + ',' + c, n)); return this; }
   protect() { const p = { setDescription() { return p; }, setWarningOnly() { return p; } }; this.sh.protected = true; return p; }
+  // Backgrounds and notes (holds): read as Sheets reports them (lowercase #rrggbb, '#ffffff' when unset; '' for no note).
+  getBackgrounds() { return this.grid((r, c) => this.sh.bg(r, c)); }
+  getBackground() { return this.sh.bg(this.r, this.c); }
+  getNotes() { return this.grid((r, c) => this.sh.note(r, c)); }
+  getNote() { return this.sh.note(this.r, this.c); }
+  setBackground(color) { const v = color == null ? null : sheetColor(color); return this.fmtWrite('bg', () => v); }
+  setBackgrounds(grid) {
+    if (grid.length !== this.nr || grid.some(row => row.length !== this.nc)) throw new Error('The number of rows or columns in the data does not match the range.');
+    const v = grid.map(row => row.map(c => (c == null ? null : sheetColor(c))));
+    return this.fmtWrite('bg', (i, j) => v[i][j]);
+  }
+  setNote(t) { const v = t == null || t === '' ? null : String(t); return this.fmtWrite('note', () => v); }
+  setNotes(grid) {
+    if (grid.length !== this.nr || grid.some(row => row.length !== this.nc)) throw new Error('The number of rows or columns in the data does not match the range.');
+    return this.fmtWrite('note', (i, j) => (grid[i][j] == null || grid[i][j] === '' ? null : String(grid[i][j])));
+  }
+  // Each format write first lets the simulated last-instant hand edit happen (as setValues does); ss.failOnce = 'bg' |
+  // 'note' makes the next write of that kind throw once (a transient "Service Spreadsheets failed"), nothing written.
+  fmtWrite(kind, val) {
+    const { sh } = this, { ss } = sh, audit = ss.writeAudit, hook = ss.beforeWrite;
+    const aimed = audit && hook && Array.from({ length: this.nr }, (_, i) => sh.rows.get(this.r + i));
+    if (hook) { ss.beforeWrite = null; officeHook(ss, () => hook(this)); }
+    if (ss.failOnce === kind) { ss.failOnce = null; throw new Error('Service Spreadsheets failed while accessing document with id fake (test).'); }
+    for (let i = 0; i < this.nr; i++) {
+      const r = this.r + i, note = sh.note(r, 1), code = audit ? codeAt(sh.rowCopy(r), audit.idCol) : '';
+      for (let j = 0; j < this.nc; j++) sh.fset(r, this.c + j, kind, val(i, j));
+      if (audit) (audit.fmtWrites = audit.fmtWrites || []).push({ sheet: sh.name, row: r, c1: this.c, c2: this.c + this.nc - 1, kind, note, code, moved: !!aimed && aimed[i] !== sh.rows.get(r) });
+    }
+    return this;
+  }
+}
+// A color as Sheets stores and reports it: a CSS name or #rgb / #rrggbb in any case → lowercase #rrggbb. Anything else
+// throws (the backend must hand Sheets a real color).
+const CSS_COLORS = { red: '#ff0000', white: '#ffffff', black: '#000000', green: '#008000', blue: '#0000ff', yellow: '#ffff00', orange: '#ffa500', gray: '#808080', grey: '#808080' };
+function sheetColor(c) {
+  const s = String(c).toLowerCase();
+  if (CSS_COLORS[s]) return CSS_COLORS[s];
+  const m = s.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/);
+  if (m) return '#' + m[1] + m[1] + m[2] + m[2] + m[3] + m[3];
+  if (/^#[0-9a-f]{6}$/.test(s)) return s;
+  throw new Error('Invalid color: ' + JSON.stringify(c));
 }
 class Sheet {
-  constructor(name, ss) { this.name = name; this.ss = ss; this.rows = new Map(); this.reads = []; this.writes = []; this.maxCols = 63; this.fonts = new Map(); }
+  constructor(name, ss) { this.name = name; this.ss = ss; this.rows = new Map(); this.reads = []; this.writes = []; this.maxCols = 63; this.fonts = new Map(); this.fmt = new Map(); }
+  // Formats (holds): fmt row → Map(col → {bg, note}). They move with their cells exactly as Sheets moves formatting.
+  bg(r, c) { const f = (this.fmt.get(r) || new Map()).get(c); return (f && f.bg) || '#ffffff'; }
+  note(r, c) { const f = (this.fmt.get(r) || new Map()).get(c); return (f && f.note) || ''; }
+  fset(r, c, kind, v) {
+    let row = this.fmt.get(r); if (!row) this.fmt.set(r, (row = new Map()));
+    const f = Object.assign({}, row.get(c)); if (v == null) delete f[kind]; else f[kind] = v;
+    if (Object.keys(f).length) row.set(c, f); else row.delete(c);
+    if (!row.size) this.fmt.delete(r);
+  }
+  fmtCopy(r) { return new Map([...(this.fmt.get(r) || new Map())].map(([c, f]) => [c, Object.assign({}, f)])); }
+  fmtPut(r, m) { if (m && m.size) this.fmt.set(r, m); else this.fmt.delete(r); }
+  fmtCell(r, c) { const f = (this.fmt.get(r) || new Map()).get(c); return f ? Object.assign({}, f) : null; }
+  fmtCellPut(r, c, f) { let row = this.fmt.get(r); if (!f) { if (row) { row.delete(c); if (!row.size) this.fmt.delete(r); } return; } if (!row) this.fmt.set(r, (row = new Map())); row.set(c, f); }
+  // The office's own hand edits of formats (never counted as the backend's writes)
+  paint(r, c1, c2, color) { for (let c = c1; c <= c2; c++) this.fset(r, c, 'bg', color == null ? null : sheetColor(color)); }
+  handNote(r, c, text) { this.fset(r, c, 'note', text ? String(text) : null); }
+  clearFormats(r, c1 = 1, c2 = 63) { for (let c = c1; c <= c2; c++) this.fmtCellPut(r, c, null); }
   get(r, c) { const row = this.rows.get(r); return row ? row.get(c) : undefined; }
   set(r, c, v) { let row = this.rows.get(r); if (!row) this.rows.set(r, (row = new Map())); if (v === '' || v == null) row.delete(c); else row.set(c, v); }
   disp(r, c) {
@@ -99,10 +157,12 @@ class Sheet {
   // As Google Sheets does it by hand: rows from r down move, and so do named ranges below (or around) them.
   insertRowsBefore(r, n) {
     const next = new Map(); for (const [k, v] of this.rows) next.set(k >= r ? k + n : k, v); this.rows = next;
+    const nf = new Map(); for (const [k, v] of this.fmt) nf.set(k >= r ? k + n : k, v); this.fmt = nf;
     for (const x of this.ss.named.values()) if (x.sheet === this) { if (r <= x.r1) { x.r1 += n; x.r2 += n; } else if (r <= x.r2) x.r2 += n; }
   }
   deleteRows(r, n) {
     const next = new Map(); for (const [k, v] of this.rows) { if (k < r) next.set(k, v); else if (k >= r + n) next.set(k - n, v); } this.rows = next;
+    const nf = new Map(); for (const [k, v] of this.fmt) { if (k < r) nf.set(k, v); else if (k >= r + n) nf.set(k - n, v); } this.fmt = nf;
     for (const [name, x] of [...this.ss.named]) if (x.sheet === this) {
       const above = Math.max(0, Math.min(r + n - 1, x.r1 - 1) - r + 1), upTo = Math.max(0, Math.min(r + n - 1, x.r2) - r + 1);
       x.r1 -= above; x.r2 -= upTo;
@@ -119,23 +179,26 @@ class Sheet {
   // Hand edits as Google Sheets does them. A whole row (every column, its box code in BK too) moves or is copied; a part
   // of a row (A:G, or A:H) moves without the cells right of it.
   rowCopy(r) { return new Map(this.rows.get(r) || []); }
-  copyRow(from, to) { this.insertRowsBefore(to, 1); const src = from >= to ? from + 1 : from; this.rows.set(to, this.rowCopy(src)); }   // a copy inserted at `to`
+  copyRow(from, to) { this.insertRowsBefore(to, 1); const src = from >= to ? from + 1 : from; this.rows.set(to, this.rowCopy(src)); this.fmtPut(to, this.fmtCopy(src)); }   // a copy inserted at `to`
   moveRow(from, to) {                                  // drag a whole row: it lands so that it is row `to` afterwards
-    const r = this.rowCopy(from); this.deleteRows(from, 1); this.insertRowsBefore(to, 1); this.rows.set(to, r);
+    const r = this.rowCopy(from), f = this.fmtCopy(from); this.deleteRows(from, 1); this.insertRowsBefore(to, 1); this.rows.set(to, r); this.fmtPut(to, f);
   }
-  cutRow(from, to) { this.rows.set(to, this.rowCopy(from)); this.rows.set(from, new Map()); }   // cut a whole row, paste it on row `to`
+  cutRow(from, to) { this.rows.set(to, this.rowCopy(from)); this.fmtPut(to, this.fmtCopy(from)); this.rows.set(from, new Map()); this.fmt.delete(from); }   // cut a whole row, paste it on row `to`
   cutCells(from, to, c1 = 1, c2 = 7) {                 // cut A:G (by default) and paste them on row `to`: BK stays behind
-    for (let c = c1; c <= c2; c++) { this.set(to, c, this.get(from, c)); this.set(from, c, ''); }
+    for (let c = c1; c <= c2; c++) { this.set(to, c, this.get(from, c)); this.set(from, c, ''); this.fmtCellPut(to, c, this.fmtCell(from, c)); this.fmtCellPut(from, c, null); }
   }
-  clearCells(r, c1 = 1, c2 = 7) { for (let c = c1; c <= c2; c++) this.set(r, c, ''); }
+  copyCells(from, to, c1 = 1, c2 = 7) {                // copy cells c1..c2 (values and formats) onto row `to`: the source keeps them
+    for (let c = c1; c <= c2; c++) { this.set(to, c, this.get(from, c)); this.fmtCellPut(to, c, this.fmtCell(from, c)); }
+  }
+  clearCells(r, c1 = 1, c2 = 7) { for (let c = c1; c <= c2; c++) this.set(r, c, ''); }   // clear contents: formats and notes stay
   // Sort rows r1..r2 by key(row8 shown) — every column (a whole-sheet sort) or only columns 1..cols (A:H selected).
   sortRows(r1, r2, key, cols) {
-    const rs = []; for (let r = r1; r <= r2; r++) rs.push({ r, k: key(this.row(r)), m: this.rowCopy(r) });
+    const rs = []; for (let r = r1; r <= r2; r++) rs.push({ r, k: key(this.row(r)), m: this.rowCopy(r), f: this.fmtCopy(r) });
     rs.sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : a.r - b.r));
     rs.forEach((x, i) => {
       const at = r1 + i;
-      if (!cols) { this.rows.set(at, x.m); return; }
-      for (let c = 1; c <= cols; c++) this.set(at, c, x.m.get(c));
+      if (!cols) { this.rows.set(at, x.m); this.fmtPut(at, x.f); return; }
+      for (let c = 1; c <= cols; c++) { this.set(at, c, x.m.get(c)); this.fmtCellPut(at, c, x.f.get(c) || null); }
     });
   }
   id(r) { const v = this.get(r, 63); return v == null ? '' : String(v); }
@@ -229,9 +292,10 @@ function loadBackend({ file = path.join(process.env.REPO || require('path').reso
     const who = requestDevice(store, body, be.version), rowLog = store.get('ROWLOG');
     const audit = {
       idCol: +store.get('ID_COL') || 63, photoCol: +store.get('PHOTO_COL') || 48,
-      writes: [], extraCodes: new Set(), repairs: new Map(),
+      writes: [], fmtWrites: [], extraCodes: new Set(), repairs: new Map(),
     };
     active.writeAudit = audit;
+    be.lastAudit = audit;                               // (a test can count every write of the last request)
     let out;
     try { out = raw(body); }
     finally { active.writeAudit = previous; }
@@ -307,7 +371,7 @@ function checkInvariant(ss, body, out, who, audit) {
   }
   for (const w of writes) {
     const at = 'row ' + w.row + ' of ' + w.sheet;
-    if (w.row < 2 || w.sheet !== who.tab || (/^(photosId|updateId|claim)$/.test(op) && body.tab !== who.tab)) {
+    if (w.row < 2 || w.sheet !== who.tab || (/^(photosId|updateId|claim|hold)$/.test(op) && body.tab !== who.tab)) {
       reason.push(`${op}: ${at} is outside the request's log or rows`);
       continue;
     }
@@ -352,6 +416,24 @@ function checkInvariant(ss, body, out, who, audit) {
       if (atCode && !before && p && after === p.stamp && after === stampOf(p.id, who.id)) continue;
     }
     reason.push(`${op}: ${at} changed columns ${w.columns.map(colName).join(', ')} outside the write allowed for this answer`);
+  }
+  // Holds (SPEC-HOLD 7.1). Backgrounds and notes are written only by a hold (the one row carrying its code, or the row a
+  // release cleaned) and by a hold ending: on a row whose code this same request took off (a lift), or on a row with no
+  // code whose A note has a HELD line (a cleared held row). Notes only in column A, backgrounds only left of the code.
+  if (op === 'hold' && writes.length) reason.push(`hold: wrote cell values (rows ${[...new Set(writes.map(w => w.row))].join(', ')})`);
+  for (const f of audit.fmtWrites || []) {
+    const at = `${f.kind === 'bg' ? 'colors' : 'notes'} of row ${f.row} of ${f.sheet}`;
+    if (f.row < 2 || f.sheet !== who.tab || (op === 'hold' && body.tab !== who.tab)) { reason.push(`${op}: changed ${at}, outside the request's log`); continue; }
+    if (f.kind === 'note' ? f.c1 !== 1 || f.c2 !== 1 : f.c1 < 1 || f.c2 > idCol - 1) { reason.push(`${op}: changed ${at} in columns ${colName(f.c1)}–${colName(f.c2)}`); continue; }
+    if (op === 'hold') {
+      const raced = audit.loggedMove && out.code === 'MOVED';
+      const own = sh && codeAt(sh.rowCopy(f.row), idCol) === body.stamp && (out.error ? true : +out.row === f.row);
+      if (!raced && !own && !(+out.cleaned === f.row)) reason.push(`hold: changed ${at}, not the held box's row`);
+      continue;
+    }
+    const lifted = writes.some(w => w.sheet === f.sheet && w.row === f.row && w.columns.includes(idCol) && codes(w.before) && !codes(w.after));
+    const cleared = !f.code && /(^|\n)HELD /.test(f.note);
+    if (!lifted && !cleared) reason.push(`${op}: changed colors or notes of row ${f.row}`);
   }
   for (const code of extraCodes) if (codeCopies(ss, idCol, code) > 1) reason.push(`${op}: put box code ${code} on more than one row`);
   if (sh && !out.error && (op === 'photosId' || op === 'updateId') && codeAt(sh.rowCopy(out.row), idCol) !== body.stamp)

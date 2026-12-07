@@ -45,6 +45,22 @@ const MSGS = ['', '✓ Sent #3, #4 → rows 120, 121', 'Updated 2 rows · 1 need
         else check(Math.abs(r.send.w - first.send.w) < 1 && Math.abs(r.cam.w - first.cam.w) < 1 && Math.abs(r.send.h - first.send.h) < 1, `${at}: Send/PHONE CAMERA changed size (${Math.round(first.send.w)}→${Math.round(r.send.w)} wide)`);
       }
     }
+    // SPEC-HOLD 3.8: the bar's "holds" mode at 320 px: its text is shown in full on the bar's first line, beside PHONE
+    // CAMERA, and nothing scrolls sideways
+    await t.page.setViewportSize({ width: 320, height: 915 });
+    await t.ev(`(() => { barMsg(''); document.querySelector('#watchMsg').hidden = true;
+      S.boxes.set('heldbar', { id: 'heldbar', seq: 1, day: TODAY(), createdAt: Date.now(), status: 'sent', ok: true, imported: true, noTotals: false, sheetRow: 120, sentCells: ['HELD BAR', '', '1', '1', 'UPS', 'NO INVOICE', 'ITEM'],
+        row: { customer: 'HELD BAR', tracking: '', pieces: 1, weight: '1', shipper: 'UPS', invoice: false, contents: 'ITEM' }, note: '', photos: [], proof: [], flags: [], badges: [], edited: {},
+        onHold: { k: 'k1test0001', why: ['Damaged'], txt: '', at: Date.now(), tap: Date.now(), by: 'this phone', also: [], due: 'hold', err: 'No connection', errAt: Date.now(), fails: 4 } });
+      render(); return 1; })()`);
+    await t.page.waitForTimeout(80);
+    const hb = await t.page.evaluate(() => {
+      const e = document.querySelector('#sendBtn'), c = document.querySelector('#phoneCamBtn'), b = e.getBoundingClientRect(), k = c.getBoundingClientRect();
+      return { text: e.textContent.trim(), y: b.y, camY: k.y, r: k.right, clipped: e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1, sw: document.documentElement.scrollWidth, vw: document.documentElement.clientWidth };
+    });
+    check(hb.text === '1 hold not in the sheet yet — tap to see', 'holds mode text: ' + hb.text);
+    check(hb.y === hb.camY && hb.r <= hb.vw + 0.5 && !hb.clipped, `holds mode at 320px not on the bar's first line in full: ${JSON.stringify(hb)}`);
+    check(hb.sw <= hb.vw, `holds mode at 320px: the page scrolls sideways (${hb.sw} > ${hb.vw})`);
     check(!t.errs.length, 'page errors ' + JSON.stringify(t.errs));
   } catch (e) { fails.push('exception ' + String(e.message).split('\n')[0]); }
   finally { await t.close(); }

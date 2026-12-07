@@ -20,9 +20,13 @@ try {
   const a = be.call({ op: 'append', checkDupes: true, cv: 39, rows: [{ id: 'minebox01', day, cells: A }, { id: 'minebox02', day, cells: B }] }).placed;
   be.call({ op: 'append', token: other.token, checkDupes: true, cv: 39, rows: [{ id: 'otherbox1', day, cells: ['MARY JONES', '1Z0000000000000B01', '1', '7', 'UPS', 'NO INVOICE', 'HATS (1 TOTAL)'] }] });
   const [x, w] = a;
+  // SPEC-HOLD 7.4: box x's row is held (solid red, a HELD note): the sheet checks change no color or note either
+  const held = be.call({ op: 'hold', mode: 'hold', stamp: x.stamp, tab: TAB, key: 'readonlyheld01', tap: Date.now(), expect: sh.row(x.row).slice(0, 7), why: ['Damaged'], text: '' });
+  if (!held.ok || sh.bg(x.row, 1) !== '#ff0000' || !/HELD /.test(sh.note(x.row, 1))) throw new Error('setup: hold ' + JSON.stringify(held));
   const keep = sh.rowCopy(w.row);
   for (let c = 1; c <= 7; c++) sh.set(w.row, c, '');     // the office clears A:G of the vendor box's row (its code stays)
-  const dump = () => JSON.stringify([...be.ss.sheets].map(([name, s]) => [name, [...s.rows].filter(([, m]) => m.size).sort((p, q) => p[0] - q[0]).map(([r, m]) => [r, [...m].sort((p, q) => p[0] - q[0]).map(([c, v]) => [c, v instanceof Date ? 'D' + v.getTime() : v])])]));
+  const dump = () => JSON.stringify([...be.ss.sheets].map(([name, s]) => [name, [...s.rows].filter(([, m]) => m.size).sort((p, q) => p[0] - q[0]).map(([r, m]) => [r, [...m].sort((p, q) => p[0] - q[0]).map(([c, v]) => [c, v instanceof Date ? 'D' + v.getTime() : v])]),
+    [...s.fmt].filter(([, m]) => m.size).sort((p, q) => p[0] - q[0]).map(([r, m]) => [r, [...m].sort((p, q) => p[0] - q[0])])]));   // (backgrounds and notes too)
   const before = dump();
   const reads = [
     { op: 'ping' }, { op: 'dayRows', day }, { op: 'dayRows', day: G.daysAgo(1) }, { op: 'dayRows', day, token: other.token }, { op: 'dayRows', day, token: marcDev.token },

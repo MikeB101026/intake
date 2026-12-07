@@ -35,6 +35,13 @@ const { start } = require('./h.js');
     await t.page.locator('[data-status-filter="missing"]').click();
     await t.page.locator('[data-status-filter="reading"]').click();
     assert.deepStrictEqual(await t.page.locator('#boxes > .card').evaluateAll(els => els.map(x => x.dataset.id)), ['queued', 'unread']);
+    await t.page.locator('[data-status-filter="reading"]').click();
+    // SPEC-HOLD 4.3: the "held" chip shows only while a card of the day is held, and filters to the held cards
+    assert.strictEqual(await t.page.locator('[data-status-filter="onhold"]').count(), 0);
+    await t.ev(`(S.boxes.get('sent').onHold = { k: 'k1test0001', why: ['Damaged'], txt: '', at: Date.now(), by: 'this phone', also: [], painted: 1 }, render(), 1)`);
+    assert.deepStrictEqual(await t.page.locator('#dayChips button').allTextContents(), ['1 in sheet', '3 to check', '2 reading', '1 not in sheet', '1 held']);
+    await t.page.locator('[data-status-filter="onhold"]').click();
+    assert.deepStrictEqual(await t.page.locator('#boxes > .card').evaluateAll(els => els.map(x => x.dataset.id)), ['sent']);
     assert.deepStrictEqual(t.errs, []);
   } finally { await t.close(); }
   console.log('PASS v40_ui_day_filters');

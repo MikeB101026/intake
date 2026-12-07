@@ -32,6 +32,11 @@ const { start } = require('./h.js');
     const pairHeight = parseFloat(await t.page.locator('[data-id="ui-card"] .card-pair .btn').first().evaluate(el => getComputedStyle(el).minHeight));
     const moreHeight = parseFloat(await t.page.locator('[data-id="ui-card"] .card-more .btn').first().evaluate(el => getComputedStyle(el).minHeight));
     assert(primaryHeight >= 52); assert(pairHeight >= 48); assert(moreHeight >= 44);
+    // SPEC-HOLD 4.1: Hold box ends the MORE row (after Print 1/N…, before Undo update), as big as the card's other buttons
+    const moreRow = await t.page.locator('[data-id="ui-card"] .card-more .btn').allTextContents();
+    assert.deepStrictEqual(moreRow.map(s => s.trim()), ['Read again', 'No (TOTAL)', '+ Camera', 'Print 1/N…', 'Hold box']);
+    const holdHeight = await t.page.locator('[data-id="ui-card"] .card-more [data-act="hold"]').evaluate(el => el.getBoundingClientRect().height);
+    assert(holdHeight >= 48, 'Hold box is ' + holdHeight + ' px tall');
 
     await t.page.locator('[data-id="ui-card"] [data-act="totals"]').click();
     await t.page.waitForTimeout(80);

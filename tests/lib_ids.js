@@ -10,9 +10,10 @@ const MAIN = 'MAIN LOG (MBS)';
 const C = (name, trk, w = '4', what = 'THING') => [name, trk, '1', String(w), 'UPS', 'NO INVOICE', `${what} (1 TOTAL)`];
 // → { t, be, sh, ctl, v, day }. v: 11 | '11off' | 10. sep: the day's separator row (rows the app writes go below it).
 // device: the app runs as a linked device of that log ('' = the main log; T.dev = {id, token}) instead of the main code.
-async function open({ v = 11, props = {}, token, day = G.today(), sep = 99, port, device } = {}) {
+// src: another Code.gs to run instead of backend/Code.gs (e.g. G6.gitShow('7c4065d:backend/Code.gs'), before holds).
+async function open({ v = 11, props = {}, token, day = G.today(), sep = 99, port, device, src } = {}) {
   const base = Object.assign({ NEXT_ROW: String(sep + 1), LAST_SEP: JSON.stringify({ row: sep, day }) }, props);
-  const be = v === 10 ? G6.loadBackend({ src: G6.v10src(), props: base }) : G6.loadBackend({ props: Object.assign(v === 11 ? { ID_READY: '1' } : {}, base) });
+  const be = v === 10 ? G6.loadBackend({ src: G6.v10src(), props: base }) : G6.loadBackend({ src, props: Object.assign(v === 11 ? { ID_READY: '1' } : {}, base) });
   if (sep) G6.sepRow(be.sh, sep, day);
   const dev = device != null ? G6.device(be, device) : null;
   const ctl = {};
