@@ -3722,11 +3722,11 @@ function cardHtml(b) {
     ${vs === 'ready' && !S.busy && !phoneCardOn(b.id) ? '<button type="button" class="btn primary card-primary" data-act="send1">Send to sheet</button>' : ''}
     ${vs === 'check' || ((vs === 'sent' || vs === 'dirty') && b.flags.some(f => /^NOT IN CONTENTS — |^NOTE CHANGED AFTER THE CONTENTS/.test(f) || PHOTO_FLAG.test(f))) ? '<button type="button" class="btn tape card-primary" data-act="ok">Looks good</button>' : ''}
     ${vs === 'dirty' && (canWrite(b) || (idMode() && b.rowState === 'typed' && !(b.stateInfo || {}).why)) ? '<button type="button" class="btn tape card-primary" data-act="upd">Update sheet row</button>' : ''}
-    <div class="card-pair"><button type="button" class="btn" data-act="cam"${cardCamOff}>+ Camera</button><button type="button" class="btn" data-act="print" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>${S.printing.has(b.id) ? 'Printing…' : 'Print label'}</button></div>
+    <div class="card-pair"><button type="button" class="btn" data-act="phone-cam"${cardCamOff}>Phone camera</button><button type="button" class="btn" data-act="print" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>${S.printing.has(b.id) ? 'Printing…' : 'Print label'}</button></div>
     <div class="card-more"><div class="more-label">MORE</div><div class="row-actions">
     <button type="button" class="btn" data-act="reread" ${ph.length ? '' : 'disabled'}>Read again</button>
     <button type="button" class="btn" data-act="totals">${b.noTotals ? 'Add (TOTAL)' : 'No (TOTAL)'}</button>
-    <button type="button" class="btn" data-act="phone-cam"${cardCamOff}>Phone camera</button>
+    <button type="button" class="btn" data-act="cam"${cardCamOff}>+ Camera</button>
     <button type="button" class="btn" data-act="printn" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>Print 1/N…</button>
     ${b.undoUpdate && b.undoUpdate.until > Date.now() && canWrite(b) ? '<button type="button" class="btn" data-act="upd-undo">Undo update</button>' : ''}
     </div></div>

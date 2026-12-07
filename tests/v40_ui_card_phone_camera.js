@@ -87,10 +87,12 @@ const NAME = 'v40_ui_card_phone_camera';
       });
       return { width, scroll: document.documentElement.scrollWidth, boxes };
     });
-    // Owner, Dec 7 2026: Phone camera goes in the MORE row, right after No (TOTAL); + Camera stays with Print label.
+    // Owner, Dec 7 2026 (morning): swap the two cameras: Phone camera goes with Print label, + Camera goes in the MORE
+    // row right after No (TOTAL).
     const names = await card(ready).locator('.card-more .row-actions button').evaluateAll(bs => bs.map(b => b.dataset.act));
-    assert.equal(names[names.indexOf('totals') + 1], 'phone-cam', `Phone camera follows No (TOTAL) in MORE: ${names}`);
-    assert.deepEqual(await card(ready).locator('.card-pair button').evaluateAll(bs => bs.map(b => b.dataset.act)), ['cam', 'print']);
+    assert.equal(names[names.indexOf('totals') + 1], 'cam', `+ Camera follows No (TOTAL) in MORE: ${names}`);
+    assert.ok(!names.includes('phone-cam'), `Phone camera is not in MORE too: ${names}`);
+    assert.deepEqual(await card(ready).locator('.card-pair button').evaluateAll(bs => bs.map(b => b.dataset.act)), ['phone-cam', 'print']);
     assert.ok(layout.boxes.find(b => b.name === '+ Camera') && layout.boxes.find(b => b.name === 'Phone camera'), 'both camera buttons are on the card');
     for (const b of layout.boxes) assert.ok(b.left >= 0 && b.right <= layout.width + 1 && b.height >= 44 && b.fits, JSON.stringify(b));
     assert.equal(layout.scroll, layout.width, 'the cards fit at 320 px without sideways scroll');
