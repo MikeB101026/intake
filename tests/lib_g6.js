@@ -45,10 +45,11 @@ class Range {
     return this;
   }
   setNumberFormat() { return this; }
+  setFontSize(n) { this.grid((r, c) => this.sh.fonts.set(r + ',' + c, n)); return this; }
   protect() { const p = { setDescription() { return p; }, setWarningOnly() { return p; } }; this.sh.protected = true; return p; }
 }
 class Sheet {
-  constructor(name, ss) { this.name = name; this.ss = ss; this.rows = new Map(); this.reads = []; this.writes = []; this.maxCols = 63; }
+  constructor(name, ss) { this.name = name; this.ss = ss; this.rows = new Map(); this.reads = []; this.writes = []; this.maxCols = 63; this.fonts = new Map(); }
   get(r, c) { const row = this.rows.get(r); return row ? row.get(c) : undefined; }
   set(r, c, v) { let row = this.rows.get(r); if (!row) this.rows.set(r, (row = new Map())); if (v === '' || v == null) row.delete(c); else row.set(c, v); }
   disp(r, c) {

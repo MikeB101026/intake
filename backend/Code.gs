@@ -949,7 +949,7 @@ function sepRow_(sh, L, day, stop, tab) {
     sh.getRange(r, idCol_()).setValue('');
     codesCheck_(sh, tab, ids0, [r], x => x === had, a => rowsWith_(a, had).length < n0);   // (one row fewer: a copy stays)
   }
-  sh.getRange(r, 2).setNumberFormat('d mmm yyyy');
+  sh.getRange(r, 2).setNumberFormat('d mmm yyyy').setFontSize(41);   // the date as big as the office's own separators
   sh.getRange(r, 8).setNumberFormat('d mmm yyyy');
   return r;
 }
