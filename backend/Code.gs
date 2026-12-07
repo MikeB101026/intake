@@ -702,7 +702,7 @@ function locate_(req, who) {
 }
 
 /** photosId {stamp, tab, row (a hint for messages only), expect: A–G accepted, photos: [{label, photoId, name, b64}], keep:
- *  [{id, label}] (Drive files the box has already), drop: [driveId]}: the photos go to Drive (one already there by its name
+ *  [{id, label}] (Drive files the box has already), drop: [driveId], dropNames: [name] (lost upload answers): the photos go to Drive (one already there by its name
  *  is reused, so a retry makes no new file), then their links go into the row that carries the stamp, found inside the
  *  lock right before the write, beside the links already there. → {ok, row, saved, links, dropped, missing, linkIds}. */
 function photosId_(req, who) {
@@ -711,6 +711,7 @@ function photosId_(req, who) {
   const photos = Array.isArray(req.photos) ? req.photos : [];
   const keep = (Array.isArray(req.keep) ? req.keep : []).filter(k => k && /^[\w-]{10,}$/.test(String(k.id)));
   const drop = (Array.isArray(req.drop) ? req.drop : []).map(String).filter(id => /^[\w-]{10,}$/.test(id));
+  const dropNames = [...new Set((Array.isArray(req.dropNames) ? req.dropNames : []).map(String).filter(name => /^intake [\w-]+ [\w-]+\.jpg$/.test(name)))];
   oneRow_(sh, tab, stamp);                             // no row, or two: nothing is uploaded
   const folderId = prop('PHOTO_FOLDER_ID'), folder = DriveApp.getFolderById(folderId);
   const saved = photos.map(p => {
@@ -730,7 +731,12 @@ function photosId_(req, who) {
       if (inFolder && !f.isTrashed()) kept.push({ label: String(k.label || ''), id: f.getId(), url: f.getUrl() }); else missing.push(String(k.id));
     } catch (e) { missing.push(String(k.id)); }
   });
-  const links = kept.concat(saved).slice(0, 15), col = idCfg_().photo;
+  const col = idCfg_().photo, dropping = new Set(drop);
+  for (const name of dropNames) {
+    const found = folder.getFilesByName(name);
+    while (found.hasNext()) dropping.add(found.next().getId());
+  }
+  const links = kept.concat(saved).filter(l => !dropping.has(l.id)).slice(0, 15);
   return withLock_(() => {
     const R = oneRow_(sh, tab, stamp), live = sh.getRange(R, 1, 1, 8).getDisplayValues()[0];
     if (empty_(live, tab)) refuse_('CLEARED', 'Row ' + R + ', which carries this box’s code, was emptied in the sheet. Nothing was written.', { row: R });
@@ -739,10 +745,11 @@ function photosId_(req, who) {
     // A cell with a plain value (typed or pasted by hand) stays taken and is never written: only formulas are links,
     // and only the cells that change are written.
     const cells = formulas.slice(), taken = i => !!cells[i] || (!formulas[i] && values[i] !== '' && values[i] != null), changed = new Set();
-    for (let i = 0; i < 15; i++) if (formulas[i] && drop.some(id => formulas[i].includes('/d/' + id))) { cells[i] = ''; changed.add(i); }
+    const linkId = f => (picsIn_([f])[0] || {}).id;
+    for (let i = 0; i < 15; i++) if (dropping.has(linkId(formulas[i]))) { cells[i] = ''; changed.add(i); }
     let slot = 0;
     for (const l of links) {
-      if (cells.some(f => String(f).includes('/d/' + l.id))) continue;
+      if (cells.some(f => linkId(f) === l.id)) continue;
       while (slot < 15 && taken(slot)) slot++;
       if (slot < 15) { cells[slot] = '=HYPERLINK("' + l.url + '","' + l.label + '")'; changed.add(slot++); }
     }
@@ -750,7 +757,7 @@ function photosId_(req, who) {
     SpreadsheetApp.flush();
     moved_(sh, R, stamp, 'written');
     const linkIds = picsIn_(sh.getRange(R, col, 1, 15).getFormulas()[0]).map(p => p.id);
-    return { ok: true, row: R, saved, links, dropped: drop, missing, linkIds };
+    return { ok: true, row: R, saved, links, dropped: [...dropping], missing, linkIds, ...(dropNames.length ? { droppedNames: dropNames } : {}) };
   });
 }
 

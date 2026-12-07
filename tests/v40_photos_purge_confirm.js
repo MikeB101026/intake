@@ -1,19 +1,21 @@
-const { start } = require('./h.js');
+const I = require('./lib_ids.js');
 (async () => {
-  const t = await start({ linked: false }); let ok = true;
+  const T = await I.open(), { t } = T; let ok = true;
   try {
-    await t.page.waitForTimeout(250);
+    const code = 'purgebox1.0d6e', drive = 'DRIVE1xxxxxxxxxxxxxxxx';
+    I.G6.boxRow(T.sh, 100, T.day, ['TEST', 'TBA123456789012', '1', '', '', 'NO INVOICE', ''], [{ id: drive, label: 'LABEL 1' }]);
+    T.sh.set(100, 63, code);
     await t.ev(`(async () => {
       const c = document.createElement('canvas'); c.width = 8; c.height = 8; c.getContext('2d').fillRect(0,0,8,8);
       const blob = await new Promise(r => c.toBlob(r, 'image/jpeg'));
       // (box codes: a photo leaves only from a box bound by its code, all its photos saved — Drive answered this one and
       // its row links it — and a box with a photo still to save keeps everything)
       const row = { customer: 'TEST', tracking: 'TBA123456789012', pieces: 1, weight: '', shipper: '', invoice: false, contents: '' };
-      const b = { id: 'purge-box', day: TODAY(), seq: 1, createdAt: Date.now() - 8 * 86400000, photos: [], status: 'sent', row, proof: [], flags: [], badges: [], edited: {}, sheetRow: 9, photosLinked: false, noTotals: false };
+      const b = { id: 'purge-box', day: TODAY(), seq: 1, createdAt: Date.now() - 8 * 86400000, photos: [], status: 'sent', row, proof: [], flags: [], badges: [], edited: {}, sheetRow: 100, photosLinked: false, noTotals: false };
       const k = { id: 'keep-box', day: TODAY(), seq: 2, createdAt: Date.now() - 8 * 86400000, photos: [], status: 'sent', row: Object.assign({}, row, { tracking: 'TBA123456789013' }), proof: [], flags: [], badges: [], edited: {}, sheetRow: 10, photosLinked: false, noTotals: false };
       await saveBox(b); await saveBox(k);
-      await attachToBox(b.id, [{ id:'saved-photo', t:Date.now(), blob, box:b.id, kind:'label', src:'camera', driveId:'drive-1' }]);
-      await patchBox(b.id, x => Object.assign(x, { rid: 'purgebox1.0d6e', rowState: 'ok', tab: 'T', photosLinked: true, savedIds: ['drive-1'], rowLinkIds: ['drive-1'] }));
+      await attachToBox(b.id, [{ id:'saved-photo', t:Date.now(), blob, box:b.id, kind:'label', src:'camera', driveId: ${JSON.stringify(drive)} }]);
+      await patchBox(b.id, x => Object.assign(x, { rid: ${JSON.stringify(code)}, rowState: 'ok', tab: 'MAIN LOG (MBS)', accepted: cells(x).slice(0, 7), photosLinked: true, savedIds: [${JSON.stringify(drive)}], rowLinkIds: [${JSON.stringify(drive)}] }));
       await attachToBox(k.id, [{ id:'local-photo', t:Date.now()+1, blob, box:k.id, kind:'item', src:'camera' }]);
       await patchBox(k.id, x => Object.assign(x, { rid: 'keepbox1.0d6e', rowState: 'ok', tab: 'T' }));
     })()`);
