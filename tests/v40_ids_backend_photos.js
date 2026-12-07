@@ -92,9 +92,7 @@ try {
   const now = where(S.stamp)[0];
   sh.set(now, 2, '1Z0000000000000S01');
   be.ss.beforeWrite = () => sh.insertRowsBefore(now, 1);
-  be.invariant = false;                                  // (the write lands one row off: that is what MOVED says)
   r = save(S.stamp, expS, { photos: [ph('INSIDE 7', 'ph')] });
-  be.invariant = true;
   if (r.code !== 'MOVED' || r.row !== now || !/MOVED boxstrong\.\w{4} /.test(be.props.get('ROWLOG') || '')) fail('MOVED was not said and logged: ' + JSON.stringify(r) + ' ' + be.props.get('ROWLOG'));
 
   // updateId: success, CHANGED, CHECK, a repeated tracking refused, MOVED, NO_ROW
@@ -111,9 +109,7 @@ try {
   r = upd(Object.assign(cur(), { 1: '1Z0000000000000R01' }), cur());
   if (!r.error || !r.dupes || sh.row(S2)[1] !== '1Z0000000000000S01') fail('a repeated tracking was not refused: ' + JSON.stringify(r));
   be.ss.beforeWrite = () => sh.deleteRows(S2 - 1, 1);
-  be.invariant = false;
   r = upd(Object.assign(cur(), { 3: '17' }), cur());
-  be.invariant = true;
   if (r.code !== 'MOVED') fail('updateId MOVED was not said: ' + JSON.stringify(r));
   sh.deleteRows(where(S.stamp)[0], 1);
   r = upd(C('STRONG', '1Z0000000000000S01'), C('STRONG', '1Z0000000000000S01'));

@@ -11,7 +11,7 @@ const pid = code.slice(code.indexOf('function photosId_'), code.indexOf('functio
 assert(pid.includes('folder.getFilesByName(name)') && pid.includes('!candidate.isTrashed()') && pid.indexOf('withLock_(') > pid.indexOf('folder.createFile(') && pid.lastIndexOf('oneRow_(') > pid.indexOf('withLock_('), 'photosId: reuse by name, the row found by its code inside the lock');
 
 const app = fs.readFileSync(require('path').resolve(__dirname, '..', 'index.html'), 'utf8');
-assert(app.includes('photoId: p.id') && app.includes('intake ${b.id} ${p.id}.jpg'), 'Drive names must use each photo id');
+assert(app.includes('intake ${boxId} ${photoId}.jpg') && app.includes('photoId: p.id, name: photoFileName(b.id, p.id)') && app.includes('photoFileName(b.id, p.id)])'), 'uploads and removals must share a Drive name based on the photo id');
 const saved = app.slice(app.indexOf('function driveSavedIds'), app.indexOf('function purgeCandidates'));
 assert(!saved.includes('savedIds.length') && !saved.includes('legacySavedCount'), 'purge may only trust exact Drive confirmations');
 assert(app.includes('markLegacy(b); b.linkedBv = S.bv') && app.includes('x.legacyPhotoLinks = true'), 'legacy linked boxes must be noted at boot without becoming purgeable (behaviour: v40_photos_legacy_boot, r_R25)');

@@ -515,12 +515,13 @@ function lastSep_(vals, from) {
   for (let i = vals.length - 1; i >= 0; i--) { const d = dayOf_(vals[i][0]); if (d) return { row: from + i, day: d }; }
   return null;
 }
-/** First of n rows in a row from `row` down with A–G empty (H often holds a pre-filled date, which is fine to overwrite).
- *  Skips anything filled, such as a row typed without a tracking number; never writes over it. */
+/** First of n consecutive rows with free A–G and no photo formulas. An old link can belong to a delivery the office
+ *  intends to restore. Leave it there; clearing it separately by row number can hit a live row moved by hand. */
 function nextFree_(sh, row, n, stop, tab) {
   while (row + n - 1 <= stop) {
     let hit = -1;
-    sh.getRange(row, 1, n, 7).getDisplayValues().forEach((r, i) => { if (!freeRow_(r, tab)) hit = i; });
+    sh.getRange(row, idCfg_().photo, n, 15).getFormulas().forEach((r, i) => { if (r.some(Boolean)) hit = i; });
+    if (hit < 0) sh.getRange(row, 1, n, 7).getDisplayValues().forEach((r, i) => { if (!freeRow_(r, tab)) hit = i; });
     if (hit < 0) return row;
     row += hit + 1;
   }
@@ -702,7 +703,7 @@ function locate_(req, who) {
 }
 
 /** photosId {stamp, tab, row (a hint for messages only), expect: A–G accepted, photos: [{label, photoId, name, b64}], keep:
- *  [{id, label}] (Drive files the box has already), drop: [driveId]}: the photos go to Drive (one already there by its name
+ *  [{id, label}] (Drive files the box has already), drop: [driveId], dropNames: [name] (lost upload answers): the photos go to Drive (one already there by its name
  *  is reused, so a retry makes no new file), then their links go into the row that carries the stamp, found inside the
  *  lock right before the write, beside the links already there. → {ok, row, saved, links, dropped, missing, linkIds}. */
 function photosId_(req, who) {
@@ -711,6 +712,7 @@ function photosId_(req, who) {
   const photos = Array.isArray(req.photos) ? req.photos : [];
   const keep = (Array.isArray(req.keep) ? req.keep : []).filter(k => k && /^[\w-]{10,}$/.test(String(k.id)));
   const drop = (Array.isArray(req.drop) ? req.drop : []).map(String).filter(id => /^[\w-]{10,}$/.test(id));
+  const dropNames = [...new Set((Array.isArray(req.dropNames) ? req.dropNames : []).map(String).filter(name => /^intake [\w-]+ [\w-]+\.jpg$/.test(name)))];
   oneRow_(sh, tab, stamp);                             // no row, or two: nothing is uploaded
   const folderId = prop('PHOTO_FOLDER_ID'), folder = DriveApp.getFolderById(folderId);
   const saved = photos.map(p => {
@@ -730,7 +732,12 @@ function photosId_(req, who) {
       if (inFolder && !f.isTrashed()) kept.push({ label: String(k.label || ''), id: f.getId(), url: f.getUrl() }); else missing.push(String(k.id));
     } catch (e) { missing.push(String(k.id)); }
   });
-  const links = kept.concat(saved).slice(0, 15), col = idCfg_().photo;
+  const col = idCfg_().photo, dropping = new Set(drop);
+  for (const name of dropNames) {
+    const found = folder.getFilesByName(name);
+    while (found.hasNext()) dropping.add(found.next().getId());
+  }
+  const links = kept.concat(saved).filter(l => !dropping.has(l.id)).slice(0, 15);
   return withLock_(() => {
     const R = oneRow_(sh, tab, stamp), live = sh.getRange(R, 1, 1, 8).getDisplayValues()[0];
     if (empty_(live, tab)) refuse_('CLEARED', 'Row ' + R + ', which carries this box’s code, was emptied in the sheet. Nothing was written.', { row: R });
@@ -739,10 +746,11 @@ function photosId_(req, who) {
     // A cell with a plain value (typed or pasted by hand) stays taken and is never written: only formulas are links,
     // and only the cells that change are written.
     const cells = formulas.slice(), taken = i => !!cells[i] || (!formulas[i] && values[i] !== '' && values[i] != null), changed = new Set();
-    for (let i = 0; i < 15; i++) if (formulas[i] && drop.some(id => formulas[i].includes('/d/' + id))) { cells[i] = ''; changed.add(i); }
+    const linkId = f => (picsIn_([f])[0] || {}).id;
+    for (let i = 0; i < 15; i++) if (dropping.has(linkId(formulas[i]))) { cells[i] = ''; changed.add(i); }
     let slot = 0;
     for (const l of links) {
-      if (cells.some(f => String(f).includes('/d/' + l.id))) continue;
+      if (cells.some(f => linkId(f) === l.id)) continue;
       while (slot < 15 && taken(slot)) slot++;
       if (slot < 15) { cells[slot] = '=HYPERLINK("' + l.url + '","' + l.label + '")'; changed.add(slot++); }
     }
@@ -750,7 +758,7 @@ function photosId_(req, who) {
     SpreadsheetApp.flush();
     moved_(sh, R, stamp, 'written');
     const linkIds = picsIn_(sh.getRange(R, col, 1, 15).getFormulas()[0]).map(p => p.id);
-    return { ok: true, row: R, saved, links, dropped: drop, missing, linkIds };
+    return { ok: true, row: R, saved, links, dropped: [...dropping], missing, linkIds, ...(dropNames.length ? { droppedNames: dropNames } : {}) };
   });
 }
 
@@ -1021,42 +1029,45 @@ function appendRows_(rows, checkDupes, who, cv) {
         return [caps_(c[0]), String(c[1] || ''), pcs, wt, caps_(c[4]), c[5], String(c[6] || ''), dateOf_(day)];
       }), w7 = vals.map(v => v.slice(0, 7).map(x => String(x == null ? '' : x)));
       const stamps = group.map(g => BOXID_RE_.test(String(g.id || '')) ? stampOf_(String(g.id), who) : '');   // (codes: each row its box's)
-      let near = null;
+      let near = null, wroteCells = false;
       if (idsOn) {
         // A send cut off part-way (an error, or a row inserted or deleted by hand while it was written) leaves a mark
         // (pend: the row it was writing, and what): its retry is written when nothing of it reached the sheet, and gets
         // its row back when that row holds exactly what was written there and no code (againIds_), never a second row.
         const pend = {};
-        group.forEach((g, i) => { pend['sent:' + g.id] = JSON.stringify({ tab, row: L + 1 + i, pend: true, w: w7[i] }); });
+        group.forEach((g, i) => { pend['sent:' + g.id] = JSON.stringify({ tab, row: L + 1 + i, pend: true, day: g.day, w: w7[i] }); });
         c.putAll(pend, 21600);
       }
       try {
-        if (idsOn) near = cutStart_(sh, L, k, stamps);
-        // A row taken as free may still hold the photo links of a box emptied out of it by hand (A–G cleared): they are
-        // not this box's, as its old code is not. With box codes off too (v11 before setup(): the round-7 build's saves
-        // add their links beside the row's). Only formulas are links; a value typed there by hand stays.
-        const pc = idCfg_().photo;
-        sh.getRange(L + 1, pc, k, 15).getFormulas().forEach((f, i) => f.forEach((x, j) => { if (x) sh.getRange(L + 1 + i, pc + j).setValue(''); }));
+        if (idsOn) {
+          near = cutStart_(sh, L, k, stamps);
+          if (near.cells.slice(L + 1 - near.from, L + 1 - near.from + k).some(r => !freeRow_(r, tab)))
+            throw new Error('The sheet changed while finding empty rows for this send. Try again.');
+        }
         sh.getRange(L + 1, 2, k, 1).setNumberFormat('@');
         sh.getRange(L + 1, 1, k, 8).setValues(vals);
+        wroteCells = true;
         sh.getRange(L + 1, 8, k, 1).setNumberFormat('d mmm yyyy');
         if (idsOn) sh.getRange(L + 1, idCol_(), k, 1).setValues(stamps.map(x => [x]));
         SpreadsheetApp.flush();
       } catch (e) {
         // An error while they were written (a Sheets error): each box's mark is set from what of it reached the sheet
         // (none: no mark, its retry writes it). The mark stays as it is if the sheet can't be read now either.
-        if (idsOn) try { pendCut_(sh, tab, c, L, group, stamps, w7, null, false); } catch (e2) {}
+        if (idsOn) try {
+          if (near) pendCut_(sh, tab, c, near, group, stamps, w7, null, wroteCells);
+          else c.removeAll(group.map(g => 'sent:' + g.id));
+        } catch (e2) {}
         throw e;
       }
-      const back = sh.getRange(L + 1, 1, k, 7).getDisplayValues(), backIds = idsOn ? sh.getRange(L + 1, idCol_(), k, 1).getValues() : [];
-      const bad = group.findIndex((g, i) => caps_(back[i][0]) !== caps_(g.cells[0]) || alnum_(back[i][1]) !== alnum_(g.cells[1]) || (idsOn && String(backIds[i][0] == null ? '' : backIds[i][0]).trim() !== stamps[i]));
+      const back = sh.getRange(L + 1, 1, k, 8).getDisplayValues(), backIds = idsOn ? sh.getRange(L + 1, idCol_(), k, 1).getValues() : [];
+      const bad = group.findIndex((g, i) => !writtenBox_(back[i], w7[i], g.day) || (idsOn && String(backIds[i][0] == null ? '' : backIds[i][0]).trim() !== stamps[i]));
       if (bad >= 0) {
         if (idsOn) cutOff_(sh, tab, c, near, group, stamps, w7);
         throw new Error('Sheet row ' + (L + 1 + bad) + ' didn’t read back as written. Check the sheet.');
       }
       group.forEach((g, i) => {
         placed.push(idsOn && stamps[i] ? { id: g.id, row: L + 1 + i, stamp: stamps[i] } : { id: g.id, row: L + 1 + i });
-        fps[g.id] = back[i].join('\u0001'); rqs[g.id] = JSON.stringify(g.cells);
+        fps[g.id] = back[i].slice(0, 7).join('\u0001'); rqs[g.id] = JSON.stringify(g.cells);
       });
       L += k;
       if (newer) { L = sepRow_(sh, L, newer, stop, tab); sep = { row: L, day: newer }; }
@@ -1079,12 +1090,14 @@ function idsAnswer_(gone, twoRows, elsewhere) {
 }
 /** appendRows_, box codes: the code column around the rows about to be written (L+1 … L+k), read just before, with
  *  those rows' codes as they will be. A row inserted or deleted by hand while they are written: cutOff_ puts it right. */
-const CUT_NEAR_ = 20, BLANK7_ = ['', '', '', '', '', '', ''];   // (a row past the sheet's last: nothing in it)
+const CUT_NEAR_ = 20;
+const writtenBox_ = (row, cells, day) => !!row && dayOf_(row[7]) === day && exact_(row, cells);
 function cutStart_(sh, L, k, stamps) {
   const from = Math.max(2, L + 1 - CUT_NEAR_), to = Math.min(L + k + CUT_NEAR_, sh.getMaxRows());
   const ids = sh.getRange(from, idCol_(), to - from + 1, 1).getValues().map(r => String(r[0] == null ? '' : r[0]).trim());
   stamps.forEach((s, i) => { ids[L + 1 + i - from] = s; });
-  return { L, k, from, ids };
+  const cells = sh.getRange(from, 1, to - from + 1, 8).getDisplayValues();
+  return { L, k, from, ids, cells };
 }
 /** appendRows_, box codes: the rows just written didn't read back as written, so a row was inserted or deleted by hand
  *  meanwhile. It moved them by d rows: the one count (within CUT_NEAR_) that puts every box's cells on a row holding
@@ -1095,52 +1108,47 @@ function cutStart_(sh, L, k, stamps) {
  *  ROWLOG line says where. */
 function cutOff_(sh, tab, c, near, group, stamps, w7) {
   const col = idCol_(), D = CUT_NEAR_, L = near.L, k = near.k, top = near.from, max = sh.getMaxRows();
-  const cells = sh.getRange(top, 1, Math.min(L + k + D, max) - top + 1, 7).getDisplayValues(), at = n => cells[n - top] || BLANK7_;
+  const cells = sh.getRange(top, 1, Math.min(L + k + D, max) - top + 1, 8).getDisplayValues();
+  const holds = (r, i) => writtenBox_(cells[r - top], w7[i], group[i].day);
   const fits = [];
-  for (let d = -D; d <= D; d++) if (group.every((g, i) => L + 1 + i + d >= top && exact_(at(L + 1 + i + d), w7[i]))) fits.push(d);
+  for (let d = -D; d <= D; d++) if (group.every((g, i) => holds(L + 1 + i + d, i))) fits.push(d);
   const d = fits.length === 1 ? fits[0] : 0, live = readIds_(sh, tab);
   for (let n = L + 1; n <= L + k; n++) {
     const cur = idAt_(sh, n), i = stamps.indexOf(cur);
-    if (!cur || i < 0 || exact_(at(n), w7[i])) continue;           // (not this send's code, or on its box's row)
+    if (!cur || i < 0 || holds(n, i)) continue;                    // (not this send's code, or on its box's row)
     let want = d ? near.ids[n - d - top] || '' : '';
     if (want && stamps.indexOf(want) < 0 && live.indexOf(want) >= 0) want = '';   // (still on its own row: not this one's)
     const j = want ? stamps.indexOf(want) : -1;
-    sh.getRange(n, col).setValue(j < 0 || exact_(at(n), w7[j]) ? want : '');
+    sh.getRange(n, col).setValue(j < 0 || holds(n, j) ? want : '');
   }
   SpreadsheetApp.flush();
-  pendCut_(sh, tab, c, L, group, stamps, w7, fits.length === 1 ? fits[0] : null, true);
+  pendCut_(sh, tab, c, near, group, stamps, w7, fits.length === 1 ? fits[0] : null, true);
   rowLog_('MOVED ' + stamps.filter(Boolean).join(',') + ' ' + (L + 1) + (k > 1 ? '-' + (L + k) : '') + ' ' + nowText_() + ' (append' + (d ? ', rows moved ' + d : '') + ')');
 }
-/** appendRows_, box codes: this group's send was cut off part-way (an error while it was written: wrote false; or rows
- *  that didn't read back: wrote true). Each box's pend mark is set from what of it is in the sheet now, CUT_NEAR_ rows
- *  around its row R. Its row: R + d (d: the rows' shift, when cutOff_ knows it); otherwise R if R holds exactly its
- *  cells, else the one row near that does (none, or two such rows: not known).
- *   - Its row holds exactly its cells, with no code or its own: the mark points there (its retry gets that row back).
- *   - Nothing of it near (no row with exactly its cells, none with its code) and the send failed before its cells were
- *     seen written: no mark (its retry writes it).
- *   - Anything else: left (its cells reached the sheet, where is not known). Its retry is a pause for app v40 (gone),
- *     never a second row; an older app gets it written again (as v10). A mark is never left on a row its cells left. */
-function pendCut_(sh, tab, c, L, group, stamps, w7, d, wrote) {
+/** A cut-off append can recover a newly written row of the expected day when the pre-write window held no matching
+ *  delivery. An existing twin is no evidence of this send. If the cells may have reached the sheet but their row
+ *  cannot be proved, keep a mark that pauses v40 rather than repeating the append. */
+function pendCut_(sh, tab, c, near, group, stamps, w7, d, wrote) {
+  const { L } = near;
   const D = CUT_NEAR_, k = group.length, top = Math.max(2, L + 1 - D), n = Math.min(L + k + D, sh.getMaxRows()) - top + 1;
-  const cells = sh.getRange(top, 1, n, 7).getDisplayValues(), codes = sh.getRange(top, idCol_(), n, 1).getValues().map(r => String(r[0] == null ? '' : r[0]).trim());
-  const at = r => cells[r - top] || BLANK7_, code = r => codes[r - top] || '';
+  const cells = sh.getRange(top, 1, n, 8).getDisplayValues(), codes = sh.getRange(top, idCol_(), n, 1).getValues().map(r => String(r[0] == null ? '' : r[0]).trim());
   group.forEach((g, i) => {
-    const R = L + 1 + i, st = stamps[i], hits = [];
-    let seen = false;
-    for (let r = top; r < top + n; r++) { if (exact_(at(r), w7[i])) hits.push(r); if (st && code(r) === st) seen = true; }
-    const q = d != null ? (R + d >= top && exact_(at(R + d), w7[i]) ? R + d : 0) : exact_(at(R), w7[i]) ? R : hits.length === 1 ? hits[0] : 0;
-    const key = 'sent:' + g.id, mark = o => c.put(key, JSON.stringify(Object.assign({ tab, pend: true, w: w7[i] }, o)), 21600);
-    if (q && (!code(q) || code(q) === st)) mark({ row: q });
-    else if (!wrote && !hits.length && !seen) c.remove(key);
-    else mark({ row: R, left: true });
+    const R = L + 1 + i, st = stamps[i], same = row => writtenBox_(row, w7[i], g.day);
+    const before = near.cells.filter(same).length, hits = [];
+    cells.forEach((row, j) => { if (same(row)) hits.push(top + j); });
+    const seen = !!st && codes.includes(st);
+    const q = !before && (d != null ? (hits.includes(R + d) ? R + d : 0) : hits.length === 1 ? hits[0] : 0);
+    const key = 'sent:' + g.id, mark = o => c.put(key, JSON.stringify(Object.assign({ tab, pend: true, day: g.day, w: w7[i] }, o)), 21600);
+    if (q && (wrote || (seen && codes[q - top] === st)) && (!codes[q - top] || codes[q - top] === st)) mark({ row: q, found: true });
+    else if (!wrote && hits.length <= before && !seen) c.remove(key);
+    else mark({ row: R });
   });
 }
 /** Box codes (appendRows_, under its lock): which boxes of this send are in the sheet already, by their code → the rest
  *  (to write). again: [{id, row, stamp, again, cells}]; gone: [id]; twoRows: {id: [{row, stamp, cells}]}; elsewhere:
  *  {id: {tab, row}}. A box sent before codes (backend v10, or before setup) is found by the cache as before; its row then
- *  gets its code. A send cut off part-way (its cache mark pend, set by pendCut_; none when nothing of it reached the
- *  sheet: written now) is written when its row is still free and has no code, and gets its row back when that row holds
- *  exactly what was written there and no code; otherwise (or left: where its cells went is not known) it is gone.
+ *  gets its code. An interrupted send gets its recorded row back when that row still holds the recovered delivery,
+ *  including its date, and has no code. An empty or changed row cannot prove an interrupted send wrote nothing.
  *  old: an app before round 8 (no cv 40) knows only placed, dupes and error, so it gets v10's answers: again is {id, row}
  *  (and its code); a box whose code is on an emptied row, or whose cache entry no longer matches, is written again as a
  *  new row (v10 wrote it again too); two rows with its code, or its row in another log, are an error it shows. */
@@ -1187,10 +1195,8 @@ function againIds_(rows, who, tab, sh, c, again, gone, twoRows, elsewhere, old) 
     }
     if (mine) {
       if (p.stamped) { if (old) return true; gone.push(id); return false; }   // its code went with its row (deleted, or the code removed)
-      const was = sh.getRange(p.row, 1, 1, 7).getDisplayValues()[0], had = idAt_(sh, p.row);
-      if (p.pend && !p.left && !had && empty_(was, tab)) return true;   // cut off before anything of it reached the sheet: written now
-      const same = p.pend ? !p.left && !had && exact_(was, p.w)          // cut off: its row holds exactly what was written there
-                                                                         // (left: its cells reached the sheet, where is not known)
+      const live = sh.getRange(p.row, 1, 1, 8).getDisplayValues()[0], was = live.slice(0, 7), had = idAt_(sh, p.row);
+      const same = p.pend ? p.found && !had && writtenBox_(live, p.w, p.day)
         : p.fp && p.rq                                        // written before codes: today's check, as before
           ? p.rq === JSON.stringify(r.cells) && was.join('\u0001') === p.fp
           : caps_(was[0]) === caps_(r.cells[0]) && alnum_(was[1]) === alnum_(r.cells[1]);
@@ -1199,7 +1205,12 @@ function againIds_(rows, who, tab, sh, c, again, gone, twoRows, elsewhere, old) 
       let row = p.row;
       if (st && !had) {                                // its row gets its code (read back: a row moved by hand then is MOVED)
         sh.getRange(row, col).setValue(st);
-        ids = codesCheck_(sh, tab, ids, [row], x => x === st, a => { const at = rowsWith_(a, st); return at.length === 1 && exact_(sh.getRange(at[0], 1, 1, 7).getDisplayValues()[0], was); }, st);
+        ids = codesCheck_(sh, tab, ids, [row], x => x === st, a => {
+          const at = rowsWith_(a, st);
+          if (at.length !== 1) return false;
+          const back = sh.getRange(at[0], 1, 1, 8).getDisplayValues()[0];
+          return p.pend ? writtenBox_(back, p.w, p.day) : exact_(back, was);
+        }, st);
         row = rowsWith_(ids, st)[0];
       }
       const code = st && (!had || had === st) ? { stamp: st } : {};

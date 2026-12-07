@@ -45,10 +45,9 @@ try {
       sh.clearCells(101);
     }
     const box = { id: 'carlbox001', day, cells: C('CARL CUT', 'DELIVERED BY ACME') };
-    be.invariant = false;
     be.ss.beforeWrite = boom;                                        // the send's first write fails: nothing reaches the sheet
     const first = be.call({ op: 'append', checkDupes: true, cv: 40, rows: [box] });
-    be.ss.beforeWrite = null; be.invariant = true;
+    be.ss.beforeWrite = null;
     if (!first.error) { fail(`${what}: setup: the first send did not fail: ${JSON.stringify(first).slice(0, 200)}`); continue; }
     if (sh.findRows(x => x[0] === 'CARL CUT').length) { fail(`${what}: setup: the failed send wrote a row`); continue; }
     const t = take ? take(be, sh) : null;                            // row 101 is taken before the phone tries again

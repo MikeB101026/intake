@@ -29,11 +29,10 @@ try {
   if (!o || o.row !== 101 || sh.id(101) !== o.stamp || !e || e.row !== 102) throw new Error('setup: ' + JSON.stringify([o, e]));
   sh.clearCells(102);                                                 // the office empties yesterday's last row; its code stays in BK
   const box = { id: 'carlbox001', day, cells: C('CARL CUT', 'DELIVERED BY ACME') };
-  be.invariant = false;
   let fired = 0;
   atCodeWrite(be, rng => { fired++; sh.insertRowsBefore(50, 1); });  // a row inserted by hand above, in that instant
   let r = be.call({ op: 'append', checkDupes: true, cv: 40, rows: [box] });
-  be.ss.beforeWrite = null; be.invariant = true;
+  be.ss.beforeWrite = null;
   if (!fired) throw new Error('setup: the send wrote no box code: ' + JSON.stringify(r));
   const ottoRow = sh.findRows(x => x[0] === 'OTTO OTHER')[0], kept = sh.id(ottoRow) === o.stamp;
   const told = r.code === 'MOVED' && /MOVED/.test(String(be.props.get('ROWLOG') || ''));

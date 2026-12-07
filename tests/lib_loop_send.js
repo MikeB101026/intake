@@ -30,7 +30,6 @@ async function upgrade(T) {
   const end = Math.max(99, ...T.sh.findRows(x => x.some(v => v !== ''))) + 1;
   const be11 = G6.loadBackend({ props: { ID_READY: '1', NEXT_ROW: String(end), LAST_SEP: JSON.stringify({ row: 99, day: T.day }) } });
   be11.ctx.SpreadsheetApp.openById = () => T.be.ss; be11.ctx.DriveApp = T.be.ctx.DriveApp;
-  be11.invariant = false;                             // (its own check reads its own empty sheet, not the shared one)
   T.be11 = be11; T.v = 11;
   T.ctl.hook = async (op, body) => (op === 'claude' || op === 'warm' ? undefined : be11.call(body));
   await T.t.ev('waitPing(true), 1');

@@ -1,10 +1,11 @@
 // ROWS (recheck 4, item 40): deleted cards after the app is put back to v39 on a phone that ran v40. v40 notes a deleted
 // card by its fingerprint (day, tracking, cells) and, for v39, by its row number in 'goneRows' too; a row number v39
-// noted stays there (v40 notes that row's fingerprint beside it). Put back to v39 (main's index.html, same phone
+// noted stays there (v40 notes that row's fingerprint beside it). Put back to the released v39 page (same phone
 // storage), neither card comes back (v40 before: 'goneRows' held only fingerprints, which v39 can't read, and v39's own
 // row number was dropped — both rows came back as cards, and a held box with the same tracking took the deleted row).
-const fs = require('fs'), path = require('path'), cp = require('child_process');
+const fs = require('fs'), path = require('path');
 const G = require('./lib_g4.js'), L = G.L;
+const { v39html } = require('./lib_g6.js');
 const NAME = 'v40_rows_gone_rollback';
 (async () => {
   const ctl = { start: 56, v: 11 };                     // (backend v11 with box codes: deleted cards by their code too)
@@ -33,7 +34,7 @@ const NAME = 'v40_rows_gone_rollback';
     if (JSON.stringify(await cards()) !== '[58]') fail('v40 after a row inserted: cards ' + JSON.stringify(await cards()));
     // the owner puts v39 back: same phone storage, v39's page
     const site = path.join(__dirname, 'site-' + new URL(t.page.url()).port);
-    let html = cp.execFileSync('git', ['-C', path.resolve(__dirname, '..'), 'show', 'main:index.html'], { encoding: 'utf8' }).split(String.fromCharCode(13)).join('');
+    let html = v39html().split(String.fromCharCode(13)).join('');
     const end = html.lastIndexOf('})();\n</script>');
     if (end < 0) throw new Error('v39 page: no script end');
     html = html.slice(0, end) + 'window.__ev = s => eval(s);\n' + html.slice(end);

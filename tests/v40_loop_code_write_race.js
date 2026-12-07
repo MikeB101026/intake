@@ -23,7 +23,7 @@ try {
     if (!n || n.row !== 101 || sh.id(101) !== n.stamp) throw new Error('setup: ' + JSON.stringify(n));
     return { be, sh, n };
   };
-  const raced = (W, body) => { W.be.invariant = false; W.be.ss.beforeWrite = () => W.sh.insertRowsBefore(50, 1); const r = W.be.call(body); W.be.ss.beforeWrite = null; W.be.invariant = true; return r; };
+  const raced = (W, body) => { W.be.ss.beforeWrite = () => W.sh.insertRowsBefore(50, 1); const r = W.be.call(body); W.be.ss.beforeWrite = null; return r; };
   const judge = (what, W, r, id, cells0) => {
     const nina = W.sh.findRows(x => x[0] === 'NINA NEXT')[0], kept = W.sh.id(nina) === W.n.stamp;
     const told = r.code === 'MOVED' && /MOVED/.test(String(W.be.props.get('ROWLOG') || ''));

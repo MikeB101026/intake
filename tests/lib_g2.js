@@ -2,6 +2,7 @@
 // (Code.gs savePhotos_: refuses when the row's tracking isn't expectTracking, writes exactly the photos sent (max 15) into
 // AV–BJ, returns Drive links), Drive files that photoGet hands out, update's tracking check, and an outage switch.
 const L = require('./lib_g1.js');
+const { auditArraySheet } = require('./lib_sheet_audit.js');
 const alnum = s => String(s == null ? '' : s).toUpperCase().replace(/[^A-Z0-9]/g, '');
 const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const disp = day => { const [y, m, d] = day.split('-'); return `${d} ${MON[+m - 1]} ${y}`; };
@@ -32,18 +33,20 @@ function makeBackend2(ctl = {}) {
       const n = ++ctl.photoCalls;
       if (ctl.photosHook) { const r = await ctl.photosHook(body, n); if (r === 'ABORT') return 'ABORT'; }
       await L.sleep(ctl.photosMs || 150);
-      const row = sh.rows.find(r => r.row === +body.row);
-      if (!row || alnum(row.cells[1]) !== alnum(body.expectTracking)) { ctl.rejects.push({ row: +body.row, expect: body.expectTracking }); return { error: 'Sheet row ' + body.row + ' no longer holds this box.' }; }
-      const photos = (body.photos || []).slice(0, 15);
-      if (!photos.length) return { links: [] };
-      const links = photos.map(p => {
-        const id = 'F' + String(++fileN).padStart(5, '0') + 'drivefileidxxxxxxxxxxxxxx';
-        ctl.drive.set(id, { b64: p.b64, label: p.label });
-        return { label: p.label, url: `https://drive.google.com/file/d/${id}/view?usp=drivesdk`, id };
+      return auditArraySheet(ctl, body, () => {
+        const row = sh.rows.find(r => r.row === +body.row);
+        if (!row || alnum(row.cells[1]) !== alnum(body.expectTracking)) { ctl.rejects.push({ row: +body.row, expect: body.expectTracking }); return { error: 'Sheet row ' + body.row + ' no longer holds this box.' }; }
+        const photos = (body.photos || []).slice(0, 15);
+        if (!photos.length) return { links: [] };
+        const links = photos.map(p => {
+          const id = 'F' + String(++fileN).padStart(5, '0') + 'drivefileidxxxxxxxxxxxxxx';
+          ctl.drive.set(id, { b64: p.b64, label: p.label });
+          return { label: p.label, url: `https://drive.google.com/file/d/${id}/view?usp=drivesdk`, id };
+        });
+        row.pics = links.map(l => ({ id: l.id, label: l.label }));
+        ctl.uploads.push({ row: +body.row, who: photos.map(p => L.idOf(p.b64)), labels: photos.map(p => p.label), expect: body.expectTracking, n: photos.length });
+        return { links: links.map(l => ({ label: l.label, url: l.url })) };
       });
-      row.pics = links.map(l => ({ id: l.id, label: l.label }));
-      ctl.uploads.push({ row: +body.row, who: photos.map(p => L.idOf(p.b64)), labels: photos.map(p => p.label), expect: body.expectTracking, n: photos.length });
-      return { links: links.map(l => ({ label: l.label, url: l.url })) };
     }
     if (op === 'photoGet') {
       await L.sleep(ctl.photoGetMs || 80);
@@ -51,11 +54,11 @@ function makeBackend2(ctl = {}) {
       const f = ctl.drive.get(String(body.id));
       return f ? { b64: f.b64 } : { error: 'Not found (test).' };
     }
-    if (op === 'update') {
+    if (op === 'update') return auditArraySheet(ctl, body, () => {
       const r = sh.rows.find(x => x.row === +body.row);
       if (!r || alnum(r.cells[1]) !== alnum(body.expectTracking)) return { error: 'Sheet row ' + body.row + ' no longer holds this box. Fix it by hand.' };
       r.cells = body.cells.slice(0, 7); return { ok: true };
-    }
+    });
     return base(op, body, calls);
   };
 }

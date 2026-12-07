@@ -77,9 +77,7 @@ try {
 
   // 7. read-back mismatch: the row's code didn't read back
   be.ss.afterFlush = () => { const n = sh.getLastRow(); sh.set(n, 63, 'yyyy0000.0000'); };
-  be.invariant = false;                                  // (that written row is answered by nothing, on purpose)
   r = send([{ id: 'boxeeee1', day: G.daysAgo(-1), cells: C('ECHO', '1Z0000000000000E01') }]);
-  be.invariant = true;
   if (!/didn’t read back/.test(r.error || '')) fail('a code read back wrong did not stop the send: ' + JSON.stringify(r));
 
   // 8. a send from before codes (v10 cache): exact → again plus its code; inexact → gone

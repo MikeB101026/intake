@@ -53,11 +53,10 @@ try {
     G.boxRow(sh, 100, day, C('CORA CUT', 'DELIVERED BY ACME'));        // the typed row at 100 is CORA's twin (no code)
     const boxes = [{ id: 'cutbox0001', day, cells: C('CARL CUT', 'DELIVERED BY ACME') }, { id: 'cutbox0002', day, cells: C('CORA CUT', 'DELIVERED BY ACME') }];
     const body = retry => ({ op: 'append', checkDupes: true, cv: 40, rows: boxes.map(b => Object.assign({}, b, retry ? { retry: true } : {})) });
-    be.invariant = false;
     let fired = 0;
     atCodeWrite(be, rng => { fired++; sh.insertRowsBefore(rng.r + 1, 1); });
     const first = be.call(body(false));
-    be.ss.beforeWrite = null; be.invariant = true;
+    be.ss.beforeWrite = null;
     if (!fired || !first.error) fail(`${tag}: setup: the send was not cut off (${fired}): ${JSON.stringify(first).slice(0, 200)}`);
     else {
       const cora0 = sh.findRows(x => x[0] === 'CORA CUT');
@@ -78,11 +77,10 @@ try {
     const { be, sh, o } = setup();
     const box = { id: 'cutbox0001', day, cells: C('CARL CUT', 'DELIVERED BY ACME') };
     const body = retry => Object.assign({ op: 'append', checkDupes: true, rows: [Object.assign({}, box, retry && app === 'v40' ? { retry: true } : {})] }, app === 'v40' ? { cv: 40 } : {});
-    be.invariant = false;
     let fired = 0;
     atCodeWrite(be, rng => { fired++; sh.insertRowsBefore(rng.r, 1); boom(); });
     const first = be.call(body(false));
-    be.ss.beforeWrite = null; be.invariant = true;
+    be.ss.beforeWrite = null;
     if (!fired || !first.error) { fail(`${tag}: setup: the send was not cut off (${fired}): ${JSON.stringify(first).slice(0, 200)}`); continue; }
     const r = be.call(body(true));
     once(tag, be, sh, box, r);

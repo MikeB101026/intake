@@ -20,12 +20,11 @@ const NAME = 'v40_loop_app_cut_retry';
     let cut = 0;
     T.ctl.hook = (op, body) => {                         // the first append: its 2nd sheet write (the box codes) fails
       if (op !== 'append' || cut++) return;
-      T.be.invariant = false;                             // (the cut-off call is answered by an error: not judged)
       let k = 0; const hook = () => { if (++k < 2) { T.be.ss.beforeWrite = hook; return; } boom(); };
       T.be.ss.beforeWrite = hook;
     };
     const r1 = await I.sendBoxes(T, [{ id: 'cutx0001', row: { customer: 'CARL CUT', tracking: 'DELIVERED BY ACME', weight: '4', contents: 'C THING (1 TOTAL)' } }], { holdPhotos: true });
-    T.be.ss.beforeWrite = null; T.be.invariant = true; T.ctl.hook = null;
+    T.be.ss.beforeWrite = null; T.ctl.hook = null;
     const rows0 = T.sh.findRows(x => x[0] === 'CARL CUT'), b0 = await I.st(T.t, 'cutx0001');
     if (cut !== 1 || r1.cutx0001 || rows0.length !== 1 || T.sh.id(rows0[0])) throw new Error('setup: the cut-off send: ' + JSON.stringify({ cut, r1, rows0, code: rows0.map(n => T.sh.id(n)), state: b0.state, view: b0.view }));
     T.sh.set(rows0[0], 4, 5);                             // the office corrects the weight of that row by hand

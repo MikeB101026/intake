@@ -85,7 +85,7 @@ const NAME = 'v40_loop_claim_again_gate';
     const n = T.sh.findRows(x => x[0] === 'CARL')[0], c0 = await I.st(T.t, 'trkbox01');
     if (!n || c0.state !== 'legacy' || c0.row !== n) throw new Error('setup C: the WAIT send: ' + JSON.stringify([n, c0.state, c0.row]));
     const be11 = I.G6.loadBackend({ props: { ID_READY: '1', NEXT_ROW: String(n + 1), LAST_SEP: JSON.stringify({ row: 99, day: T.day }) } });
-    be11.ctx.SpreadsheetApp.openById = () => T.be.ss; be11.ctx.DriveApp = T.be.ctx.DriveApp; be11.invariant = false;
+    be11.ctx.SpreadsheetApp.openById = () => T.be.ss; be11.ctx.DriveApp = T.be.ctx.DriveApp;
     let lost = false, claimSeen = false;
     T.ctl.hook = async (op, body) => {
       if (op === 'claude' || op === 'warm') return undefined;

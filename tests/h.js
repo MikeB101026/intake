@@ -1,6 +1,7 @@
 // Test harness for the intake app: serves a copy of the repo with one debug hook (window.__ev = direct eval inside the
 // app's private scope), a fake camera (Chromium fake media device), and a fake backend (page.route) the test can steer.
 const { chromium } = require('playwright');
+const { auditFakeSheet } = require('./lib_sheet_audit.js');
 const fs = require('fs'), path = require('path'), http = require('http');
 function build(repo, SITE) {
   fs.rmSync(SITE, { recursive: true, force: true }); fs.mkdirSync(SITE, { recursive: true });
@@ -29,13 +30,14 @@ async function start({ repo = process.env.REPO || require('path').resolve(__dirn
   let SITE, srv;
   for (let tries = 0; ; tries++) {
     SITE = path.join(__dirname, 'site-' + port);
-    build(repo, SITE);
+    // Reserve the port before touching its site directory. A parallel test may be serving that directory.
     try { srv = await serve(port, SITE); break; } catch (e) {
-      fs.rmSync(SITE, { recursive: true, force: true });
       if (e.code !== 'EADDRINUSE' || tries >= 20) throw e;
       port = 18790 + Math.floor(Math.random() * 1000);
     }
   }
+  try { build(repo, SITE); }
+  catch (e) { srv.close(); fs.rmSync(SITE, { recursive: true, force: true }); throw e; }
   const args = fakeCam ? ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] : [];
   const browser = await chromium.launch({ args, executablePath: process.env.CHROMIUM_PATH || undefined });
   const ctx = await browser.newContext({ viewport: { width: 412, height: 915 }, permissions: ['camera'] });
@@ -99,6 +101,10 @@ function rowDays(fake, tab) {
 }
 function defaultReply(body, fake) {
   const tab = body.token && String(body.token).startsWith('dev_') ? 'MARC' : fake.tab;
+  return auditFakeSheet(fake, body, tab, () => Object.entries(fake.rows).flatMap(
+    ([name, rows]) => rows.flatMap((row, i) => row ? [[name, i + 10, row]] : [])), () => fakeReply(body, fake, tab));
+}
+function fakeReply(body, fake, tab) {
   switch (body.op) {
     case 'ping': return { ok: true, v: 10, nextRow: 10 + fake.rows[tab].length, tab, mainTab: 'MAIN LOG (MBS)', tabs: true, logs: ['MAIN LOG (MBS)', 'MARC'] };
     case 'tabs': return { tabs: tab === 'MAIN LOG (MBS)' ? ['MAIN LOG (MBS)', 'MARC'] : ['MARC'], tab, mainTab: 'MAIN LOG (MBS)' };
@@ -128,7 +134,7 @@ function defaultReply(body, fake) {
     }
     case 'append': {
       const trackings = (body.rows || []).map(r => String(r.cells[1] || ''));
-      const d = defaultReply({ op: 'dupes', trackings, token: body.token }, fake);
+      const d = fakeReply({ op: 'dupes', trackings }, fake, tab);
       if (Object.keys(d.hits).length) {
         const other = Object.keys(d.info).some(x => d.info[x].tab !== tab);
         const reply = { dupes: d.hits, dupeInfo: d.info, placed: [], tab };

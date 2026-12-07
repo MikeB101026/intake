@@ -31,11 +31,10 @@ try {
     if (!o || o.row !== 101 || sh.id(101) !== o.stamp) throw new Error('setup: ' + JSON.stringify(o));
     const box = { id: 'cutbox0001', day, cells: C('CARL CUT', 'DELIVERED BY ACME') };
     const body = retry => Object.assign({ op: 'append', checkDupes: true, rows: [Object.assign({}, box, retry && app === 'v40' ? { retry: true } : {})] }, app === 'v40' ? { cv: 40 } : {});
-    be.invariant = false;
     let fired = 0;
     atCodeWrite(be, rng => { fired++; sh.insertRowsBefore(rng.r, 1); });
     const first = be.call(body(false));
-    be.ss.beforeWrite = null; be.invariant = true;
+    be.ss.beforeWrite = null;
     if (!fired) { fail(`${app}: setup: the send wrote no box code`); continue; }
     const ottoCoded = () => sh.findRows((x, n) => sh.id(n) === o.stamp), ottoRow = () => sh.findRows(x => x[0] === 'OTTO OTHER');
     if (ottoCoded().join() !== ottoRow().join()) fail(`${app}: after the cut-off send OTTO (another phone's box, row ${ottoRow().join(',')}) has its code on row(s) ${ottoCoded().join(', ')}; the answer ${JSON.stringify(first).slice(0, 150)}`);
