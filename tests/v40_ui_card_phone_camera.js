@@ -87,8 +87,11 @@ const NAME = 'v40_ui_card_phone_camera';
       });
       return { width, scroll: document.documentElement.scrollWidth, boxes };
     });
-    const add = layout.boxes.find(b => b.name === '+ Camera'), native = layout.boxes.find(b => b.name === 'Phone camera');
-    assert.ok(add && native && Math.abs(add.top - native.top) < 1 && native.left >= add.right, 'the camera buttons sit side by side');
+    // Owner, Dec 7 2026: Phone camera goes in the MORE row, right after No (TOTAL); + Camera stays with Print label.
+    const names = await card(ready).locator('.card-more .row-actions button').evaluateAll(bs => bs.map(b => b.dataset.act));
+    assert.equal(names[names.indexOf('totals') + 1], 'phone-cam', `Phone camera follows No (TOTAL) in MORE: ${names}`);
+    assert.deepEqual(await card(ready).locator('.card-pair button').evaluateAll(bs => bs.map(b => b.dataset.act)), ['cam', 'print']);
+    assert.ok(layout.boxes.find(b => b.name === '+ Camera') && layout.boxes.find(b => b.name === 'Phone camera'), 'both camera buttons are on the card');
     for (const b of layout.boxes) assert.ok(b.left >= 0 && b.right <= layout.width + 1 && b.height >= 44 && b.fits, JSON.stringify(b));
     assert.equal(layout.scroll, layout.width, 'the cards fit at 320 px without sideways scroll');
     await t.ev('(S.ready = false, render(), 1)');
