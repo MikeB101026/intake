@@ -35,7 +35,8 @@ const NAME = 'v40_rows_auto_send';
     if (!(await st('b')).sheetRow || !(await st('c')).sheetRow) fail('the clean boxes behind the failing one did not go out');
     if (!a.held || !/busy \(test\)/.test(a.sendError) || a.status !== 'read' || a.sheetRow) fail('failing box: ' + JSON.stringify(a));
     await G.G2.expand(t, 'a');                                   // (the error is on the open card, by its Send)
-    if (!/Automatic send failed: The sheet is busy \(test\)\. Try again\..*held.*tap Send/.test(await card('a'))) fail('its card does not show the error: ' + (await card('a')).slice(0, 200));
+    // (SPEC-HOLD 3.1: the copy says "waits" — "held" is the hold's word now)
+    if (!/Automatic send failed: The sheet is busy \(test\)\. Try again\..*This box waits; fix it and tap Send/.test(await card('a'))) fail('its card does not show the error: ' + (await card('a')).slice(0, 200));
     if (tried['ANNA REFUSED'] !== 1) fail('the held box was sent again by itself ' + tried['ANNA REFUSED'] + ' times');
     await t.page.waitForTimeout(1500);
     if (claudeCalls() !== c0 || (await st('a')).readAt !== a.readAt) fail('the failed send started a new (paid) read');

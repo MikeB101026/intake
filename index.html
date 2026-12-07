@@ -17,6 +17,7 @@
   --tape:#F2B705; --tape-ink:#1C1600; --kraft:#C3925F; --kraft-ink:#2A1907;
   --flag-bg:#FBE6CF; --flag-ink:#87400A; --ok-bg:#D9EFE0; --ok-ink:#1D5B35; --go:#1E7A44; --go-ink:#FFFFFF; --upd:#1F5FBF; --upd-ink:#FFFFFF;
   --bad-bg:#F8DCDA; --bad-ink:#8A1C17; --info-bg:#DFE7F1; --info-ink:#21405E;
+  --hold:#B3261E; --hold-ink:#FFFFFF; --hold-bg:#FBE3E1; --hold-tx:#7A1712;
   --f-display:"Barlow Condensed","Arial Narrow",system-ui,sans-serif;
   --f-body:"Barlow",system-ui,-apple-system,"Segoe UI",sans-serif;
   --f-mono:"IBM Plex Mono",ui-monospace,Consolas,monospace;
@@ -26,7 +27,8 @@
   --bg:#101315; --card:#1A1E21; --ink:#ECEFEC; --muted:#9AA3A8; --line:#30373B; --line2:#252B2F;
   --tape:#F4BF28; --tape-ink:#1C1600; --kraft:#A77A4C; --kraft-ink:#1C1105;
   --flag-bg:#3A2410; --flag-ink:#F5B878; --ok-bg:#16301F; --ok-ink:#8DD6A6; --go:#4BC07A; --go-ink:#0A1F12; --upd:#5B9BF0; --upd-ink:#0A1626;
-  --bad-bg:#3A1513; --bad-ink:#F1A29C; --info-bg:#1A2737; --info-ink:#A8C5E6; color-scheme:dark}}
+  --bad-bg:#3A1513; --bad-ink:#F1A29C; --info-bg:#1A2737; --info-ink:#A8C5E6;
+  --hold:#CC2D2D; --hold-ink:#FFFFFF; --hold-bg:#3B1412; --hold-tx:#FFB4AB; color-scheme:dark}}
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 var(--f-body)}
 .wrap{max-width:760px;margin:0 auto;padding:env(safe-area-inset-top,0px) 16px calc(var(--bar-gap,130px) + 20px)}
@@ -83,6 +85,8 @@ button{cursor:pointer}
 .btn.upd{background:var(--upd);color:var(--upd-ink);border-color:var(--upd)}   /* Update sheet row: blue, its own color */
 .btn.small{min-height:44px;padding:8px 10px;font-size:14px}
 .btn.danger{color:var(--bad-ink);border-color:var(--bad-ink);background:transparent}
+.btn.hold{background:var(--hold);color:var(--hold-ink);border-color:var(--hold)}                 /* Hold box: solid red */
+.btn.release{background:var(--kraft);color:var(--kraft-ink);border:2px dashed var(--kraft-ink)}  /* Release hold: the box's own cardboard, dashed: no other button looks like it */
 .btn[disabled]{opacity:.5;cursor:default}
 .row-actions{display:flex;gap:8px;flex-wrap:wrap}
 [data-act="attach-row"]{max-width:100%;min-width:0;overflow-wrap:anywhere;text-align:left}
@@ -141,6 +145,30 @@ button{cursor:pointer}
 .chip.flag{background:var(--flag-bg);color:var(--flag-ink)}
 .chip.bad{background:var(--bad-bg);color:var(--bad-ink)}
 .chip.note{background:var(--info-bg);color:var(--info-ink);max-width:100%;overflow-wrap:anywhere}
+/* A held box (owner, Dec 7 2026: "highlight the row solid red"): its card is red too — a red header and border, HELD above
+   its status, a HELD chip, and the hold panel (a red strip, the reason, Release hold) on top of the opened card. */
+.card.onhold{border:3px solid var(--hold)}
+.card.onhold .card-top{background:var(--hold);color:var(--hold-ink)}
+/* HELD sits above the status, in its one column: the customer's name keeps the width a plain card gives it (320 px). */
+.st-pair{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.st-pair .st.onhold{padding:2px 6px;font-size:11px}
+.card.onhold .who span{color:var(--hold-ink)}
+.st.onhold{background:var(--hold-ink);color:var(--hold)}
+.chip.onhold,.day-chip.onhold{background:var(--hold);color:var(--hold-ink)}
+.chip.onhold{max-width:100%;overflow-wrap:anywhere}
+.hold-panel{display:flex;flex-direction:column;gap:6px;border:2px solid var(--hold);background:var(--hold-bg);color:var(--hold-tx);border-radius:8px;padding:0 12px 10px;font-size:15px;overflow:hidden;overflow-wrap:anywhere}
+.hold-panel .hold-strip{margin:0 -12px;padding:8px 12px;background:var(--hold);color:var(--hold-ink);font:700 18px/1.1 var(--f-display);letter-spacing:.05em;text-transform:uppercase}
+.hold-panel .hold-reason{font-weight:600}
+.hold-panel .btn{width:100%;min-height:52px}
+.hold-why{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+/* A quick reason keeps its size pressed or not (the sheet never moves under the finger): its ✓ sits in its own left
+   padding, and the pressed edge is drawn inside its border. */
+.hold-why .btn{position:relative;min-height:48px;min-width:0;padding-left:22px;overflow-wrap:break-word}
+.hold-why .ck{position:absolute;left:7px;top:50%;transform:translateY(-50%)}
+.hold-why .btn[aria-pressed="true"]{background:var(--hold-bg);color:var(--hold-tx);border-color:var(--hold);box-shadow:inset 0 0 0 1px var(--hold)}
+#hpText{width:100%;min-height:88px;font-size:16px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);padding:10px 12px;resize:vertical;text-transform:none}
+#holdPrompt .pp-in{max-height:85dvh;overflow:auto}
+#holdPrompt .row-actions .btn{flex:1;min-height:52px}
 .detail{border-top:1px solid var(--line2);padding:12px;display:flex;flex-direction:column;gap:12px}
 .proof{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
 @media (min-width:620px){.proof{grid-template-columns:200px minmax(0,1fr)}}
@@ -371,6 +399,17 @@ button{cursor:pointer}
     <label class="check"><input type="checkbox" id="ppNumber"> Number them (1 / 3, 2 / 3, 3 / 3) instead of printing the same label</label>
     <div class="pp-range" id="ppRange" hidden>Print only <input id="ppFrom" type="number" inputmode="numeric" min="1" aria-label="First label"> to <input id="ppTo" type="number" inputmode="numeric" min="1" aria-label="Last label"> <span id="ppOf"></span></div>
     <div class="row-actions"><button type="button" class="btn primary" id="ppGo">Print 1 label</button><button type="button" class="btn" id="ppCancel">Cancel</button></div>
+  </div>
+</div>
+<!-- Hold box: why the box is held (a quick reason, or typed) -->
+<div class="pp" id="holdPrompt" hidden role="dialog" aria-modal="true" aria-labelledby="hpTitle">
+  <div class="pp-in">
+    <b id="hpTitle">Hold box</b>
+    <div class="muted">What is wrong? Tap one or more, or type.</div>
+    <div class="hold-why" id="hpWhy"></div>
+    <textarea id="hpText" maxlength="300" placeholder="Type more (optional if you tapped one)" aria-label="What is wrong" autocomplete="off"></textarea>
+    <div class="muted" id="hpHint" aria-live="polite">Pick a reason or type one.</div>
+    <div class="row-actions"><button type="button" class="btn" id="hpCancel">Cancel</button><button type="button" class="btn hold" id="hpGo" disabled>Hold box</button></div>
   </div>
 </div>
 <!-- work meter details (opens from the strip under the header) -->
@@ -669,7 +708,7 @@ const S = {
   autoSend: ls.get('autoSend') !== '0', alwaysHigh: ls.get('alwaysHigh') === '1', autoPrint: ls.get('autoPrint') === '1', noTotals: ls.get('noTotals') === '1',
   autoPrintN: Math.min(20, Math.max(1, parseInt(ls.get('autoPrintN'), 10) || 1)), pp: null,
   tabLive: ls.get('liveTab:' + (ls.get('backendUrl') || '')) || null,
-  bv: 0, ids: 0, sortP: new Map(), held: new Set(), sending: new Set(), sendAfter: new Map(), linking: null, printing: new Set(), ready: false, storagePersisted: null, purgeConfirm: false, lbDelConfirm: false
+  bv: 0, ids: 0, hold: 0, holdFor: null, relTap: null, sortP: new Map(), held: new Set(), sending: new Set(), sendAfter: new Map(), linking: null, printing: new Set(), ready: false, storagePersisted: null, purgeConfirm: false, lbDelConfirm: false
 };
 let resolveReady;
 const READY = new Promise(r => { resolveReady = r; });
@@ -915,7 +954,7 @@ let rowWrites = 0;
 const NEW_OPS = /^(photosId|updateId|claim|locate)$/;
 async function api(op, payload, ms) {
   if (!S.cfg.url || !S.cfg.token) throw new Error('This device isn’t connected. Tap Link this device at the top.');
-  const tok = S.cfg.token, writes = op === 'append' || op === 'updateId' || op === 'claim';
+  const tok = S.cfg.token, writes = op === 'append' || op === 'updateId' || op === 'claim' || op === 'hold';
   let j;
   if (writes) rowWrites++;
   try { j = await post(S.cfg.url, Object.assign({ op, token: tok }, payload || {}), ms); }
@@ -923,6 +962,8 @@ async function api(op, payload, ms) {
     if (e.backend && NOT_LINKED.test(e.message) && tok === S.cfg.token && !S.notLinked) { S.notLinked = e.message; render(); }
     // A backend below "v11 with box codes" (rolled back while the app is open, or codes not set up): WAIT mode at once.
     if (e.backend && NEW_OPS.test(op) && (e.code === 'NO_IDS' || /^Unknown request\./.test(e.message)) && S.ids) { S.ids = 0; render(); }
+    // A hold: codes off is WAIT as above; a v11 without holds still has its codes, so only the hold flag goes off.
+    if (e.backend && op === 'hold') { if (e.code === 'NO_IDS' && S.ids) { S.ids = 0; render(); } else if (/^Unknown request\./.test(e.message) && S.hold) { S.hold = 0; render(); } }
     throw e;
   }
   finally { if (writes) rowWrites++; }
@@ -937,7 +978,7 @@ async function api(op, payload, ms) {
    nothing is sent or saved by itself meanwhile, and once it works again (linked again, or its log added back) the reads
    and photo saves that failed meanwhile go again. An answer to a request that checks the device's log ends it. */
 const NOT_LINKED = /^Wrong access code\.|no longer in the Script property LOGS/;
-const TAB_OPS = /^(ping|tabs|devices|dupes|append|update|photos|dayRows|photosId|updateId|claim|locate)$/;
+const TAB_OPS = /^(ping|tabs|devices|dupes|append|update|photos|dayRows|photosId|updateId|claim|locate|hold)$/;
 function relinked() {
   for (const b of allBoxes().filter(x => !x.sheetRow && x.photos.length && x.id !== S.current && x.status === 'error' && NOT_LINKED.test(x.readError || '')).sort((a, c) => (a.createdAt || 0) - (c.createdAt || 0))) queueRead(b.id);
   // a box in the sheet: the read it is owed (readPending, see pump and readWaiting), refused meanwhile
@@ -979,15 +1020,19 @@ function backendV(fresh) {                                             // asked 
    inside its lock right before it writes. The sheet check only changes what the screen shows; no write waits for it or
    uses it. Below "backend v11 with box codes" (WAIT mode) the app only sends: photos and Update wait on the phone. */
 const idMode = () => !!S.bvLive && S.bv >= 11 && S.ids === 1;
+/* Holds (v11 holds): the backend says it has them (hold: 1 in a ping or a sheet check); below that a hold stays on the
+   phone and its card says why. */
+const holdMode = () => idMode() && S.hold === 1;
 /* A ping's or a sheet check's answer: the backend's version and whether its box codes are on. A sheet check answered
    without a version is an older backend (rolled back while the app is open): WAIT. Into box-code mode: onIdMode. */
 function idsSeen(j, fromDay) {
   if (!j) return;
-  const was = idMode();
-  if (j.v != null) { S.bv = +j.v || 1; S.bvLive = true; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv)); S.ids = +j.ids === 1 ? 1 : 0; }
-  else if (fromDay) S.ids = 0;
+  const was = idMode(), wasHold = holdMode();
+  if (j.v != null) { S.bv = +j.v || 1; S.bvLive = true; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv)); S.ids = +j.ids === 1 ? 1 : 0; S.hold = +j.hold === 1 ? 1 : 0; }
+  else if (fromDay) { S.ids = 0; S.hold = 0; }
   if (!was && idMode()) setTimeout(onIdMode, 0);
-  if (was !== idMode()) render();
+  if (!wasHold && holdMode()) setTimeout(() => retryHoldOps(true), 0);   // holds kept on the phone meanwhile go now
+  if (was !== idMode() || wasHold !== holdMode()) render();
 }
 const idPart = s => String(s || '').split('.')[0];
 // Code.gs cellKey_ / strongTrk_ / gate_: A–G compared the way the backend compares them.
@@ -1009,7 +1054,12 @@ const sentBases = (x, fallback) => {
 };
 const foundOk = (row, bases) => bases.some(c => gateOk(row, c));
 const linkEdits = b => !!b.fullSave || !!(b.dropLinks || []).length || !!(b.dropNames || []).length;
-const waits = b => ((b.photos || []).length > 0 && !b.photosLinked) || isDirty(b) || linkEdits(b);
+// (a hold or release to write; or a held box that lost its row: it waits for Send as a new row, Attach, or Release)
+const waits = b => ((b.photos || []).length > 0 && !b.photosLinked) || isDirty(b) || linkEdits(b) || (!!b.onHold && (!!b.onHold.due || !!b.onHold.rekey || b.rowState === 'gone'));
+/* A held box (b.onHold, SPEC-HOLD): red on this card from the tap; the sheet follows. due: a change made here the sheet
+   hasn't confirmed yet ('hold' | 'release'). The card is red exactly while this is true. (S.held, heldTrk and countHeld
+   are the other "held": a box auto-send leaves for the operator.) */
+const isOnHold = b => !!b && !!b.onHold && b.onHold.due !== 'release';
 const ownTab = b => !!b.tab && b.tab === S.tabLive;
 /* Only such a box is written to: bound to its row by its code, nothing to check, in this phone's own log. */
 const canWrite = b => idMode() && !!b.rid && b.rowState === 'ok' && ownTab(b);
@@ -2406,6 +2456,15 @@ async function planSend(only, auto) {
     list = list.filter(b => !stale.includes(b));
     if (!list.length) return;
   }
+  // A box held before it was sent, sent by this tap: this is its hold's send (as autoSend's, cleared before it goes, so
+  // a repeat Skipped here never comes back by itself; kept to go again if this send gets no answer: sendFailed) — also
+  // one whose hold has no send of its own (held while a repeat bar or a skipped send waited for the operator).
+  if (!auto) for (const b of list) if (b.onHold && b.onHold.due !== 'release') {
+    HOLD_SEND.set(b.id, b.onHold.send != null ? b.onHold.send : watchHits(b).join(' · '));
+    if (b.onHold.send == null) continue;
+    delete b.onHold.send;
+    patchBox(b.id, x => { if (x.onHold) delete x.onHold.send; }).catch(() => {});
+  }
   S.busy = true; for (const b of list) { S.sending.add(b.id); S.sendAfter.delete(b.id); } render();
   barMsg(`Sending ${list.length} box${list.length === 1 ? '' : 'es'}…`);
   try {
@@ -2448,7 +2507,7 @@ async function planSend(only, auto) {
     const dupes = list.filter(b => hits[b.row.tracking]).map(b => ({ b, row: hits[b.row.tracking], trk: b.row.tracking, info: dupeInfo && dupeInfo[b.row.tracking] }));
     await triedNothing(dupes.map(d => d.b.id));
     if (!dupes.length) return await executeSend(list, auto, retry);
-    for (const d of dupes) S.sending.delete(d.b.id);
+    for (const d of dupes) { S.sending.delete(d.b.id); HOLD_SEND.delete(d.b.id); }   // (held: a repeat is the operator's, never sent again by itself)
     if (auto) {                                       // automatic sending never decides about repeats: hold it for the operator
       // The hold is kept on the box while its tracking stays the same, so a later start doesn't check it again (autoSend).
       for (const d of dupes) { S.held.add(d.b.id); await patchBox(d.b.id, x => { x.heldTrk = alnum(x.row.tracking); }); notice(`Box #${d.b.seq}: tracking ${d.b.row.tracking} is already in the sheet at row ${d.row}. Check it, then tap Send.`, true); }
@@ -2499,6 +2558,7 @@ async function bindTo(b, { rid, row, cells: c7, tab, day }) {
   placedNote([{ id: b.id, row: +row, tab, cells: sentFrom(b, c7), stamp: rid || null, acc: c7 }]);   // (see finishSend)
   rowWrites++;                                                                         // (a sheet check on its way: see syncDay)
   await patchBox(b.id, x => {
+    const lost = x.rowState === 'gone' || !!x.resendFresh;   // (held: its old hold ended with its old row)
     if (rid && (x.rowState === 'gone' || (x.rowState === 'legacy' && +x.sheetRow !== +row))) resetRowLinks(x);
     x.sheetRow = +row; if (tab) x.tab = tab; x.rowDay = day || x.day;
     if (!wasSent) { x.status = 'sent'; x.sentAt = Date.now(); x.sentCells = sentFrom(x, c7); }
@@ -2506,11 +2566,12 @@ async function bindTo(b, { rid, row, cells: c7, tab, day }) {
     x.accepted = (c7 && c7.length ? c7 : x.sentCells.slice(0, 7)).map(v => String(v ?? ''));
     if (rid) { x.rid = rid; x.rowState = 'ok'; } else { delete x.rid; x.rowState = 'legacy'; }
     delete x.stateInfo; delete x.sendTry; delete x.sendError; delete x.mayBeIn; delete x.heldTrk; delete x.resendFresh; delete x.resendFrom;
+    holdToRow(x, lost);                                 // (held: the hold goes to this row)
   });
   placedNote([], b.id);
-  S.held.delete(b.id); S.sending.delete(b.id); S.sendAfter.delete(b.id);
+  S.held.delete(b.id); S.sending.delete(b.id); S.sendAfter.delete(b.id); HOLD_SEND.delete(b.id);
   if (!wasSent) autoLabel([b.id]);
-  queueLinks(b.id);
+  queueLinks(b.id); queueHoldOp(b.id);
 }
 function resetRowLinks(b) {
   b.photosLinked = false; b.rowLinkIds = []; b.fullSave = true;
@@ -2547,6 +2608,14 @@ function autoLabel(ids) {
   }
 }
 async function sendFailed(list, e, automatic) {
+  // A box on hold sent by its hold that got no answer: its hold's send is kept, and the next sheet check that answers sends
+  // it (sendOffline) — never a loop meanwhile; its card says why it isn't in yet. Refused: the operator decides (Send).
+  for (const b of list) if (HOLD_SEND.has(b.id)) {
+    const s = HOLD_SEND.get(b.id); HOLD_SEND.delete(b.id);
+    if (e.backend) continue;
+    S.sendOffline = true;
+    await patchBox(b.id, x => { const h = x.onHold; if (h && h.due !== 'release' && !x.sheetRow && h.send == null) { h.send = s; h.err = e.message; h.errAt = Date.now(); } }).catch(() => {});
+  }
   // No answer from the backend (no signal, a dropped connection): no fault of the box. It isn't held, shows no error and
   // doesn't count towards the pause; it goes again when the phone is back online or the next sheet check gets an answer.
   if (automatic && !e.backend) {
@@ -2575,6 +2644,16 @@ function autoSend() {
     const w = watchHits(x).join(' · '), seen = S.sendAfter.get(x.id);
     S.sendAfter.delete(x.id);
     if (w && w !== seen) { notice(`Box #${x.seq}: ${w} — check it, then tap Send.`, true); continue; }
+    planSend([x]); return;
+  }
+  // A box held before it was in the sheet goes in once it is Ready, as a tap on Send (whatever the auto-send setting), and
+  // its hold follows the answer (noteAnswer) — not while a count is being fixed (+ / −), and not a possible repeat the
+  // operator decides on. A watch-list warning that wasn't on the card at the hold stops it: the operator looks first.
+  for (const x of allBoxes().filter(x => x.onHold && x.onHold.send != null && x.onHold.due !== 'release' && holdSends(x))) {
+    const w = watchHits(x).join(' · '), seen = x.onHold.send;
+    delete x.onHold.send; HOLD_SEND.set(x.id, seen);        // (cleared before it goes: a refusal or a repeat is the operator's)
+    patchBox(x.id, y => { if (y.onHold) delete y.onHold.send; });
+    if (w && w !== seen) { HOLD_SEND.delete(x.id); notice(`Box #${x.seq}: ${w} — check it, then tap Send.`, true); continue; }
     planSend([x]); return;
   }
   const b = autoNext(); if (!b) return;
@@ -2663,7 +2742,7 @@ async function noteAnswer(r, rows) {
     done.add(p.id);
     try {
       await patchBox(p.id, x => {
-        const n = noteOf(p, x);
+        const n = noteOf(p, x), lost = !!x.resendFresh;  // ("Send as a new row": its old hold ended there)
         x.sheetRow = +p.row; x.status = 'sent'; x.sentCells = n.cells; x.sentAt = Date.now(); if (tab) x.tab = tab; x.rowDay = x.day;
         if (n.check) { checked.add(p.id); x.rid = p.stamp; x.accepted = n.acc.slice(); x.rowState = 'check'; x.stateInfo = { why: 'changed', cells: n.check, row: +p.row, at: Date.now() }; x.labelDue = 1; }
         else {
@@ -2674,6 +2753,7 @@ async function noteAnswer(r, rows) {
           delete x.stateInfo;
         }
         delete x.sendTry; delete x.sendError; delete x.resendFresh; delete x.resendFrom; delete x.mayBeIn;
+        holdToRow(x, lost);                               // (held: the hold follows the answer, queued below)
       });
       placedNote([], p.id);
     } catch (e) { lostSave = lostSave || e; }                // (the box in memory has its row: the rest are noted all the same)
@@ -2697,9 +2777,12 @@ async function noteAnswer(r, rows) {
     done.add(id);
     await patchBox(id, x => { x.rowState = 'otherlog'; x.tab = w.tab; x.sheetRow = +w.row; x.status = 'sent'; x.sentAt = at; x.stateInfo = { why: 'elsewhere', at }; if (!x.sentCells) x.sentCells = cells(x); delete x.sendTry; }).catch(e => { lostSave = lostSave || e; });
   }
-  for (const id of done) { S.held.delete(id); S.sendAfter.delete(id); }
+  for (const id of done) {
+    S.held.delete(id); S.sendAfter.delete(id); HOLD_SEND.delete(id);
+    const x = S.boxes.get(id); if (x && x.onHold && x.onHold.send != null) await patchBox(id, y => { if (y.onHold) delete y.onHold.send; }).catch(() => {});   // (gone, copied, another log: its card asks)
+  }
   const took = placed.map(p => p.id).filter(id => !checked.has(id));
-  for (const id of took) queueLinks(id);
+  for (const id of took) { queueLinks(id); queueHoldOp(id); }
   autoLabel(took);                                      // setting: label(s) print as each box goes in (once per box: again too)
   return { done, lostSave, checked };
 }
@@ -2944,6 +3027,257 @@ async function refusedWrite(b, e) {
   // NO_IDS, "Unknown request.": WAIT mode (api) — the save waits on the phone
 }
 async function locateBox(b) { const j = await api('locate', { stamps: [b.rid], tab: b.tab }, 20000); return ((j.at || {})[b.rid] || []); }
+/* ================= holds (SPEC-HOLD) =================
+   Hold box (MORE) → why → the card is red at once, and the hold goes to the box's row by its code as soon as the box can
+   be written (in the sheet, bound by its code, nothing to check, its own log, a backend with holds): one request at a
+   time, like photo saves, and tried again by itself. A box held before it is in the sheet goes in at once (autoSend), as
+   if Send were tapped the moment it is Ready; its hold follows the append's answer. Release hold (two taps) goes the same
+   way. An answer is applied only to the tap it belongs to (its key and kind): a newer tap is never undone by an older
+   answer. Other phones see a hold at their next sheet check (each row's hold). */
+const HOLD_WHY = ['Damaged', 'Wrong count', 'Missing items', 'Opened/customs', 'Wrong label'];   // (the backend's list too)
+const holdReason = (why, txt) => (why || []).length ? why.join(', ') + (txt ? ': ' + txt : '') : (txt || '');
+const holdOk = (why, txt) => why.length > 0 || (String(txt || '').match(/[\p{L}\p{N}]/gu) || []).length >= 2;   // (the backend's NO_REASON rule)
+const sheetHold = h => ({ k: h.k, why: h.why || [], txt: h.txt || '', at: +h.at || 0, when: h.when || '', by: h.by || '', also: h.also || [], painted: h.painted ? 1 : 0 });
+const holdKeysOf = h => [h.k, ...(h.also || []).map(a => a.k)];
+const holdClock = ms => { const d = new Date(+ms || Date.now()), t = pad(d.getHours()) + ':' + pad(d.getMinutes()); return dayKeyOf(d) === TODAY() ? t : `${d.getDate()} ${MON[d.getMonth()]} ${t}`; };
+/* A box that lost its row (Not this box, Send as a new row, Attach): its hold goes to its next row under a new key — the
+   old one is the backend's "released" from then on. rekey is set only once the backend took the hold off its old row (or
+   may have): never at a tap that opens a list or a repeat bar the operator may close — until then the box's hold is an
+   ordinary gone hold, which a release on another phone ends here too (goneHold). */
+function rekeyHold(x) {
+  const h = x.onHold;
+  if (!h || !h.rekey || h.due === 'release') return false;
+  x.onHold = { k: uid(), why: h.why || [], txt: h.txt || '', at: h.at || Date.now(), tap: h.tap || h.at || Date.now(), by: 'this phone', also: [], due: 'hold' };
+  return true;
+}
+/* The box just got its row (a send's answer, an attach, its row found): its hold goes there afresh — no send left, no
+   failure of the send before it, and a new key if it lost its old row (lost: a GONE box attached, or "Send as a new row":
+   the backend ended its old hold when the code went onto the new row). */
+function holdToRow(x, lost) {
+  const h = x.onHold; if (!h) return;
+  for (const k of ['send', 'err', 'errAt', 'fails', 'refused']) delete h[k];
+  if (lost && h.due !== 'release') h.rekey = 1;
+  rekeyHold(x);
+}
+/* A box held before it was in the sheet goes in by itself (autoSend) once it is Ready — not while it is worked on, while
+   a count is being fixed (+ / −), or while it may be a repeat the operator decides on. (A box held while the operator
+   decides — the repeat bar open on it, a send skipped or refused — gets no send of its own: holdBox.) */
+const holdSends = x => !x.sheetRow && !S.sending.has(x.id) && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && !countHeld(x) && viewStatus(x) === 'ready' && !x.mayBeIn && !x.heldTrk;
+let HOLD_TRIES = [0, 2000, 6000, 15000];                  // a hold's first failure: up to 4 tries; then one each round (retryHoldOps)
+const HOLDQ = { q: [], running: false, cur: null };
+const HOLD_MOVED_ONCE = new Set();                        // a hold or release answered MOVED once: it goes once more (the retry finishes it)
+const HOLD_SEND = new Map();                              // box id → its hold's send, cleared as it goes (put back when the send got no answer)
+function queueHoldOp(id) { const b = S.boxes.get(id); if (!b || !b.onHold || !b.onHold.due) return; if (!HOLDQ.q.includes(id)) HOLDQ.q.push(id); runHoldOps(); }
+/* A hold or release that could go now (holdOp's own checks). One waiting for its row's check, its row or a Send is left
+   out of the retries: it goes when the wait ends (that tap, or the sheet check after it). */
+const holdCanGo = b => b.onHold.due === 'hold' ? canWrite(b) || (b.rowState === 'typed' && !!b.sheetRow && !(b.stateInfo || {}).why)
+  : !b.rid || (ownTab(b) && ['ok', 'gone'].includes(b.rowState));
+/* Holds that didn't reach the sheet go again by themselves, with photo saves' wait (2, 4 … 60 minutes); force (a sheet
+   check answered, back online, start-up): at once — not one the backend refused, which keeps its wait. A refusal that is
+   a bug (fails 99: no reason, no key) never goes again by itself. 'tap' (the bar's "holds"): every one, at once. */
+function retryHoldOps(force) {
+  if (!S.cfg.url || !S.cfg.token || S.notLinked || !holdMode()) return;
+  for (const b of allBoxes()) {
+    const h = b.onHold;
+    if (!h || !h.due || !holdCanGo(b) || HOLDQ.q.includes(b.id) || HOLDQ.cur === b.id) continue;
+    const wait = Math.min(3600000, 120000 * 2 ** Math.min(5, Math.max(0, (h.fails || 1) - 1)));
+    if (force === 'tap' || !h.errAt || (force && !h.refused) || ((h.fails || 0) < 99 && Date.now() - h.errAt >= wait)) queueHoldOp(b.id);
+  }
+}
+async function runHoldOps() {
+  if (HOLDQ.running) return;
+  HOLDQ.running = true;
+  try {
+    while (HOLDQ.q.length) {
+      const id = HOLDQ.q.shift(); HOLDQ.cur = id; render();
+      try { await holdOp(id); } catch (e) {} finally { HOLDQ.cur = null; }
+    }
+  } finally { HOLDQ.running = false; render(); }
+}
+const sameTap = (x, k0, mode0) => !!x && !!x.onHold && x.onHold.k === k0 && x.onHold.due === mode0;
+async function holdOp(id) {
+  let b = S.boxes.get(id);
+  if (!b || !b.onHold || !b.onHold.due || !holdMode()) return;   // (the card says why: no backend with holds yet)
+  const k0 = b.onHold.k, mode0 = b.onHold.due;           // the request belongs to this tap
+  let body;
+  if (mode0 === 'hold') {
+    if (b.rowState === 'typed') { if (!(await claimTyped(b))) return; b = S.boxes.get(id); if (!sameTap(b, k0, mode0)) { queueHoldOp(id); return; } }   // (a typed row: attached first)
+    if (!canWrite(b)) return;                             // check, copied, gone, another log, sent before codes: waits (its card says)
+    const h = b.onHold;
+    body = { mode: 'hold', stamp: b.rid, tab: b.tab, row: +b.sheetRow, key: k0, tap: h.tap || h.at, expect: b.accepted, why: h.why || [], text: h.txt || '' };
+  } else {
+    if (!b.rid) { await patchBox(id, x => { if (sameTap(x, k0, mode0)) { delete x.onHold; x.holdAt = Date.now(); } }); return; }   // (nothing of it is in the sheet)
+    if (!ownTab(b) || !['ok', 'gone'].includes(b.rowState)) return;   // (another log: no Release; check, copied: after the check)
+    body = { mode: 'release', stamp: b.rid, tab: b.tab, key: k0, expect: b.accepted };
+  }
+  const first = !b.onHold.err;
+  let ans = null, err = null;
+  for (const wait of first ? HOLD_TRIES : [0]) {
+    if (wait) { await new Promise(r => setTimeout(r, wait)); if (!sameTap(S.boxes.get(id), k0, mode0)) { queueHoldOp(id); return; } }
+    try { ans = await api('hold', body); err = null; break; } catch (e) { err = e; if (e.backend) break; }
+  }
+  if (err) return holdFailed(id, k0, mode0, err, first);
+  let say = '', stale = false;
+  await patchBox(id, x => {
+    if (!sameTap(x, k0, mode0)) { stale = true; return; }   // tapped again meanwhile: that newer tap goes next
+    x.holdAt = Date.now(); HOLD_MOVED_ONCE.delete(id);
+    if (mode0 === 'hold') {
+      if (ans.released) { say = `Box #${x.seq} was already released (${ans.released.by}, ${ans.released.when}).`; if (ans.hold) x.onHold = sheetHold(ans.hold); else delete x.onHold; }
+      else if (ans.hold) {
+        x.onHold = sheetHold(ans.hold); if (+ans.row >= 2) x.sheetRow = +ans.row;
+        say = ans.added ? `Box #${x.seq} was already on hold (${ans.hold.by}). Your reason was added to its note.` : `✓ Box #${x.seq} is on hold. Row ${ans.row} is red in the sheet.`;
+      }
+    } else {
+      delete x.onHold;
+      say = `✓ Box #${x.seq} released.` + (+ans.row >= 2 ? ` Row ${ans.row} is back to its colors.` : ans.noRow ? ' Its row is no longer in the sheet.' +
+        (ans.cleaned ? ` Row ${ans.cleaned} is back to its colors.` : '') + (ans.redLeft ? ` Row ${ans.redLeft} may still be red: recolor it in the sheet.` : '') : '');
+    }
+  });
+  if (stale) { queueHoldOp(id); return; }
+  if (say) { notice(say); if (say.startsWith('✓')) setTimeout(() => { if ($('#notice').textContent.startsWith(say)) notice(null); }, 6000); }
+  render();
+}
+/* A hold or release that didn't go. Refused by the backend: nothing was written — the box's state says why (it goes again
+   once the box is ok), or another phone's newer hold shows. No answer, or another error: it tries again by itself. */
+async function holdFailed(id, k0, mode0, e, first) {
+  const b = S.boxes.get(id);
+  if (!b) return;
+  if (!sameTap(b, k0, mode0)) { queueHoldOp(id); return; }
+  const c = e.backend ? e.code || '' : '';
+  if (e.backend && (c === 'NO_IDS' || /^Unknown request\./.test(e.message))) { render(); return; }   // (api: WAIT, or no holds yet: the card says)
+  if (c === 'HOLD_CHANGED') {                             // a release by an older key: another phone holds it now
+    const h = (e.info || {}).hold;
+    await patchBox(id, x => { if (!sameTap(x, k0, mode0)) return; if (h) x.onHold = sheetHold(h); else delete x.onHold; x.holdAt = Date.now(); });
+    if (h) notice(`Box #${b.seq} was held again on another phone (${h.by}, ${h.when}: ${holdReason(h.why, h.txt)}). Your release was not done.`, true);
+    return render();
+  }
+  if (c === 'MOVED') {
+    if (!HOLD_MOVED_ONCE.has(id)) { HOLD_MOVED_ONCE.add(id); queueHoldOp(id); return; }   // once more: the retry finishes it on the real row
+    HOLD_MOVED_ONCE.delete(id);
+    const row = +(e.info || {}).row || +b.sheetRow;
+    notice(movedText(b, row), true);
+    return setState(id, 'check', { why: 'moved', row, cells: (b.accepted || []).slice() }, b.rid);
+  }
+  if (['NO_ROW', 'CLEARED', 'TWO_ROWS', 'CHECK', 'OTHER_TAB', 'BAD_STAMP'].includes(c)) return refusedWrite(b, e);
+  const bug = c === 'NO_REASON' || c === 'BAD_KEY';      // (never by itself again; the bar's tap can)
+  await patchBox(id, x => { if (!sameTap(x, k0, mode0)) return; const h = x.onHold; h.err = e.message; h.errAt = Date.now(); h.fails = bug ? 99 : (h.fails || 0) + 1; h.refused = !!e.backend; });
+  if (bug) notice(e.message, true);
+  else if (first && mode0 === 'hold') notice(`Box #${b.seq} is on hold on this phone, but row ${b.sheetRow} couldn’t turn red yet (${e.message}). It tries again by itself.`, true);
+  render();
+}
+/* Hold box → the reason sheet's Hold box: red here at once. In the sheet: its hold goes now (or when it can). Not in the
+   sheet yet: it goes in at once when it is Ready (autoSend), a watch-list name seen at this tap noted (send). */
+async function holdBox(id, why, txt) {
+  if (!S.boxes.get(id) || !holdOk(why, txt)) return;
+  const now = Date.now();
+  let flying = false, decides = false;
+  await patchBox(id, x => {
+    x.onHold = { k: uid(), why, txt, at: now, tap: now, by: 'this phone', also: [], due: 'hold' };
+    if (!x.sheetRow) {
+      // Its own send on its way: that send is the hold's (kept to go again if it gets no answer; refused, or a repeat: the
+      // operator's). Waiting for the operator (the repeat bar open on it, or a send he skipped or that was refused): he
+      // sends it. Otherwise it goes in by itself once Ready (autoSend).
+      const seen = watchHits(x).join(' · ');
+      flying = S.sending.has(x.id); decides = !flying && (S.held.has(x.id) || (!!S.plan && S.plan.list.some(p => p.id === x.id)));
+      if (flying) HOLD_SEND.set(x.id, seen); else if (!decides) x.onHold.send = seen;
+    }
+    x.holdAt = now;
+  });
+  const x = S.boxes.get(id); if (!x) return;
+  if (x.sheetRow) queueHoldOp(id);
+  else {
+    const go = !flying && !decides && holdSends(x);
+    notice(flying ? `Box #${x.seq} is on hold. It goes into the sheet in red with its send.`
+      : decides ? `Box #${x.seq} is on hold on this phone. It goes into the sheet in red when you send it.`
+      : go ? `Box #${x.seq} is on hold. It goes into the sheet in red now.` : `Box #${x.seq} is on hold on this phone. It goes into the sheet in red once it is ready.`);
+    autoSend();
+  }
+  render();
+}
+/* Release hold (its second tap). Never in the sheet (no code), or kept on this phone only (a backend that can't show
+   holds yet, and the sheet never confirmed it): it ends here — a hold that landed after all shows again at a sheet check,
+   and is released there. Otherwise the card stops being red at once and the release goes. */
+async function releaseHold(id) {
+  const b = S.boxes.get(id); if (!b || !b.onHold) return;
+  HOLD_SEND.delete(id);
+  if (!b.rid || (!holdMode() && b.onHold.due === 'hold' && HOLDQ.cur !== id)) { await patchBox(id, x => { delete x.onHold; x.holdAt = Date.now(); }); render(); return; }
+  await patchBox(id, x => { const h = x.onHold; if (!h) return; h.due = 'release'; for (const k of ['rekey', 'send', 'err', 'errAt', 'fails', 'refused']) delete h[k]; x.holdAt = Date.now(); });
+  queueHoldOp(id); render();
+}
+/* Held boxes whose hold isn't in the sheet and needs a tap or a retry (the bar's "holds"). A hold waiting for its row's
+   check counts in "need checking" instead; one whose row is in another log than this phone's now can't go from here
+   (no tap helps: it goes when the phone logs into that log again, and its card says so). */
+const holdsWaiting = () => allBoxes().filter(b => {
+  const h = b.onHold; if (!h || !h.due || needsCheck(b) || b.rowState === 'otherlog') return false;
+  if (h.due === 'release' || b.sheetRow) return !!h.err;
+  const v = viewStatus(b);
+  return v === 'check' || v === 'error' || ((h.send == null || !!h.err || !!b.mayBeIn || !!b.heldTrk) && !['sending', 'reading', 'queued', 'unread'].includes(v));
+}).sort((a, c) => a.day.localeCompare(c.day) || a.seq - c.seq);
+/* What the hold panel says about the sheet (the first that applies). */
+function holdStatus(b) {
+  const h = b.onHold, row = b.sheetRow;
+  if (b.rowState === 'otherlog') return h.due ? `Not in ${b.tab || 'its log'} yet, and this phone logs into ${S.tabLive || 'another log'} now: the hold goes when this phone logs into ${b.tab || 'that log'} again.`
+    : `Held in ${b.tab || 'another log'}. Release it from a phone that logs into ${b.tab || 'that log'}.`;
+  if (b.rowState === 'gone') return 'Its row is no longer in the sheet. Send it as a new row or attach it, and it goes in red there.';
+  if (!h.due) return h.painted === 0 ? `Held, but row ${row} isn’t red in the sheet yet. The phone that held it tries again.` : `Row ${row} is red in the sheet. The reason is in a note on its customer cell.`;
+  if (!row) {
+    const v = viewStatus(b);
+    if (v === 'sending') return 'Putting it on the sheet…';
+    if (['reading', 'queued', 'unread'].includes(v)) return 'Not in the sheet yet. It goes in red as soon as it is read.';
+    if (v === 'check' || v === 'error') return 'Not in the sheet: fix what the card asks below and tap Looks good (or Read again). Then it goes in red.';
+    if (h.send == null || b.mayBeIn || b.heldTrk) return 'Not in the sheet. Tap Send to sheet to put it in (red).';
+    if (h.err) return `Not in the sheet yet (${h.err}). It goes again by itself.`;   // (its send got no answer)
+    return 'Putting it on the sheet…';
+  }
+  if (!holdMode()) return 'Kept on this phone: the sheet can’t show holds until the backend is updated.';
+  if (['check', 'dup', 'legacy'].includes(b.rowState) || (b.rowState === 'typed' && (b.stateInfo || {}).why)) return 'On this phone only: the sheet turns red after you check its row (below).';
+  if (h.err && HOLDQ.cur !== b.id) return `Not in the sheet yet (${h.err}). It goes again by itself.`;
+  return 'Putting it on the sheet…';
+}
+/* The hold panel: first in the opened card. A red strip (when, who), the reason (and other phones'), where it stands,
+   and Release hold — never in MORE, never near Delete box. Releasing: one muted line instead. */
+function holdPanelHtml(b) {
+  const h = b.onHold; if (!h) return '';
+  // (its row in another log than this phone's now: nothing goes from here until the phone logs into that log again)
+  if (h.due === 'release' && b.rowState === 'otherlog') return `<div class="reasons">${esc(`Release not in ${b.tab || 'its log'} yet, and this phone logs into ${S.tabLive || 'another log'} now: it goes when this phone logs into ${b.tab || 'that log'} again. Until then its row there may stay red.`)}</div>`;
+  if (h.due === 'release') return h.err ? `<div class="reasons">${esc(`Release not in the sheet yet (${h.err}). It goes again by itself.`)}</div>`
+    : `<div class="muted">${esc(!holdMode() ? 'Release kept on this phone: the sheet can’t show holds until the backend is updated.'
+      : b.sheetRow ? `Releasing… row ${b.sheetRow} goes back to its colors.` : 'Releasing…')}</div>`;
+  const also = (h.also || []).map(a => `<div>${esc(`Also ${holdClock(a.at)} · ${a.by}: ${holdReason(a.why, a.txt)}`)}</div>`).join('');
+  const rel = b.rowState === 'otherlog' && !h.due ? '' : `<button type="button" class="btn release" data-act="release">${S.relTap && S.relTap.id === b.id ? 'Tap again to release' : 'Release hold'}</button>`;
+  return `<div class="hold-panel" role="group" aria-label="Held"><div class="hold-strip">${esc(`HELD · ${holdClock(h.at)} · ${h.by || 'this phone'}`)}</div>` +
+    `<div class="hold-reason">${esc(holdReason(h.why, h.txt))}</div>${also}<div class="hold-status">${esc(holdStatus(b))}</div>${rel}</div>`;
+}
+/* The reason sheet (Hold box in MORE): quick reasons (toggles) and/or typed text; Hold box stays off until there is one. */
+function openHoldPrompt(b) {
+  S.holdFor = b.id; S.holdWhy = new Set();
+  $('#hpTitle').textContent = `Hold box #${b.seq} — ${caps(b.row.customer) || 'NO NAME'}`;
+  $('#hpWhy').innerHTML = HOLD_WHY.map(w => `<button type="button" class="btn" data-why="${esc(w)}" aria-pressed="false">${whyLabel(w, false)}</button>`).join('');
+  $('#hpText').value = '';
+  hpShow(); $('#holdPrompt').hidden = false;
+  $('#hpWhy [data-why]').focus();
+}
+/* A quick reason's label (✓ in front when picked): a narrow phone breaks "Opened/customs" after its slash, never inside
+   a word. */
+const whyLabel = (w, on) => (on ? '<span class="ck" aria-hidden="true">✓ </span>' : '') + esc(w).replace(/\//g, '/<wbr>');
+/* The sheet never moves under the finger: the hint keeps its place when it isn't needed (hidden, not removed), so a
+   quick second tap lands on the reason it was aimed at. */
+function hpShow() {
+  const on = holdOk(HOLD_WHY.filter(w => S.holdWhy.has(w)), $('#hpText').value);
+  for (const e of $('#hpWhy').querySelectorAll('[data-why]')) { const p = S.holdWhy.has(e.dataset.why); e.setAttribute('aria-pressed', String(p)); e.innerHTML = whyLabel(e.dataset.why, p); }
+  $('#hpGo').disabled = !on; $('#hpHint').style.visibility = on ? 'hidden' : '';
+}
+function hpClose() { $('#holdPrompt').hidden = true; S.holdFor = null; S.holdWhy = null; }
+$('#hpWhy').addEventListener('click', e => { const w = e.target.closest('[data-why]'); if (!w || !S.holdWhy) return; if (S.holdWhy.has(w.dataset.why)) S.holdWhy.delete(w.dataset.why); else S.holdWhy.add(w.dataset.why); hpShow(); });
+$('#hpText').addEventListener('input', () => { if (S.holdWhy) hpShow(); });
+$('#hpCancel').addEventListener('click', hpClose);
+$('#hpGo').addEventListener('click', () => {
+  const id = S.holdFor; if (!id || !S.holdWhy) return;
+  const why = HOLD_WHY.filter(w => S.holdWhy.has(w)), txt = $('#hpText').value.replace(/\s+/g, ' ').trim().slice(0, 300);
+  if (!holdOk(why, txt)) return;
+  hpClose(); holdBox(id, why, txt);
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.holdFor) hpClose(); });
 /* ================= label printing ==========   "Print label" sends the customer name (and piece, e.g. 1 / 2) to the backend; the print helper on the
    laptop prints the 700 Islands label on the D520 a few seconds later (tools/print_agent.py). */
 /* Every box's label says 1 / 1 (operator's rule: one box = one piece). A "2 OF 2" printed on the carrier's
@@ -3052,16 +3386,17 @@ async function syncDay() {
   if (!S.ready || syncBusy || S.busy || document.hidden || !S.cfg.url || !S.cfg.token) return;   // (not before this copy's boxes are loaded)
   syncBusy = true;
   const day = syncFor || S.day;
-  let done = false;
+  let done = false, answered = false;
   try {
     const asked = Date.now(), wrote = rowWrites, j = await api('dayRows', { day }), { rows = [], tab, from = 0 } = j;
+    answered = true;
     readWaiting();                                        // the backend answers (no 'online' event when Wi-Fi had no internet): failed reads go again
     // A send on its way, or one that went (or a row written, or a box marked as sent) while these rows were read: they
     // may not have its row — the next round sees it with its box.
     if (S.busy || S.sending.size || rowWrites !== wrote) return;
     daySynced.set(day, Date.now());
     if (tab) seeTab(tab);
-    if (idMode()) await syncIds(day, rows, tab, from, asked); else await syncWait(day, rows, tab, from, asked);
+    if (idMode()) await syncIds(day, rows, tab, from, asked, +j.hold === 1); else await syncWait(day, rows, tab, from, asked);
     for (const id of S.expanded) { const b = S.boxes.get(id); if (b) loadPics(b); }
     retryLinks();                                         // the backend answers: photos that didn't save go again
     if (S.sendOffline) { S.sendOffline = false; autoSend(); }   // and a box whose automatic send got no answer goes again
@@ -3069,16 +3404,22 @@ async function syncDay() {
   } catch (e) { /* no connection or an older backend: the device's own boxes still work */ }
   finally {
     syncBusy = false;
+    // The backend answered, so the signal is back ('online' often doesn't fire at the edge of coverage): a hold that got no
+    // answer goes again at once (not one the backend refused: that keeps its wait).
+    if (answered) retryHoldOps(true);
     if (done && day === S.day) { const od = otherDay(); if (od) { syncFor = od; syncDay(); syncFor = null; } }   // then one other day that needs it
   }
 }
 /* Box b is shown on row r, the one row carrying its code (bid): the card shows what the sheet holds (unless it has a change
-   of its own still to update, or is being read), and the gate decides whether its writes may go (rowState). */
-async function bindRow(b, r, day, tab, bid, asked) {
+   of its own still to update, or is being read), and the gate decides whether its writes may go (rowState). holdOn: the
+   answer came from a backend with holds, so r.hold says whether the box is held. */
+async function bindRow(b, r, day, tab, bid, asked, holdOn) {
   const c7 = s7(r.cells);
   const found = await withBoxWrite(b.id, async () => {
     const x = S.boxes.get(b.id); if (!x) return false;
-    const before = JSON.stringify(x), fresh = !x.sheetRow;
+    const before = JSON.stringify(x), fresh = !x.sheetRow, lost = !!x.resendFresh;
+    // (a hold whose old row the backend may have ended — an Attach whose answer got lost — goes to the row it is found on)
+    const rekeyed = !!x.onHold && !!x.onHold.rekey && x.onHold.due !== 'release';
     if (x.updTry && sameKeys(c7, x.updTry.cells)) updateTook(x, x.updTry, c7);   // its own Update, whose answer got lost: it worked
     // Found by its code for the first time (its send's answer got lost, "Send as a new row" not answered yet, a box said
     // gone): the row is its own only while it passes the gate against what it sent — never against nothing. Otherwise it
@@ -3118,6 +3459,15 @@ async function bindRow(b, r, day, tab, bid, asked) {
         x.rowState = 'check'; x.accepted = base;
       }
     }
+    if (first || rekeyed) holdToRow(x, lost);            // (held, found on its row: the hold goes there)
+    // The row's hold, as every phone sees it — only from a backend that has holds (one without them can't say "not held":
+    // the hold stays), and only from a sheet check asked after this box's last hold tap or answer (an older one is stale).
+    if (holdOn && asked >= (x.holdAt || 0)) {
+      const h = x.onHold, rh = r.hold || null, sh0 = rh && sheetHold(rh);
+      if (!h || !h.due) { if (rh) { if (JSON.stringify(sh0) !== JSON.stringify(h)) x.onHold = sh0; } else if (h && !h.rekey) delete x.onHold; }
+      else if (h.due === 'hold') { if (rh && rh.painted && holdKeysOf(rh).includes(h.k)) x.onHold = sh0; }   // (its answer got lost: it went)
+      else if (!rh) delete x.onHold;                     // (a release whose answer got lost: it went)
+    }
     if (JSON.stringify(x) !== before) await saveBox(x);
     return first && !x.imported && !strange;
   });
@@ -3125,7 +3475,7 @@ async function bindRow(b, r, day, tab, bid, asked) {
   // Another phone's box takes its row's links (see takePics) — not while this phone saves them (its own new links come with
   // the reply), nor from a reply asked for before its last save, nor while the card is busy: next round.
   if (x && x.imported && r.pics && S.linking !== x.id && LINK.cur !== x.id && !picsBusy(x.id) && !(x.picsAt > asked) && JSON.stringify(x.pics || []) !== JSON.stringify(r.pics || [])) await takePics(x.id, r.pics || [], asked);
-  if (found && x) { autoLabel([x.id]); queueLinks(x.id); }   // its send's answer got lost: in the sheet now
+  if (found && x) { autoLabel([x.id]); queueLinks(x.id); queueHoldOp(x.id); }   // its send's answer got lost: in the sheet now
 }
 function setDup(x, rows, bid, tab, fallback) {
   const at = Date.now();
@@ -3149,7 +3499,9 @@ const ownStuff = b => (b.photos || []).some(id => (S.photos.get(id) || {}).src !
 async function removeQuiet(id, typed) {                // recheck under the same lock that stores a shot or edit
   return withBoxWrite(id, async () => {
     const b = S.boxes.get(id); if (!b || (typed && b.rowState !== 'typed')) return;
-    if (ownStuff(b) || camOn(id) || hasPendingEdit(id) || picsBusy(id)) {
+    // (a hold made here and not in the sheet yet, or its reason sheet open: kept. A card that only shows the sheet's hold
+    // goes: the box bound to that row shows the hold at its next sheet check)
+    if (ownStuff(b) || camOn(id) || hasPendingEdit(id) || picsBusy(id) || (b.onHold && (typed || b.onHold.due)) || S.holdFor === id) {
       if (typed && (b.stateInfo || {}).why !== 'typed-changed') { b.stateInfo = { why: 'typed-changed', at: Date.now() }; await saveBox(b); }
       return;
     }
@@ -3159,7 +3511,7 @@ async function removeQuiet(id, typed) {                // recheck under the same
     return true;
   });
 }
-async function syncIds(day, rows, tab, from, asked) {
+async function syncIds(day, rows, tab, from, asked, holdOn) {
   const here = b => !b.tab || !tab || b.tab === tab;
   const byBid = new Map(), byBox = new Map();
   for (const r of rows) if (r.bid) byBid.set(r.bid, [...(byBid.get(r.bid) || []), r]);
@@ -3182,14 +3534,16 @@ async function syncIds(day, rows, tab, from, asked) {
     seen.add(bid);
     if (rs.length > 1) await markDup(b, rs, bid, tab);
     else if (b.rowState === 'dup') verify.add(b.id);     // the other row may be listed on a different day
-    else await bindRow(b, rs[0], day, tab, bid, asked);
+    else await bindRow(b, rs[0], day, tab, bid, asked, holdOn);
   }
-  // 4. a code no box here holds: another phone's box (a card deleted here stays away: goneBids)
-  const goneB = new Set(lsList('goneBids')), mine = new Set(allBoxes().map(b => b.id));
+  // 4. a code no box here holds: another phone's box, held if its row is. A card deleted here stays away (goneBids) —
+  // unless it was deleted held and its row is held in the sheet now (goneHeld): it comes back, with Release.
+  const goneB = new Set(lsList('goneBids')), goneH = new Set(lsList('goneHeld')), mine = new Set(allBoxes().map(b => b.id));
   for (const [bid, rs] of byBid) {
-    if (seen.has(bid) || goneB.has(bid) || mine.has(idPart(bid))) continue;
-    if (rs.length > 1) await importCard(day, tab, rs[0], { rid: bid, rowState: 'dup', accepted: rs[0].cells.slice(0, 7), stateInfo: { why: 'two-rows', rows: rs.map(r => ({ row: +r.row, cells: r.cells.slice(0, 7) })), at: Date.now() } });
-    else await importCard(day, tab, rs[0], { rid: bid, rowState: 'ok', accepted: rs[0].cells.slice(0, 7).map(v => String(v ?? '')) });
+    if (seen.has(bid) || (goneB.has(bid) && !(goneH.has(bid) && holdOn && rs[0].hold)) || mine.has(idPart(bid))) continue;
+    const held = holdOn && rs[0].hold ? { onHold: sheetHold(rs[0].hold), holdAt: asked } : {};
+    if (rs.length > 1) await importCard(day, tab, rs[0], Object.assign({ rid: bid, rowState: 'dup', accepted: rs[0].cells.slice(0, 7), stateInfo: { why: 'two-rows', rows: rs.map(r => ({ row: +r.row, cells: r.cells.slice(0, 7) })), at: Date.now() } }, held));
+    else await importCard(day, tab, rs[0], Object.assign({ rid: bid, rowState: 'ok', accepted: rs[0].cells.slice(0, 7).map(v => String(v ?? '')) }, held));
   }
   // 5. rows with no code: typed by hand (or written before codes)
   const legacy = allBoxes().filter(b => (b.rowDay || b.day) === day && here(b) && !b.imported && b.rowState === 'legacy');
@@ -3205,7 +3559,7 @@ async function syncIds(day, rows, tab, from, asked) {
   if (want.length) {
     want.forEach(b => LOCATED.set(b.id, now));
     const j = await api('locate', { stamps: want.map(b => b.rid), tab });
-    for (const b of want) await located(S.boxes.get(b.id), (j.at || {})[b.rid] || [], tab, asked);
+    for (const b of want) await located(S.boxes.get(b.id), (j.at || {})[b.rid] || [], tab, asked, +j.hold === 1, j.noRowHold);
   }
   // A box gone whose row was moved and lost its code (cut A:G, typed again): one row of the day with no code holds
   // exactly what it was accepted with — the card offers it (Attach: the operator decides).
@@ -3229,14 +3583,24 @@ function goneCheck(day) {
   };
 }
 /* Where a box's code is now (locate): nowhere — gone (deleted); on an emptied row — gone; on one row — bound there (under
-   that row's day: ELSEWHERE when not its own); on two or more — dup. */
-async function located(b, at, tab, asked) {
+   that row's day: ELSEWHERE when not its own); on two or more — dup. Gone: its hold as every phone sees it (noRowHold, from
+   a backend that says it: an older one can't say "not held", and the hold stays). */
+async function located(b, at, tab, asked, holdOn, noRowHold) {
   if (!b || !b.rid) return;
-  if (!at.length) return goneState(b.id, 'deleted');
+  if (!at.length) { if (holdOn && noRowHold && typeof noRowHold === 'object') await goneHold(b.id, b.rid, noRowHold[b.rid] || null, asked || 0); return goneState(b.id, 'deleted'); }
   if (at.length > 1) return markDup(b, at, b.rid, tab);
-  if (at[0].empty) return goneState(b.id, 'emptied');
-  return bindRow(b, at[0], at[0].day || b.rowDay || b.day, tab, b.rid, asked || Date.now());
+  if (at[0].empty) { if (holdOn) await goneHold(b.id, b.rid, at[0].hold || null, asked || 0); return goneState(b.id, 'emptied'); }
+  return bindRow(b, at[0], at[0].day || b.rowDay || b.day, tab, b.rid, asked || Date.now(), holdOn);
 }
+/* A box whose code is on no row, or on an emptied one: rh, the hold every phone sees for that code (null: none). A hold the
+   sheet showed here (no tap of its own on its way, not one waiting for its next row: rekey) that the sheet no longer has
+   — released on another phone, or ended there — ends here too: "Send as a new row" never brings it back. Only from a
+   sheet check asked after its last hold tap or answer (as bindRow). */
+const goneHold = (id, rid, rh, asked) => patchBox(id, x => {
+  const h = x.onHold; if (!h || h.due || h.rekey || x.rid !== rid || asked < (x.holdAt || 0) || rowActions.has(id)) return;   // (an Attach on its way: its answer decides)
+  if (!rh) delete x.onHold;
+  else { const s = sheetHold(rh); if (JSON.stringify(s) !== JSON.stringify(h)) x.onHold = s; }
+}).then(() => render());
 /* Rows without codes each get a card. Match twins at the same row first for the display. Claims still check cells. */
 async function syncTyped(day, rows, tab, from, asked, hide) {
   const typed = allBoxes().filter(b => b.day === day && (!b.tab || !tab || b.tab === tab) && b.rowState === 'typed');
@@ -3590,7 +3954,14 @@ const claimText = (e, row, b) => ({
 let confirmDelPanel = false;
 function deleteConfirmHtml(b) {
   const count = b.photos.filter(id => S.photos.has(id)).length, unsure = b.sheetRow ? count - driveSavedIds(b).size : 0;
-  return `<div class="confirm"><span>Delete box #${b.seq} and its ${count} photo${count === 1 ? '' : 's'}?${b.sheetRow ? ' Its row stays in the sheet.' : ''}${unsure > 0 ? ` <b>${unsure} of ${count === 1 ? 'it' : 'them'} ${unsure === 1 ? 'isn’t' : 'aren’t'} confirmed in Drive and will be lost.</b>` : ''}</span>
+  // (what the sheet has of the hold: confirmed there — its row is red; not there yet — a tap still on its way, or kept on
+  // this phone: it ends with the card, and comes back with it only if it reached the sheet after all. Its row gone —
+  // deleted or emptied by the office: no sheet check lists it, so its card never comes back and no phone can release it)
+  const h = b.onHold, gone = b.rowState === 'gone', held = !isOnHold(b) ? '' : !b.rid || h.due ? ' Its hold is only on this phone and ends with it.'
+    : b.rowState === 'otherlog' ? ` Deleting the card doesn’t take the red off its row in ${b.tab || 'the other log'}: release it from a phone that logs into ${b.tab || 'that log'}.`
+    : gone ? ' Its row is no longer in the sheet, but its hold is still on: tap Release hold (above) first. Once the card is deleted, no phone can release it, and a row the office only emptied stays red.'
+    : ' Release it first if the problem is solved: deleting the card doesn’t take the red off. While its row is held, its card comes back.';
+  return `<div class="confirm"><span>Delete box #${b.seq} and its ${count} photo${count === 1 ? '' : 's'}?${b.sheetRow && !gone ? ' Its row stays in the sheet.' : ''}${unsure > 0 ? ` <b>${unsure} of ${count === 1 ? 'it' : 'them'} ${unsure === 1 ? 'isn’t' : 'aren’t'} confirmed in Drive and will be lost.</b>` : ''}${held}</span>
     <button type="button" class="btn small danger" data-act="del-yes">Delete</button><button type="button" class="btn small" data-act="del-no">Keep</button></div>`;
 }
 /* The amber or red panel shows only while something of the box waits (photos, a change, a resend); otherwise one muted line. */
@@ -3684,15 +4055,18 @@ function cardHtml(b) {
   const watch = watchHits(b), rs = b.imported && vs === 'sent' ? [] : reasons(b);
   const noteChip = b.note ? [`<span class="chip note">NOTE: ${esc(b.note.length > 90 ? b.note.slice(0, 88) + '…' : b.note)}</span>`] : [];
   const unsaved = b.sheetRow && !b.photosLinked && b.linkError ? ['<span class="chip bad">PHOTOS NOT SAVED YET</span>'] : [];
-  const chips = [...watch.map(w => `<span class="chip bad">${esc(w)}</span>`), stateChip(b), ...unsaved, ...noteChip, ...b.flags.map(f => `<span class="chip flag">${esc(f)}</span>`), ...(ex ? b.badges.map(x => `<span class="chip">${esc(x)}</span>`) : [])].join('');
-  let h = `<article class="card" data-id="${esc(b.id)}"><button type="button" class="card-top" data-act="toggle" aria-expanded="${ex}">
+  const held = isOnHold(b), hr = held ? holdReason(b.onHold.why, b.onHold.txt) : '';   // held: red, HELD above its status, a HELD chip
+  const holdChip = held ? [`<span class="chip onhold">${esc('HELD: ' + (hr.length > 54 ? hr.slice(0, 53) + '…' : hr))}</span>`] : [];
+  const chips = [...holdChip, ...watch.map(w => `<span class="chip bad">${esc(w)}</span>`), stateChip(b), ...unsaved, ...noteChip, ...b.flags.map(f => `<span class="chip flag">${esc(f)}</span>`), ...(ex ? b.badges.map(x => `<span class="chip">${esc(x)}</span>`) : [])].join('');
+  let h = `<article class="card${held ? ' onhold' : ''}" data-id="${esc(b.id)}"><button type="button" class="card-top" data-act="toggle" aria-expanded="${ex}">
     <span class="no">#${b.seq}</span><span class="who"><b>${esc(row.customer || (vs === 'reading' ? 'Reading…' : 'Box ' + b.seq))}</b><span>${esc(sub)}</span></span>
-    <span class="st ${vs}">${esc(st)}</span></button>`;
+    ${held ? `<span class="st-pair"><span class="st onhold">HELD</span><span class="st ${vs}">${esc(st)}</span></span>` : `<span class="st ${vs}">${esc(st)}</span>`}</button>`;
   if (chips) h += `<div class="chips">${chips}</div>`;
   if (!ex) return h + '</article>';
   const ph = b.photos.map(id => S.photos.get(id)).filter(Boolean);
   const labels = ph.filter(p => p.kind === 'label'), items = ph.filter(p => p.kind !== 'label');
   h += `<div class="detail${S.active.has(b.id) ? ' is-reading' : ''}">`;   // being read: the old contents dim until the new ones are in
+  h += holdPanelHtml(b);                              // held: first, above any error or row panel
   if (b.readError) h += `<div class="err">${esc(b.readError)}</div>`;
   h += stateHtml(b);                                  // its row by its code: check, gone, copied, another log, sent before codes
   if (rs.length && ['check', 'dirty', 'sent'].includes(vs)) h += `<div class="reasons"><b>Check before sending</b><ul>${rs.map(r => `<li>${esc(r)}</li>`).join('')}</ul></div>`;
@@ -3720,7 +4094,7 @@ function cardHtml(b) {
     proof.map(c => `<div class="line"><span>${esc(c.line)}</span><span class="thumbs">${onLine(c).map(thumbHtml).join('')}</span></div>`).join('') + looseHtml + `</div>`;
   else if (items.length) h += `<div class="thumbs">${items.map(p => thumbHtml(p.id)).join('')}</div>`;
   const cardCamOff = !S.ready || phoneCardOn(b.id) ? ' disabled' : '';
-  h += `<div class="card-actions">${readingHtml(b)}${b.sendError ? `<div class="err">Automatic send failed: ${esc(b.sendError)}. This box is held; fix it and tap Send.</div>` : ''}
+  h += `<div class="card-actions">${readingHtml(b)}${b.sendError ? `<div class="err">Automatic send failed: ${esc(b.sendError)}. This box waits; fix it and tap Send.</div>` : ''}
     ${vs === 'ready' && !S.busy && !phoneCardOn(b.id) ? '<button type="button" class="btn go card-primary" data-act="send1">Send to sheet</button>' : ''}
     ${vs === 'check' || ((vs === 'sent' || vs === 'dirty') && b.flags.some(f => /^NOT IN CONTENTS — |^NOTE CHANGED AFTER THE CONTENTS/.test(f) || PHOTO_FLAG.test(f))) ? '<button type="button" class="btn primary card-primary" data-act="ok">Looks good</button>' : ''}
     ${vs === 'dirty' && (canWrite(b) || (idMode() && b.rowState === 'typed' && !(b.stateInfo || {}).why)) ? '<button type="button" class="btn upd card-primary" data-act="upd">Update sheet row</button>' : ''}
@@ -3730,6 +4104,7 @@ function cardHtml(b) {
     <button type="button" class="btn" data-act="totals">${b.noTotals ? 'Add (TOTAL)' : 'No (TOTAL)'}</button>
     <button type="button" class="btn" data-act="cam"${cardCamOff}>+ Camera</button>
     <button type="button" class="btn" data-act="printn" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>Print 1/N…</button>
+    ${!held && !['otherlog', 'gone'].includes(b.rowState) && !(b.rowState === 'typed' && (b.stateInfo || {}).why) ? '<button type="button" class="btn hold" data-act="hold">Hold box</button>' : ''}
     ${b.undoUpdate && b.undoUpdate.until > Date.now() && canWrite(b) ? '<button type="button" class="btn" data-act="upd-undo">Undo update</button>' : ''}
     </div></div>
     <div class="card-delete"><button type="button" class="btn danger" data-act="del">Delete box</button></div></div>`;
@@ -3749,13 +4124,15 @@ const dayStatusFilters = [
   { key: 'check', label: 'to check', matches: ['check', 'dirty', 'error', 'wrong'] },
   { key: 'reading', label: 'reading', matches: ['reading', 'queued', 'sending', 'unread'] },
   { key: 'missing', label: 'not in sheet', matches: ['wrong'] },
-  { key: 'needs', label: 'need checking', matches: [] }
+  { key: 'needs', label: 'need checking', matches: [] },
+  { key: 'onhold', label: 'held', matches: [] }          // (held boxes, SPEC-HOLD)
 ];
 function boxMatchesFilter(b, key) {
   const status = viewStatus(b);
   if (!key) return true;
   if (key === 'missing') return status === 'wrong';
   if (key === 'needs') return needsCheck(b);
+  if (key === 'onhold') return isOnHold(b);
   return dayStatusFilters.find(x => x.key === key).matches.includes(status);
 }
 $('#daySearch').addEventListener('input', e => { needsFromBar = false; cardSearch = e.target.value.trim().toLocaleLowerCase(); renderList(); });
@@ -3794,7 +4171,8 @@ function renderList() {
   const filter = activeStatusFilter();
   const counts = {}; let lb = 0;
   for (const b of list) { const v = viewStatus(b); counts[v] = (counts[v] || 0) + 1; lb += parseFloat(b.row.weight) || 0; }
-  $('#dayStats').textContent = list.length ? `${list.length} box${list.length === 1 ? '' : 'es'} · ${Math.round(lb)} lb` + ['ready', 'check', 'sent', 'dirty', 'error'].filter(k => counts[k]).map(k => ` · ${counts[k]} ${STATUS_TEXT[k].toLowerCase()}`).join('') : '';
+  const nHeld = list.filter(isOnHold).length;
+  $('#dayStats').textContent = list.length ? `${list.length} box${list.length === 1 ? '' : 'es'} · ${Math.round(lb)} lb` + ['ready', 'check', 'sent', 'dirty', 'error'].filter(k => counts[k]).map(k => ` · ${counts[k]} ${STATUS_TEXT[k].toLowerCase()}`).join('') + (nHeld ? ` · ${nHeld} held` : '') : '';
   $('#dayChips').innerHTML = dayStatusFilters.map(f => {
     const n = list.filter(b => boxMatchesFilter(b, f.key)).length;   // the chip that is on stays, at 0 too: a tap turns it off
     return n || filter === f.key ? `<button type="button" class="day-chip ${f.key === 'missing' ? '' : f.key} ${filter === f.key ? 'active' : ''}" data-status-filter="${f.key}" aria-pressed="${filter === f.key}">${n} ${f.label}</button>` : '';
@@ -3849,17 +4227,20 @@ function renderBar() {
   const n = sendable().length, d = dirtyBoxes().length, u = unlinked().length, c = allBoxes().filter(b => b.day === S.day && needsCheck(b)).length, btn = $('#sendBtn');
   if (!S.ready) { btn.textContent = 'Loading…'; btn.disabled = true; btn.dataset.mode = ''; return; }
   const sentToday = allBoxes().some(b => b.day === S.day && b.sheetRow);
+  // Held boxes of any day whose hold isn't in the sheet and needs a tap or a retry: after "need checking" (SPEC-HOLD).
+  const hn = holdsWaiting().length;
   // Nothing to send or update on this day, but boxes of another day aren't in the sheet: never "✓ All sent" then — a tap
   // opens that day. That comes before photos still to save (they go again by themselves), never before Send or Update.
-  const away = S.busy || n || d || c ? null : leftElsewhere();
-  const mode = S.busy ? '' : (n ? 'send' : (d ? 'update' : (c ? 'check' : (away ? 'day' : (u ? 'photos' : '')))));
+  const away = S.busy || n || d || c || hn ? null : leftElsewhere();
+  const mode = S.busy ? '' : (n ? 'send' : (d ? 'update' : (c ? 'check' : (hn ? 'holds' : (away ? 'day' : (u ? 'photos' : ''))))));
   const waitV11 = !mode && !S.busy && !idMode() && !!S.cfg.url && allBoxes().some(b => b.day === S.day && b.sheetRow && waits(b));   // WAIT: nothing to tap
   const when = away && (away.day.slice(0, 4) === TODAY().slice(0, 4) ? capsDate(away.day).slice(0, -5) : capsDate(away.day));
   const other = away && (away.n ? `${away.n} box${away.n === 1 ? '' : 'es'} of ${when} not in the sheet${away.c ? `, ${away.c} changed` : ''}` : away.c ? `${away.c} changed row${away.c === 1 ? '' : 's'} of ${when} not updated` : '');
   const otherChecks = away && away.checks ? `${other ? `, ${away.checks} more` : `${away.checks} box${away.checks === 1 ? '' : 'es'} of ${when}`} need${away.checks === 1 ? 's' : ''} checking` : '';
   btn.textContent = S.busy ? `Sending ${S.sending.size || ''}…`.replace('  ', ' ')
     : away ? `${other}${otherChecks} — tap to open that day`
-    : ({ send: `Send ${n} to sheet`, update: `Update ${d} changed row${d === 1 ? '' : 's'}`, check: `${c} box${c === 1 ? '' : 'es'} need${c === 1 ? 's' : ''} checking — tap to see them`, photos: `Save photos for ${u} row${u === 1 ? '' : 's'}` }[mode]
+    : ({ send: `Send ${n} to sheet`, update: `Update ${d} changed row${d === 1 ? '' : 's'}`, check: `${c} box${c === 1 ? '' : 'es'} need${c === 1 ? 's' : ''} checking — tap to see them`,
+      holds: `${hn} hold${hn === 1 ? '' : 's'} not in the sheet yet — tap to see`, photos: `Save photos for ${u} row${u === 1 ? '' : 's'}` }[mode]
       || (waitV11 ? WAIT_TEXT : sentToday ? '✓ All sent' : 'Nothing ready to send'));
   btn.disabled = !mode;
   btn.classList.toggle('done', !mode && !S.busy && sentToday && !waitV11);
@@ -3968,9 +4349,16 @@ async function markSent(d, tab) {
   render();
   return true;
 }
-/* "Send as a new row" set aside (Skip) or cancelled: the box keeps the row it had, so no sync takes that row for another card. */
+/* "Send as a new row" set aside (Skip) or cancelled: the box keeps the row it had, so no sync takes that row for another card.
+   Held: its hold is as it was — unless its code was on a row the office had emptied, which that send took off (and the
+   hold with it, in the backend): then its hold goes to the box's next row under a new key (rekey). */
 async function undoResend(ids) {
-  for (const id of ids) await patchBox(id, x => { const r = x.resendFrom; delete x.resendFrom; if (r && !x.sheetRow && !x.rid) { Object.assign(x, r); delete x.resendFresh; } });
+  for (const id of ids) await patchBox(id, x => {
+    const r = x.resendFrom; delete x.resendFrom;
+    if (!r || x.sheetRow || x.rid) return;
+    Object.assign(x, r); delete x.resendFresh;
+    if ((r.stateInfo || {}).why === 'emptied' && x.onHold && x.onHold.due !== 'release') x.onHold.rekey = 1;
+  });
   render();
 }
 function renderCurrent() {
@@ -3995,7 +4383,7 @@ function renderLink() {
   else if (S.notLinked) $('#linkBarMsg').textContent = /LOGS/.test(S.notLinked) ? `${deviceName()} logs into a tab that was taken out of the backend’s LOGS, so nothing goes to the sheet. Photos are safe here: add the tab back, or link this device again.`
     : `${deviceName()} is no longer linked (it was unlinked, or its access code changed). Photos are safe here and go once it is linked again.`;
 }
-function render() { $('#todayChip').textContent = capsDate(TODAY()); renderLink(); renderCurrent(); renderPending(); renderList(); renderBar(); tickReading(); }
+function render() { if (S.holdFor && !S.boxes.has(S.holdFor)) hpClose(); $('#todayChip').textContent = capsDate(TODAY()); renderLink(); renderCurrent(); renderPending(); renderList(); renderBar(); tickReading(); }
 
 /* ================= events ================= */
 $('#pendSort').addEventListener('click', sortPending);
@@ -4015,6 +4403,14 @@ $('#sendBtn').addEventListener('click', () => {
   $('#sendBtn').dataset.mode = ''; $('#sendBtn').disabled = true;     // one tap only: locked until this finishes
   if (m === 'day') { S.day = $('#sendBtn').dataset.day || S.day; needsFromBar = false; render(); syncDay(); return; }
   if (m === 'check') { needsFromBar = true; render(); revealControl('#boxes .card-top'); return; }
+  if (m === 'holds') {                                   // holds not in the sheet: they go again now, and the first one opens
+    retryHoldOps('tap'); autoSend();
+    const b = holdsWaiting()[0];
+    // (a release waiting is no longer "held": the held filter would hide it — the day's whole list then)
+    if (b) { S.day = b.day; statusFilter = isOnHold(b) ? 'onhold' : ''; needsFromBar = false; S.expanded.add(b.id); render(); revealControl(`[data-id="${CSS.escape(b.id)}"] .card-top`); }
+    else render();
+    return;
+  }
   if (m === 'update') updateRows(); else if (m === 'photos') unlinked().forEach(b => queueLinks(b.id)); else planSend();
 });
 $('#copyBtn').addEventListener('click', () => {
@@ -4038,7 +4434,19 @@ document.addEventListener('click', e => {
   switch (a.dataset.act) {
     case 'toggle': S.expanded.has(id) ? S.expanded.delete(id) : (S.expanded.add(id), loadPics(b), waitOnRead(id)); render(); break;
     case 'inv': patchBox(id, x => { x.row.invoice = !x.row.invoice; x.edited.invoice = true; }); break;
-    case 'ok': patchBox(id, x => { x.ok = true; if (x.sheetRow) { handFixed(x); x.flags = x.flags.filter(f => !PHOTO_FLAG.test(f)); } }); break;   // in the sheet: the contents stand as they are against these photos and note (photos on no line: looked at)
+    case 'ok': patchBox(id, x => { x.ok = true; if (x.sheetRow) { handFixed(x); x.flags = x.flags.filter(f => !PHOTO_FLAG.test(f)); } })   // in the sheet: the contents stand as they are against these photos and note (photos on no line: looked at)
+      .then(() => { const x = S.boxes.get(id); if (x && x.onHold && x.onHold.send != null) autoSend(); }); break;   // (held before it was sent: it goes in red now)
+    case 'hold': if (!isOnHold(b)) openHoldPrompt(b); break;
+    case 'release': {                                 // two taps, 0.6 s to 4 s apart; a quicker second tap (a double tap) is ignored
+      const now = Date.now(), rt = S.relTap;
+      if (!rt || rt.id !== id || now > rt.until) {
+        S.relTap = { id, from: now, until: now + 4000 }; render();
+        setTimeout(() => { if (S.relTap && S.relTap.id === id && Date.now() >= S.relTap.until) { S.relTap = null; render(); } }, 4050);
+        break;
+      }
+      if (now - rt.from < 600) break;
+      S.relTap = null; releaseHold(id); break;
+    }
     case 'reread': {                                  // careful mode applies to this read only
       const go = () => { releaseCurrent(id); S.held.delete(id); queueRead(id, { effort: 'high', careful: true, waiting: true }); };
       if (id === S.current) afterPhotos(go); else go();   // the box in progress: as Finish, after the photos still saving
@@ -4067,16 +4475,17 @@ document.addEventListener('click', e => {
       }
       patchBox(id, x => { x.resendFrom = { sheetRow: x.sheetRow, sentCells: x.sentCells, status: x.status, photosLinked: !!x.photosLinked, fullSave: x.fullSave, dropLinks: x.dropLinks, dropNames: x.dropNames, rowLinkIds: x.rowLinkIds, rid: x.rid, accepted: x.accepted, rowState: x.rowState, stateInfo: x.stateInfo, rowDay: x.rowDay };   // Skip / Cancel put it back
         x.sheetRow = null; x.sentCells = null; x.status = 'read'; x.ok = true; x.photosLinked = false; delete x.sendTry; delete x.rid; delete x.accepted; delete x.rowState; delete x.stateInfo; delete x.rowDay;
-        resetRowLinks(x); x.resendFresh = true; })   // the new row gets every photo (linkPhotos: uploads plus keep)
+        resetRowLinks(x); x.resendFresh = true; })   // the new row gets every photo (linkPhotos: uploads plus keep); held: its hold goes there under a new key (holdToRow)
         .then(() => planSend([S.boxes.get(id)]));
       break;
     case 'still':                                     // the row as it is now is still this box: its writes go again
       if (b.rowState === 'check') { const lab = !!b.labelDue && !b.imported;   // (found on a row that failed the gate: its label prints once the operator says it is this box)
-        patchBox(id, x => { const si = x.stateInfo || {}; if (si.cells && si.cells.length >= 7) x.accepted = si.cells.slice(0, 7).map(v => String(v ?? '')); x.rowState = 'ok'; delete x.stateInfo; delete x.labelDue; MOVED_ONCE.delete(id); }).then(() => { if (lab) autoLabel([id]); queueLinks(id); render(); }); }
+        patchBox(id, x => { const si = x.stateInfo || {}; if (si.cells && si.cells.length >= 7) x.accepted = si.cells.slice(0, 7).map(v => String(v ?? '')); x.rowState = 'ok'; delete x.stateInfo; delete x.labelDue; MOVED_ONCE.delete(id); HOLD_MOVED_ONCE.delete(id); }).then(() => { if (lab) autoLabel([id]); queueLinks(id); queueHoldOp(id); render(); }); }
       break;
     case 'notthis': rowAction(id, () => notThisBox(id)); break;
     case 'keep': rowAction(id, () => keepRow(id, +a.dataset.row)); break;
-    case 'attach': rowAction(id, () => openAttach(id)); break;
+    case 'attach':                                    // (held: the row it is attached to is held, under a new key — bindTo)
+      rowAction(id, () => openAttach(id)); break;
     case 'attach-close': S.attach = null; render(); break;
     case 'attach-row': rowAction(id, () => attachTo(id, +a.dataset.row)); break;
     case 'attach-hint': rowAction(id, async () => {
@@ -4209,7 +4618,13 @@ async function deleteBox(id) {
     const c = asSent(b.sentCells || cells(b), b.day), n = String(b.sheetRow), add = (k, v) => ls.set(k, JSON.stringify([...lsList(k).filter(g => g !== v), v].slice(-500)));
     add('goneFps', goneFp(b.day, trkId(c[1]), c)); add('goneNums', n); add('goneRows', n);
   }
-  if (b.rid) ls.set('goneBids', JSON.stringify([...lsList('goneBids').filter(g => g !== b.rid), b.rid].slice(-500)));   // its row's code: that card stays away
+  // its row's code: that card stays away — but a held card comes back (another phone's card, with Release) while its row
+  // is held in the sheet: deleting the card doesn't take the red off (goneHeld)
+  if (b.rid) {
+    ls.set('goneBids', JSON.stringify([...lsList('goneBids').filter(g => g !== b.rid), b.rid].slice(-500)));
+    ls.set('goneHeld', JSON.stringify([...lsList('goneHeld').filter(g => g !== b.rid), ...(b.onHold ? [b.rid] : [])].slice(-100)));
+  }
+  HOLD_SEND.delete(id);
   if (S.attach && S.attach.id === id) S.attach = null;
   // A photo another box also lists stays with that box (it now points at it); only the rest leave the phone.
   for (const pid of b.photos) {
@@ -4511,9 +4926,10 @@ function driveSavedIds(b) {
    (no resend waiting), and that photo's Drive file was answered by a v11 save AND is linked in the row carrying the code
    (rowLinkIds). Another phone's box bound by its code: the copies loaded from Drive too. Nothing from a box sent before
    codes, typed, gone, copied or to check. */
-function purgeSafe(b, rowIds = b.rowLinkIds) {
+function purgeSafe(b, rowIds = b.rowLinkIds, evenHeld = false) {
   const out = new Set();
   if (!b.rid || b.rowState !== 'ok') return out;
+  if (b.onHold && !evenHeld) return out;                 // a held box's photos are the evidence: never cleared (held, or releasing)
   const linked = new Set(rowIds || (b.imported ? (b.pics || []).map(p => p.id) : []));
   if (b.imported) for (const id of b.photos || []) { const p = S.photos.get(id); if (p && p.src === 'drive' && linked.has(p.driveId)) out.add(id); }
   if (!b.photosLinked || b.fullSave) return out;
@@ -4547,11 +4963,15 @@ $('#purgeBtn').addEventListener('click', async () => {
     return;
   }
   S.purgeConfirm = false; let n = 0; const byBox = new Map(), tab = S.tabLive;
+  // held boxes keep their photos (purgeSafe); how many is said
+  const cut = Date.now() - 7 * 86400000;
+  let heldKept = allBoxes().filter(b => b.onHold && b.sheetRow && b.createdAt <= cut).reduce((k, b) => k + purgeSafe(b, b.rowLinkIds, true).size, 0), heldThere = 0;
   const confirmed = await purgeRows(candidates, tab);
   for (const { b, id } of candidates) byBox.set(b.id, [...(byBox.get(b.id) || []), id]);
   // box by box, inside its write lock and on the box as it is now: a photo added, moved or no longer confirmed meanwhile stays
   for (const [bid, ids] of byBox) await withBoxWrite(bid, async () => {
     const b = S.boxes.get(bid), proof = b && confirmed.get(b.rid);
+    if (proof && proof.hold) { heldThere += ids.length; return; }   // held by another phone since this one's last sheet check
     if (!proof || !canWrite(b) || b.tab !== tab || !gateOk(proof.cells, b.accepted)) return;
     const saved = purgeSafe(b, proof.linkIds), gone = [];
     for (const id of ids) if (b.photos.includes(id) && saved.has(id)) { gone.push((S.photos.get(id) || {}).driveId); await dropPhoto(id); n++; }
@@ -4570,7 +4990,8 @@ $('#purgeBtn').addEventListener('click', async () => {
   $('#purgeBtn').textContent = 'Delete photos of boxes already in the sheet (older than 7 days)';
   $('#storeInfo').textContent = `Deleted ${n} photo${n === 1 ? '' : 's'}.` + (unsaved ? ` Kept ${unsaved} that aren’t saved to Drive.` : '')
     + (older ? ` Kept ${older} older photo${older === 1 ? '' : 's'} saved by the previous app version: Drive can’t confirm ${older === 1 ? 'it' : 'them'} one by one.` : '')
-    + (n < candidates.length ? ` Kept ${candidates.length - n} without a confirmed link in the current row.` : ''); render();
+    + (heldKept + heldThere ? ` Kept ${heldKept + heldThere} photo${heldKept + heldThere === 1 ? '' : 's'} of boxes on hold.` : '')
+    + (n + heldThere < candidates.length ? ` Kept ${candidates.length - n - heldThere} without a confirmed link in the current row.` : ''); render();
 });
 
 /* The purge before v38 left no mark on the boxes it cleared (all their photos gone, the row still linked): an own box
@@ -4670,7 +5091,7 @@ async function claimTyped(b) {
   catch (e) { if (e.backend && e.code) { await patchBox(b.id, x => { x.stateInfo = { why: 'typed-changed', code: e.code, at: Date.now() }; }); render(); return false; } throw e; }
   if (!(await claimGate(b, res, c7, b.tab || S.tabLive, b.rowDay || b.day))) return false;   // (its code on a row that holds something else: its card asks)
   await patchBox(b.id, x => { x.rid = res.stamp; x.rowState = 'ok'; x.sheetRow = +res.row; x.tab = x.tab || S.tabLive; x.accepted = (res.cells || c7).slice(0, 7).map(v => String(v ?? '')); delete x.typedKey; delete x.stateInfo; });
-  render();
+  render(); queueHoldOp(b.id);                         // (held: its hold goes now)
   return true;
 }
 const typedIntent = id => { const b = S.boxes.get(id); if (b && b.rowState === 'typed' && b.sheetRow && idMode() && !(b.stateInfo || {}).why) claimTyped(b).catch(() => {}); };
@@ -4701,7 +5122,12 @@ async function attachTo(id, row) {
       attached = res.row;
     }
   }
-  catch (e) { notice(e.backend && e.code ? claimText(e, row, b) : e.message, true, true); return; }
+  catch (e) {
+    // Held and GONE: a claim cut off after the backend ended the box's old hold (MOVED), or one with no answer (it may have
+    // gone through): its hold goes to the box's next row under a new key (a refusal before that wrote nothing: as it was)
+    if (b.rowState === 'gone' && (!e.backend || e.code === 'MOVED')) await patchBox(id, x => { const h = x.onHold; if (h && h.due !== 'release') h.rekey = 1; }).catch(() => {});
+    notice(e.backend && e.code ? claimText(e, row, b) : e.message, true, true); return;
+  }
   if (!attached) return;
   if (S.attach === A) S.attach = null;
   notice(`✓ Box #${b.seq} is attached to row ${attached}.`);
@@ -4723,6 +5149,13 @@ async function notThisBox(id) {
     const acc = (x.accepted || []).slice(0, 7);
     backToAccepted(x);
     delete x.rid; x.rowState = 'gone'; x.stateInfo = { why: 'released', at: Date.now(), row: x.sheetRow, cells: acc };
+    // Held: the backend took the red off that row with its code. This phone's own box stays held, and its next row is
+    // held under a new key; another phone's card only lets go of it here (that phone's box keeps its row and hold).
+    if (x.onHold) {
+      if (x.imported || x.onHold.due === 'release') delete x.onHold;
+      else { for (const k of ['due', 'send', 'err', 'errAt', 'fails', 'refused']) delete x.onHold[k]; x.onHold.rekey = 1; }
+      x.holdAt = Date.now();
+    }
   });
   render(); syncDay();
 }
@@ -4760,7 +5193,7 @@ async function onIdMode() {
       catch (e) { if (!e.backend) { await patchBox(b0.id, x => { delete x.claimTried; }); break; } }   // (no answer: tried again next time)
     }
   } finally { idModeBusy = false; }
-  retryLinks(true); render();
+  retryLinks(true); retryHoldOps(true); render();
 }
 /* WAIT mode with something waiting: the backend is asked every 5 minutes whether box codes are on now. */
 let waitPingAt = 0;
@@ -4845,6 +5278,7 @@ setInterval(waitPing, 30000);
       }).catch(() => {});
       allBoxes().filter(b => b.sheetRow && !b.photosLinked && b.photos.length && !b.linkError).forEach(b => queueLinks(b.id));
       retryLinks(true);                                 // and those that failed before, unless the backend refused them lately
+      retryHoldOps(true);                               // and holds kept on the phone (closed before they reached the sheet)
     }).catch(() => {});                                // which tab this device logs into (it can be changed from another phone)
     loadWatch().catch(() => {});
     // Reads cut off when the app was closed pick up again by themselves, in box order.
@@ -4867,6 +5301,7 @@ setInterval(waitPing, 30000);
   window.addEventListener('online', () => {
     for (const b of allBoxes()) if (b.sheetRow && b.photos.length && !b.photosLinked && !b.linkError) queueLinks(b.id);
     retryLinks(true);                                   // a save the backend refused keeps its wait
+    retryHoldOps(true);                                 // (a hold too)
     autoSend();                                         // (boxes still waiting for a read: readWaiting, never one read since)
   });
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) $('#camBtn').disabled = true;

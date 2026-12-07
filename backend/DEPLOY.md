@@ -34,6 +34,10 @@ Box codes tell the app which sheet row is each box's own (a hidden column, BK by
 
 Do not edit, sort or clear column BK by hand. Copying a whole row copies its code: the app then asks which of the two rows is the box's.
 
+## Holds (no extra step)
+
+"Hold box" on a card makes the box's row solid red (A to BJ) with the reason in a note on its customer cell; "Release hold" puts the row's own colors back. It needs no new column and no setup: it works once box codes are on (`"hold":1` shows beside `"ids":1` at each `/exec` address). The red is `#ff0000`; to use a lighter red, add the Script property `HOLD_COLOR` (for example `#ff6666`; a value that isn't `#rrggbb` or `#rgb` is ignored). Holds made before a change of `HOLD_COLOR` still release correctly. The app keeps one `HOLD_…` Script property per box on hold, plus `HOLDS_DONE`: leave them alone.
+
 Keep a local record of the Apps Script version number and which three deployments were updated. Do not copy access codes into the record.
 
 ## Roll back
