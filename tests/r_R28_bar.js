@@ -57,8 +57,11 @@ const PORT = +process.env.PORT || 10240;
       await t.page.waitForTimeout(500); await G.idle(t, 60000);
       const b5 = await bar();
       if ((await t.ev('S.day')) !== YD) fail('the tap didn\'t open yesterday: ' + await t.ev('S.day'));
-      if (b5.mode !== '') fail('on yesterday (nothing to do there): ' + JSON.stringify(b5));
-      await t.ev(`(S.day = ${JSON.stringify(OLD)}, render(), 1)`);
+      if (b5.mode !== 'day' || !/^1 box of .+ needs checking — tap to open that day$/.test(b5.text)) fail('on yesterday (older box needs checking): ' + JSON.stringify(b5));
+      if (b5.mode === 'day') {
+        await t.page.click('#sendBtn');
+        if ((await t.ev('S.day')) !== OLD) fail('the tap did not open the old box’s day: ' + await t.ev('S.day'));
+      }
       const b6 = await bar();
       if (b6.mode !== 'check' || b6.text !== '1 box needs checking — tap to see them') fail('on the old box\'s day: ' + JSON.stringify(b6));
     }

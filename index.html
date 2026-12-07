@@ -48,6 +48,7 @@ button{cursor:pointer}
 .pace-2{display:block;margin-top:2px;font-size:12px;line-height:1.2;color:var(--muted)}
 .notice{margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--info-bg);color:var(--info-ink);font-size:15px}
 .notice.bad{background:var(--bad-bg);color:var(--bad-ink)}
+.notice.action-notice{position:fixed;z-index:7;left:16px;right:16px;bottom:calc(var(--bar-gap,0px) + 8px);max-width:728px;max-height:max(64px,calc(100dvh - var(--bar-gap,0px) - 160px));margin:0 auto;overflow:auto}
 .notice button{margin-left:8px;border:0;background:none;text-decoration:underline;color:inherit;padding:0}
 .link-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding:12px;border-radius:8px;background:var(--bad-bg);color:var(--bad-ink);font-size:16px;font-weight:600}
 .link-bar[hidden]{display:none}
@@ -82,6 +83,7 @@ button{cursor:pointer}
 .btn.danger{color:var(--bad-ink);border-color:var(--bad-ink);background:transparent}
 .btn[disabled]{opacity:.5;cursor:default}
 .row-actions{display:flex;gap:8px;flex-wrap:wrap}
+[data-act="attach-row"]{max-width:100%;min-width:0;overflow-wrap:anywhere;text-align:left}
 .card-actions{display:flex;flex-direction:column;gap:8px}
 .card-actions .btn{min-height:48px}
 .card-actions .btn.small{font-size:15px}
@@ -147,6 +149,7 @@ button{cursor:pointer}
 .reasons ul{margin:4px 0 0;padding-left:18px}
 .err{background:var(--bad-bg);color:var(--bad-ink);border-radius:8px;padding:8px 10px;font-size:14px}
 .confirm{background:var(--bad-bg);color:var(--bad-ink);border-radius:8px;padding:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row-actions + .confirm{margin-top:8px}
 .muted{color:var(--muted);font-size:14px}
 .bar{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--card);border-top:1px solid var(--line);padding:10px 16px calc(10px + env(safe-area-inset-bottom,0px))}
 /* Send and PHONE CAMERA share the first line at every width; Copy rows and the bar's messages go on the line below, so a
@@ -156,12 +159,13 @@ button{cursor:pointer}
 .bar-in>#copyBtn,.bar-in>.barmsg{order:2;margin-top:10px}
 .bar-in>.barmsg{flex:1 1 120px;min-width:0}
 .bar .btn{min-height:52px}
-.bar .btn.primary{flex:1 1 0;min-width:0;padding:13px 14px;font-size:17px}
+#sendBtn{flex:1 1 0;min-width:0;padding:13px 14px;font-size:17px}
 #phoneCamBtn{flex:0 0 auto}
-.plan{max-width:760px;margin:0 auto 8px;background:var(--flag-bg);color:var(--flag-ink);border-radius:8px;padding:10px;font-size:14px}
+.plan{max-width:760px;max-height:40vh;max-height:40dvh;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;margin:0 auto 8px;background:var(--flag-bg);color:var(--flag-ink);border-radius:8px;padding:10px;font-size:14px}
+.plan [data-adopt]{flex:0 1 100%;min-width:0;overflow-wrap:anywhere;text-align:left}
 .barmsg{font-size:14px;color:var(--muted);align-self:center}
 .barmsg.warn{color:var(--flag-ink);font-weight:600}
-@media(max-width:360px){.bar{padding-left:10px;padding-right:10px}.bar .btn.primary{padding-left:6px;padding-right:6px;font-size:15px}#phoneCamBtn{padding-left:8px;padding-right:8px}}
+@media(max-width:360px){.bar{padding-left:10px;padding-right:10px}#sendBtn{padding-left:6px;padding-right:6px;font-size:15px}#phoneCamBtn{padding-left:8px;padding-right:8px}}
 .textcopy{width:100%;min-height:80px;font-family:var(--f-mono);font-size:12px;margin-top:8px}
 /* settings */
 .sheet{position:fixed;inset:0;z-index:30;background:var(--bg);overflow:auto}
@@ -3359,12 +3363,19 @@ async function undoUpdate(id) {
 }
 
 /* ================= rendering ================= */
-function notice(msg, bad) {
+function notice(msg, bad, action) {
   const n = $('#notice');
   if (!msg) { n.hidden = true; return; }
-  n.className = 'notice' + (bad ? ' bad' : ''); n.textContent = msg;
+  n.className = 'notice' + (bad ? ' bad' : '') + (action ? ' action-notice' : ''); n.textContent = msg;
   const x = document.createElement('button'); x.type = 'button'; x.textContent = 'Dismiss'; x.onclick = () => notice(null); n.append(x);
   n.hidden = false;
+}
+function revealControl(selector) {
+  requestAnimationFrame(() => {
+    const el = $(selector); if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (r.top < $('.top').getBoundingClientRect().bottom || r.bottom > $('.bar').getBoundingClientRect().top) el.scrollIntoView({ block: 'center' });
+  });
 }
 function showProg(t) { const p = $('#prog'); p.textContent = t || ''; p.hidden = !t; }
 function barMsg(t) { $('#barMsg').textContent = t || ''; }
@@ -3458,6 +3469,12 @@ const claimText = (e, row, b) => ({
   TWINS: `Two rows of ${capsDate((b && (b.rowDay || b.day)) || S.day)} hold exactly this, so the app can’t tell which is this box. Nothing was attached.`,
   TAKEN: `Row ${row} already belongs to another box. Nothing was attached.`,
   MOVED: b ? movedText(b, +((e.info || {}).row) || row) : e.message })[e.code] || e.message;
+let confirmDelPanel = false;
+function deleteConfirmHtml(b) {
+  const count = b.photos.filter(id => S.photos.has(id)).length, unsure = b.sheetRow ? count - driveSavedIds(b).size : 0;
+  return `<div class="confirm"><span>Delete box #${b.seq} and its ${count} photo${count === 1 ? '' : 's'}?${b.sheetRow ? ' Its row stays in the sheet.' : ''}${unsure > 0 ? ` <b>${unsure} of ${count === 1 ? 'it' : 'them'} ${unsure === 1 ? 'isn’t' : 'aren’t'} confirmed in Drive and will be lost.</b>` : ''}</span>
+    <button type="button" class="btn small danger" data-act="del-yes">Delete</button><button type="button" class="btn small" data-act="del-no">Keep</button></div>`;
+}
 /* The amber or red panel shows only while something of the box waits (photos, a change, a resend); otherwise one muted line. */
 function stateHtml(b) {
   const st = b.rowState, si = b.stateInfo || {}, w = waits(b), n = (b.photos || []).length, kept = `${n} photo${n === 1 ? '' : 's'} kept on this phone.`;
@@ -3466,7 +3483,7 @@ function stateHtml(b) {
   if (b.mayBeIn && !b.sheetRow) h += `<div class="reasons">Box #${b.seq} may already be in the sheet. ${esc(b.mayBeIn)}<div class="row-actions">${btn('attach', 'Already in the sheet: attach…')}</div></div>`;
   if (!b.sheetRow && st !== 'gone') return h + attachHtml(b);
   if (!idMode()) return h + (b.sheetRow && w ? `<div class="reasons">${esc(WAIT_TEXT)}</div>` : '');
-  const del = btn('del', 'Delete card'), row = b.sheetRow;
+  const del = btn('del', 'Delete card'), row = b.sheetRow, confirm = confirmDelPanel && S.confirmDel === b.id ? deleteConfirmHtml(b) : '';
   if (st === 'check') {
     const was = b.accepted || [], now = si.cells || [], names = ['customer', 'tracking', 'pieces', 'weight', 'shipper', 'invoice', 'contents'];
     const diffs = names.map((f, i) => cellKey(was[i], i) !== cellKey(now[i], i) ? { f, a: String(was[i] ?? ''), z: String(now[i] ?? '') } : null).filter(Boolean);
@@ -3484,7 +3501,7 @@ function stateHtml(b) {
       : `Its row is no longer in the sheet — deleted or emptied by hand (it was row ${si.row || row}: ${rowAt(c)}). Nothing is written for this box. ${kept}`;
     if (!w && si.why !== 'wrong-old-row') return h + `<div class="muted">${esc(say)}</div>`;
     const hint = si.hint ? `<div style="margin-top:6px">Row ${si.hint} holds exactly this box (moved by hand?) ${btn('attach-hint', `Attach to row ${si.hint}`, ` data-row="${si.hint}"`)}</div>` : '';
-    return h + `<div class="err">${esc(say)}${hint}<div class="row-actions">${b.imported ? '' : btn('resend', 'Send as a new row')}${btn('attach', 'Attach to a row…')}${del}</div></div>` + attachHtml(b);
+    return h + `<div class="err">${esc(say)}${hint}<div class="row-actions">${b.imported ? '' : btn('resend', 'Send as a new row')}${btn('attach', 'Attach to a row…')}${del}</div>${confirm}</div>` + attachHtml(b);
   }
   if (st === 'dup') {
     const rs = si.rows || [], nums = rs.map(r => r.row);
@@ -3501,7 +3518,7 @@ function stateHtml(b) {
   if (st === 'typed' && si.why) {
     const say = `Row ${row} changed in the sheet since this phone read it, so nothing was attached. Check the card and try again.`;
     if (!w) return h + `<div class="muted">${esc(say)}</div>`;
-    return h + `<div class="reasons">${esc(say)}<div class="row-actions">${btn('attach', 'Attach to a row…')}${del}</div></div>` + attachHtml(b);
+    return h + `<div class="reasons">${esc(say)}<div class="row-actions">${btn('attach', 'Attach to a row…')}${del}</div>${confirm}</div>` + attachHtml(b);
   }
   if (st === 'ok' && b.rowDay && b.rowDay !== b.day) h += `<div class="muted">Row ${row} — now listed under ${esc(capsDate(b.rowDay))} in the sheet</div>`;
   return h;
@@ -3573,9 +3590,7 @@ function cardHtml(b) {
     ${b.undoUpdate && b.undoUpdate.until > Date.now() && canWrite(b) ? '<button type="button" class="btn" data-act="upd-undo">Undo update</button>' : ''}
     </div></div>
     <div class="card-delete"><button type="button" class="btn danger" data-act="del">Delete box</button></div></div>`;
-  const unsure = S.confirmDel === b.id && b.sheetRow ? ph.length - driveSavedIds(b).size : 0;   // deleting the card erases them: Drive never confirmed them
-  if (S.confirmDel === b.id) h += `<div class="confirm"><span>Delete box #${b.seq} and its ${ph.length} photo${ph.length === 1 ? '' : 's'}?${b.sheetRow ? ' Its row stays in the sheet.' : ''}${unsure > 0 ? ` <b>${unsure} of ${ph.length === 1 ? 'it' : 'them'} ${unsure === 1 ? 'isn’t' : 'aren’t'} confirmed in Drive and will be lost.</b>` : ''}</span>
-    <button type="button" class="btn small danger" data-act="del-yes">Delete</button><button type="button" class="btn small" data-act="del-no">Keep</button></div>`;
+  if (S.confirmDel === b.id && !confirmDelPanel) h += deleteConfirmHtml(b);
   const m = b.read && b.read.ms;
   if (m) h += `<div class="muted">Read in ${(m.total / 1000).toFixed(1)} s after you finished the box${b.read.ahead ? ' (read ahead while shooting)' : ''} — sorting ${((m.sort || 0) / 1000).toFixed(1)} · reading + tracking check ${((m.read || 0) / 1000).toFixed(1)}` +
     ` · ${b.read.escalated ? 'medium, then high (something looked unsure)' : (b.read.effort || 'high') + ' effort'}${b.read.careful ? ' · careful model' : ''}</div>`;
@@ -3584,7 +3599,8 @@ function cardHtml(b) {
   return h + `</div></article>`;
 }
 const sig = new Map();
-let cardSearch = '', statusFilter = '';
+let cardSearch = '', statusFilter = '', needsFromBar = false;
+const activeStatusFilter = () => needsFromBar ? 'needs' : statusFilter;
 const dayStatusFilters = [
   { key: 'sent', label: 'in sheet', matches: ['sent'] },
   { key: 'check', label: 'to check', matches: ['check', 'dirty', 'error', 'wrong'] },
@@ -3599,10 +3615,11 @@ function boxMatchesFilter(b, key) {
   if (key === 'needs') return needsCheck(b);
   return dayStatusFilters.find(x => x.key === key).matches.includes(status);
 }
-$('#daySearch').addEventListener('input', e => { cardSearch = e.target.value.trim().toLocaleLowerCase(); renderList(); });
+$('#daySearch').addEventListener('input', e => { needsFromBar = false; cardSearch = e.target.value.trim().toLocaleLowerCase(); renderList(); });
 $('#dayChips').addEventListener('click', e => {
   const btn = e.target.closest('[data-status-filter]'); if (!btn) return;
-  statusFilter = statusFilter === btn.dataset.statusFilter ? '' : btn.dataset.statusFilter; renderList();
+  statusFilter = activeStatusFilter() === btn.dataset.statusFilter ? '' : btn.dataset.statusFilter;
+  needsFromBar = false; renderList();
 });
 /* A finger (or mouse button) is down: the list stays as it is until that tap's click, then it is drawn again. A field the
    tap takes the focus from saves on the way (change) and redraws: a card drawn again or removed under the finger, or
@@ -3619,7 +3636,7 @@ document.addEventListener('pointercancel', pressEnd, true);
 document.addEventListener('click', pressEnd, true);
 document.addEventListener('change', e => { if (e.target.matches && e.target.matches('select')) pressEnd(); }, true);   // a picked option (its list may take the click)
 // The field left: a card kept while typing (renderList) leaves a filtered list now — after the tap, if a tap left it.
-document.addEventListener('focusout', e => { if ((statusFilter || cardSearch) && e.target.closest && e.target.closest('#boxes')) setTimeout(() => { if (!pressOn) renderList(); }, 0); });
+document.addEventListener('focusout', e => { if ((activeStatusFilter() || cardSearch) && e.target.closest && e.target.closest('#boxes')) setTimeout(() => { if (!pressOn) renderList(); }, 0); });
 function renderList() {
   if (pressOn) return;                                // drawn when the tap ends (pressEnd)
   const box = $('#boxes');
@@ -3629,12 +3646,14 @@ function renderList() {
   if (sel.dataset.sig !== opts) { sel.innerHTML = opts; sel.dataset.sig = opts; }
   $('#listTitle').textContent = S.day === TODAY() ? 'Today' : capsDate(S.day);
   const list = allBoxes().filter(b => b.day === S.day).sort((a, b) => b.seq - a.seq);
+  if (needsFromBar && !list.some(needsCheck)) needsFromBar = false;
+  const filter = activeStatusFilter();
   const counts = {}; let lb = 0;
   for (const b of list) { const v = viewStatus(b); counts[v] = (counts[v] || 0) + 1; lb += parseFloat(b.row.weight) || 0; }
   $('#dayStats').textContent = list.length ? `${list.length} box${list.length === 1 ? '' : 'es'} · ${Math.round(lb)} lb` + ['ready', 'check', 'sent', 'dirty', 'error'].filter(k => counts[k]).map(k => ` · ${counts[k]} ${STATUS_TEXT[k].toLowerCase()}`).join('') : '';
   $('#dayChips').innerHTML = dayStatusFilters.map(f => {
     const n = list.filter(b => boxMatchesFilter(b, f.key)).length;   // the chip that is on stays, at 0 too: a tap turns it off
-    return n || statusFilter === f.key ? `<button type="button" class="day-chip ${f.key === 'missing' ? '' : f.key} ${statusFilter === f.key ? 'active' : ''}" data-status-filter="${f.key}" aria-pressed="${statusFilter === f.key}">${n} ${f.label}</button>` : '';
+    return n || filter === f.key ? `<button type="button" class="day-chip ${f.key === 'missing' ? '' : f.key} ${filter === f.key ? 'active' : ''}" data-status-filter="${f.key}" aria-pressed="${filter === f.key}">${n} ${f.label}</button>` : '';
   }).join('');
   // A card being typed on stays — never drawn again, and in the list even when the filter or search no longer matches
   // it (its save can make it Ready): removed, it would close the phone's keyboard mid-word and lose what comes next.
@@ -3643,8 +3662,8 @@ function renderList() {
   const kept = new Set([...box.children].filter(typing).map(el => el.dataset.id));
   const searchList = list.filter(b => {
     if (kept.has(b.id)) return true;
-    if (statusFilter && !boxMatchesFilter(b, statusFilter)) return false;
-    if (!cardSearch) return true;
+    if (filter && !boxMatchesFilter(b, filter)) return false;
+    if (!cardSearch || needsFromBar) return true;
     return [b.row.customer, b.row.tracking, b.row.shipper].some(v => String(v || '').toLocaleLowerCase().includes(cardSearch));
   });
   $('#emptyList').hidden = searchList.length > 0;
@@ -3669,10 +3688,13 @@ function renderList() {
    shot), and cards of those days changed but not updated in the sheet (the day moved on at midnight before Update):
    the latest such day, how many boxes (n) and changed cards (c) it has. */
 function leftElsewhere() {
-  const by = new Map(), add = (d, k) => { const x = by.get(d) || { n: 0, c: 0 }; x[k]++; by.set(d, x); };
+  const by = new Map(), add = (d, k) => { const x = by.get(d) || { n: 0, c: 0, checks: 0 }; x[k]++; by.set(d, x); };
   for (const b of S.boxes.values()) {
     if (b.day === S.day || b.id === S.current) continue;
-    if (!b.imported && !b.sheetRow && b.photos.length) add(b.day, 'n');
+    if (needsCheck(b)) {
+      // A gone row has no Update destination. An edit by itself stays on its own day, while waiting photos still prompt a check.
+      if (b.rowState !== 'gone' || (b.photos.length && !b.photosLinked) || linkEdits(b)) add(b.day, 'checks');
+    } else if (!b.imported && !b.sheetRow && b.photos.length) add(b.day, 'n');
     else if (b.sheetRow && canWrite(b) && isDirty(b)) add(b.day, 'c');      // (only one Update can write: see canWrite)
   }
   const day = [...by.keys()].sort().pop();
@@ -3688,8 +3710,10 @@ function renderBar() {
   const mode = S.busy ? '' : (n ? 'send' : (d ? 'update' : (c ? 'check' : (away ? 'day' : (u ? 'photos' : '')))));
   const waitV11 = !mode && !S.busy && !idMode() && !!S.cfg.url && allBoxes().some(b => b.day === S.day && b.sheetRow && waits(b));   // WAIT: nothing to tap
   const when = away && (away.day.slice(0, 4) === TODAY().slice(0, 4) ? capsDate(away.day).slice(0, -5) : capsDate(away.day));
+  const other = away && (away.n ? `${away.n} box${away.n === 1 ? '' : 'es'} of ${when} not in the sheet${away.c ? `, ${away.c} changed` : ''}` : away.c ? `${away.c} changed row${away.c === 1 ? '' : 's'} of ${when} not updated` : '');
+  const otherChecks = away && away.checks ? `${other ? `, ${away.checks} more` : `${away.checks} box${away.checks === 1 ? '' : 'es'} of ${when}`} need${away.checks === 1 ? 's' : ''} checking` : '';
   btn.textContent = S.busy ? `Sending ${S.sending.size || ''}…`.replace('  ', ' ')
-    : away ? (away.n ? `${away.n} box${away.n === 1 ? '' : 'es'} of ${when} not in the sheet${away.c ? `, ${away.c} changed` : ''}` : `${away.c} changed row${away.c === 1 ? '' : 's'} of ${when} not updated`) + ' — tap to open that day'
+    : away ? `${other}${otherChecks} — tap to open that day`
     : ({ send: `Send ${n} to sheet`, update: `Update ${d} changed row${d === 1 ? '' : 's'}`, check: `${c} box${c === 1 ? '' : 'es'} need${c === 1 ? 's' : ''} checking — tap to see them`, photos: `Save photos for ${u} row${u === 1 ? '' : 's'}` }[mode]
       || (waitV11 ? WAIT_TEXT : sentToday ? '✓ All sent' : 'Nothing ready to send'));
   btn.disabled = !mode;
@@ -3732,7 +3756,7 @@ function renderPlan() {
     const P0 = S.plan, d = P0 && P0.dupes[+btn.dataset.adopt]; if (!d || d.busy) return;
     d.busy = true; btn.disabled = true;
     let ok = false;
-    try { ok = await markSent(d, P0.tab); } catch (e) { notice(e.message || 'Could not mark this repeat as sent.', true); }
+    try { ok = await markSent(d, P0.tab); } catch (e) { notice(e.message || 'Could not mark this repeat as sent.', true, true); }
     d.busy = false;
     const P = S.plan;                                   // (as it is now: another tap may have changed it meanwhile)
     if (!P) { render(); return; }
@@ -3757,13 +3781,13 @@ async function bindForeign(b, { rid, row, cells: c7, tab, day }, verify) {
   if (verify) {
     const at = await locateBox({ rid, tab });
     if (at.length !== 1 || at[0].empty || !sameKeys(at[0].cells, c7) || (day && at[0].day && at[0].day !== day)) {
-      notice(`Row ${row} changed or its code is on more than one row. Open the list again to check it.`, true);
+      notice(`Row ${row} changed or its code is on more than one row. Open the list again to check it.`, true, true);
       return 0;
     }
     row = +at[0].row; c7 = s7(at[0].cells); day = at[0].day || day;
   }
   const other = ownerHere(rid, b);
-  if (other) { notice(`#${b.seq}: row ${row} is box #${other.seq}’s on this phone — this box is a repeat of it. Skip, or delete this card.`, true); return 0; }
+  if (other) { notice(`#${b.seq}: row ${row} is box #${other.seq}’s on this phone — this box is a repeat of it. Skip, or delete this card.`, true, true); return 0; }
   await bindTo(b, { rid, row, cells: c7, tab, day });
   for (const o of allBoxes().filter(o => o.id !== b.id && o.imported && o.rid === rid && !ownStuff(o))) await removeQuiet(o.id);
   return +row;
@@ -3784,14 +3808,14 @@ async function markSent(d, tab) {
   } else if (idMode()) {
     let res;
     try { res = await api('claim', { mode: 'attach', tab, boxId: b.id, day: b.day, expectCells: c7 }); }
-    catch (e) { if (e.backend && e.code) { notice(claimText(e, d.row, b), true); return false; } throw e; }
+    catch (e) { if (e.backend && e.code) { notice(claimText(e, d.row, b), true, true); return false; } throw e; }
     if (!(await claimGate(b, res, c7, tab, b.day))) return true;   // (its code on a row that holds something else: its card asks)
     await bindTo(b, { rid: res.stamp, row: res.row, cells: (res.cells || c7).slice(0, 7), tab, day: b.day });
   } else {
     // Old dayRows supplies the cells missing from the repeat answer. An edit on this card remains a change.
     const j = await api('dayRows', { day: b.day });
     const match = (j.rows || []).find(r => +r.row === +d.row && repKey(r.cells[1]) === repKey(d.trk));
-    if (j.tab !== tab || !match) { notice(`Row ${d.row} changed since it was shown. Check the repeat again before marking it as sent.`, true); return false; }
+    if (j.tab !== tab || !match) { notice(`Row ${d.row} changed since it was shown. Check the repeat again before marking it as sent.`, true, true); return false; }
     await bindTo(b, { rid: null, row: d.row, cells: s7(match.cells), tab, day: b.day });
   }
   notice(`✓ Box #${b.seq} was already in the sheet at row ${d.row} — marked as sent, nothing written twice.`);
@@ -3837,14 +3861,14 @@ $('#pendClearYes').addEventListener('click', async () => {
   for (const p of pendingPhotos()) await dropPhoto(p.id);
   render();
 });
-$('#daySel').addEventListener('change', e => { S.day = e.target.value; render(); syncDay(); });
+$('#daySel').addEventListener('change', e => { S.day = e.target.value; needsFromBar = false; render(); syncDay(); });
 $('#phoneCamBtn').addEventListener('click', () => $('#nativeCam').click());
 $('#sendBtn').addEventListener('click', () => {
   const m = $('#sendBtn').dataset.mode;
   if (!m) return;
   $('#sendBtn').dataset.mode = ''; $('#sendBtn').disabled = true;     // one tap only: locked until this finishes
-  if (m === 'day') { S.day = $('#sendBtn').dataset.day || S.day; render(); syncDay(); return; }   // that day's boxes on screen
-  if (m === 'check') { statusFilter = 'needs'; render(); return; }                                // the boxes that need checking
+  if (m === 'day') { S.day = $('#sendBtn').dataset.day || S.day; needsFromBar = false; render(); syncDay(); return; }
+  if (m === 'check') { needsFromBar = true; render(); revealControl('#boxes .card-top'); return; }
   if (m === 'update') updateRows(); else if (m === 'photos') unlinked().forEach(b => queueLinks(b.id)); else planSend();
 });
 $('#copyBtn').addEventListener('click', () => {
@@ -3853,6 +3877,13 @@ $('#copyBtn').addEventListener('click', () => {
   const fallback = () => { fb.value = tsv; fb.hidden = false; fb.select(); barMsg('Select all and copy'); };
   try { navigator.clipboard.writeText(tsv).then(() => { fb.hidden = true; barMsg(`Copied ${list.length} row${list.length === 1 ? '' : 's'}`); }, fallback); } catch (e) { fallback(); }
 });
+const rowActions = new Set();
+async function rowAction(id, run) {
+  if (rowActions.has(id)) return;
+  rowActions.add(id);
+  try { await run(); } catch (e) { notice(e.message, true, true); }
+  finally { rowActions.delete(id); }
+}
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-photo]'); if (t) { openLb(t.dataset.photo); return; }
   const a = e.target.closest('[data-act]'); if (!a) return;
@@ -3895,15 +3926,16 @@ document.addEventListener('click', e => {
       if (b.rowState === 'check') { const lab = !!b.labelDue && !b.imported;   // (found on a row that failed the gate: its label prints once the operator says it is this box)
         patchBox(id, x => { const si = x.stateInfo || {}; if (si.cells && si.cells.length >= 7) x.accepted = si.cells.slice(0, 7).map(v => String(v ?? '')); x.rowState = 'ok'; delete x.stateInfo; delete x.labelDue; MOVED_ONCE.delete(id); }).then(() => { if (lab) autoLabel([id]); queueLinks(id); render(); }); }
       break;
-    case 'notthis': notThisBox(id); break;
-    case 'keep': keepRow(id, +a.dataset.row); break;
-    case 'attach': openAttach(id); break;
+    case 'notthis': rowAction(id, () => notThisBox(id)); break;
+    case 'keep': rowAction(id, () => keepRow(id, +a.dataset.row)); break;
+    case 'attach': rowAction(id, () => openAttach(id)); break;
     case 'attach-close': S.attach = null; render(); break;
-    case 'attach-row': attachTo(id, +a.dataset.row); break;
-    case 'attach-hint': openAttach(id).then(() => {   // the one row that holds exactly this box NOW (read fresh), never the number the hint was made with
+    case 'attach-row': rowAction(id, () => attachTo(id, +a.dataset.row)); break;
+    case 'attach-hint': rowAction(id, async () => {
+      await openAttach(id);                          // the one row that holds exactly this box on a fresh read
       const x = S.boxes.get(id), A = S.attach, base = x && (x.accepted || (x.sentCells || []).slice(0, 7));
       const m = A && A.id === id && base && base.length >= 7 ? (A.rows || []).filter(r => sameKeys(r.cells, base)) : [];
-      if (m.length === 1) attachTo(id, m[0].row);        // (none, or two: the list stays open — the operator picks)
+      if (m.length === 1) await attachTo(id, m[0].row);
     }); break;
     case 'print': openPrintPrompt(b); break;
     case 'printn': openPrintPrompt(b, true); break;
@@ -3917,7 +3949,7 @@ document.addEventListener('click', e => {
     case 'totals': toggleTotals(id); break;
     case 'upd': updateRows(id); break;
     case 'upd-undo': undoUpdate(id); break;
-    case 'del': S.confirmDel = id; render(); break;
+    case 'del': S.confirmDel = id; confirmDelPanel = a.textContent === 'Delete card'; render(); revealControl(`[data-id="${CSS.escape(id)}"] .confirm`); break;
     case 'del-no': S.confirmDel = null; render(); break;
     case 'del-yes': deleteBox(id); break;
   }
@@ -4516,14 +4548,14 @@ async function attachTo(id, row) {
     if (r.bid) attached = await bindForeign(b, { rid: r.bid, row, cells: r.cells, tab, day: A.day }, true);
     else {
       const res = await api('claim', { mode: 'attach', tab, boxId: b.id, day: A.day, expectCells: r.cells });
-      if (!(await claimGate(b, res, r.cells, tab, A.day))) { S.attach = null; syncDay(); return; }
+      if (!(await claimGate(b, res, r.cells, tab, A.day))) { if (S.attach === A) S.attach = null; syncDay(); return; }
       await bindTo(b, { rid: res.stamp, row: res.row, cells: s7(res.cells || r.cells), tab, day: A.day });
       attached = res.row;
     }
   }
-  catch (e) { notice(e.backend && e.code ? claimText(e, row, b) : e.message, true); return; }
+  catch (e) { notice(e.backend && e.code ? claimText(e, row, b) : e.message, true, true); return; }
   if (!attached) return;
-  S.attach = null;
+  if (S.attach === A) S.attach = null;
   notice(`✓ Box #${b.seq} is attached to row ${attached}.`);
   render(); syncDay();
 }
@@ -4535,7 +4567,7 @@ async function notThisBox(id) {
   if (!b.imported && b.rid && idPart(b.rid) === b.id) {
     try { await api('claim', { mode: 'release', tab: b.tab, stamp: b.rid, expectCells: (si.cells || []).slice(0, 7) }); }
     catch (e) {
-      if (!(e.backend && e.code === 'NO_ROW')) { notice(e.backend && e.code === 'NOT_EXACT' ? `Row ${si.row || b.sheetRow} changed in the sheet since it was shown. Nothing was changed — it is shown again at the next sheet check.` : e.message, true); syncDay(); return; }
+      if (!(e.backend && e.code === 'NO_ROW')) { notice(e.backend && e.code === 'NOT_EXACT' ? `Row ${si.row || b.sheetRow} changed in the sheet since it was shown. Nothing was changed — it is shown again at the next sheet check.` : e.message, true, true); syncDay(); return; }
     }
   }
   if (b.imported && b.rid) ls.set('goneBids', JSON.stringify([...lsList('goneBids').filter(g => g !== b.rid), b.rid].slice(-500)));   // (that row doesn't come back as a card)
@@ -4551,7 +4583,7 @@ async function keepRow(id, row) {
   const b = S.boxes.get(id), r = b && ((b.stateInfo || {}).rows || []).find(x => +x.row === +row);
   if (!b || !r || !r.cells || !b.rid) return;
   try { await api('claim', { mode: 'keep', tab: b.tab, stamp: b.rid, keepRow: row, expectCells: r.cells.slice(0, 7) }); }
-  catch (e) { notice(e.backend && e.code === 'NOT_EXACT' ? `Row ${row} changed in the sheet since it was shown. Nothing was changed — check the rows again.` : e.message, true); return; }
+  catch (e) { notice(e.backend && e.code === 'NOT_EXACT' ? `Row ${row} changed in the sheet since it was shown. Nothing was changed — check the rows again.` : e.message, true, true); return; }
   await patchBox(id, x => { x.sheetRow = +row; });
   LOCATED.delete(id);
   notice(`✓ Row ${row} keeps box #${b.seq}’s code.`); syncDay();
