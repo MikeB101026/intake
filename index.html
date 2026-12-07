@@ -88,7 +88,8 @@ button{cursor:pointer}
 .card-actions .btn{min-height:48px}
 .card-actions .btn.small{font-size:15px}
 .card-actions .card-primary{width:100%;min-height:52px}
-.card-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.card-pair{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.card-pair .btn{min-width:0;padding-inline:8px;overflow-wrap:anywhere}
 .card-more{border-top:1px solid var(--line2);padding-top:8px}
 .more-label{font:700 12px/1 var(--f-display);letter-spacing:.1em;color:var(--muted);margin-bottom:6px}
 .card-delete{display:flex;justify-content:flex-end}
@@ -1216,12 +1217,15 @@ function camLost(e) {
   clearTimeout(CAM.msgT); CAM.msgT = setTimeout(() => { if (m.textContent === txt) m.hidden = true; }, 5000);
   try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (e2) {}
 }
+function cameraLostText(n, full, db) {
+  return full ? `Phone storage is full — ${n} camera photo${n === 1 ? ' was' : 's were'} NOT saved. Settings → Delete photos of boxes already in the sheet.`
+    : db ? `${n} camera photo${n === 1 ? ' was' : 's were'} NOT saved — the phone’s storage for the app stopped answering. Close the app completely, open it again, then retake ${n === 1 ? 'it' : 'them'}.`
+    : `${n} camera photo${n === 1 ? ' was' : 's were'} NOT saved — take ${n === 1 ? 'it' : 'them'} again.`;
+}
 function camLostNotice() {
   const n = CAM.lost; if (!n) return;
-  CAM.lost = 0; const db = CAM.lostDb; CAM.lostDb = false;
-  notice(CAM.lostFull ? `Phone storage is full — ${n} camera photo${n === 1 ? ' was' : 's were'} NOT saved. Settings → Delete photos of boxes already in the sheet.`
-    : db ? `${n} camera photo${n === 1 ? ' was' : 's were'} NOT saved — the phone’s storage for the app stopped answering. Close the app completely, open it again, then retake ${n === 1 ? 'it' : 'them'}.`
-    : `${n} camera photo${n === 1 ? ' was' : 's were'} NOT saved — take ${n === 1 ? 'it' : 'them'} again.`, true);
+  notice(cameraLostText(n, CAM.lostFull, CAM.lostDb), true);
+  CAM.lost = 0; CAM.lostDb = false;
 }
 /* iPhone stops or freezes the camera when the app leaves the screen (screen lock, a call, another app) without telling
    the page: the preview stayed on its last frame (or went black) and each tap saved that old frame as a new photo of the
@@ -1388,6 +1392,12 @@ $('#torchBtn').addEventListener('click', async () => {
   try { await CAM.track.applyConstraints({ advanced: [{ torch: CAM.torch }] }); $('#torchBtn').classList.toggle('on', CAM.torch); } catch (e) { CAM.torch = false; }
 });
 const camLinks = id => { const b = id && S.boxes.get(id); if (b && b.sheetRow && !b.photosLinked) queueLinks(id); };   // shots held while the camera was open
+function finishCardCamera(id, shot, endsCurrent) {
+  camLinks(id);
+  flushSort(id, true);
+  const was = endsCurrent && releaseCurrent(id), b = S.boxes.get(id);
+  if (b && (shot || (was && !b.sheetRow && b.photos.length))) readAdded(id, { waiting: true });
+}
 /* DONE and Close count once: the camera stays up while its last shots save, and a second tap (or a shot) then must not
    read the box twice or put a photo in the wrong box. */
 function camClosing() {
@@ -1411,11 +1421,11 @@ $('#camDone').addEventListener('click', () => {
   if (!camClosing()) return;
   const target = CAM.target;
   afterPhotos(() => {
-    const shot = CAM.n > 0, b = target && S.boxes.get(target);
-    closeCamera(); render(); camLinks(target);
+    const shot = CAM.n > 0;
+    closeCamera(); render();
     // + Camera on a box: DONE finishes its sort and read. No new shot: nothing new to read (a paid read would also undo
     // "Looks good"), unless it was the box in progress, which is read now as Finish does.
-    if (target) { flushSort(target, true); const was = releaseCurrent(target); if (shot || (was && b && !b.sheetRow && b.photos.length)) readAdded(target, { waiting: true }); }
+    if (target) finishCardCamera(target, shot, true);
     else finishCurrent();
     camLostNotice();
   });
@@ -1447,7 +1457,12 @@ function afterPhotos(fn) {
    then, low on memory) and until the photo is stored (QUICK CAM shots queue for a moment). A page reloaded then lost it
    with no trace — the box looked complete. Each one is noted first (this phone only) and cleared once stored or
    reported; at the next start, one still noted was lost: the notice says so and its box waits on Check for a retake. */
-const SHOTS = 'shotsOut', PHONE = { out: null, t: 0 };
+const SHOTS = 'shotsOut', PHONE = { out: null, t: 0, card: null, nextCard: null, saving: new Map() };
+const phoneCardOn = id => (PHONE.card === id && !!PHONE.out) || PHONE.saving.has(id);
+function phoneCardSaving(id, delta) {
+  const n = (PHONE.saving.get(id) || 0) + delta;
+  if (n) PHONE.saving.set(id, n); else PHONE.saving.delete(id);
+}
 const shotsOut = () => { try { const a = JSON.parse(ls.get(SHOTS) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
 function shotOut(box, open) { const k = uid(); ls.set(SHOTS, JSON.stringify(shotsOut().concat({ k, box: box || null, at: Date.now(), open: !!open }).slice(-60))); return k; }
 function shotIn(k) { if (!k) return; const a = shotsOut(), left = a.filter(x => x.k !== k); if (left.length !== a.length) ls.set(SHOTS, left.length ? JSON.stringify(left) : ''); }
@@ -1463,38 +1478,69 @@ function shotsLost() {                              // marks the boxes at once (
   const seqs = [...per.keys()].map(id => '#' + S.boxes.get(id).seq);
   return `The app restarted while ${n === 1 ? 'a photo was' : n + ' photos were'} being taken or saved${seqs.length ? ` (box ${seqs.join(', ')})` : ''}: ${n === 1 ? 'it was' : 'they were'} NOT saved — take ${n === 1 ? 'it' : 'them'} again.`;
 }
-const phoneBack = () => { if (PHONE.out) { shotIn(PHONE.out); PHONE.out = null; } };
+const clearPhoneMark = () => { if (PHONE.out) { shotIn(PHONE.out); PHONE.out = null; } };
+function phoneBack() {
+  const card = PHONE.card;
+  clearPhoneMark(); PHONE.card = null;
+  if (card && S.ready) render();
+}
+function openCardPhoneCamera(id) {
+  const input = $('#nativeCam');
+  if (!S.ready || input.disabled || phoneCardOn(id)) return;
+  PHONE.nextCard = id;
+  try { input.click(); } finally { PHONE.nextCard = null; }
+}
 // The camera app opens: noted until a photo comes back (then each file is noted until stored) or it is closed without one.
-$('#nativeCam').addEventListener('click', () => { if (!S.ready) return; phoneBack(); PHONE.out = shotOut(S.current, true); PHONE.t = Date.now(); });
+$('#nativeCam').addEventListener('click', () => {
+  if (!S.ready) return;
+  phoneBack(); PHONE.card = PHONE.nextCard;
+  PHONE.out = shotOut(PHONE.card || S.current, true); PHONE.t = Date.now();
+});
 $('#nativeCam').addEventListener('cancel', phoneBack);
 // Back on the app with no photo (no cancel event on some phones): the camera was closed without one.
-const phoneSeen = () => { const k = PHONE.out; if (k && !document.hidden && Date.now() - PHONE.t > 1000) setTimeout(() => { if (PHONE.out === k) phoneBack(); }, 5000); };
+const phoneSeen = () => {
+  const k = PHONE.out;
+  if (k && !document.hidden && Date.now() - PHONE.t > 1000) setTimeout(() => {
+    // Stop counting an old picker as a lost shot. Its file can still arrive late, so keep the card until change or cancel.
+    if (PHONE.out === k) { clearPhoneMark(); if (PHONE.card) render(); }
+  }, 5000);
+};
 document.addEventListener('visibilitychange', phoneSeen); window.addEventListener('focus', phoneSeen); document.addEventListener('pointerdown', phoneSeen, { capture: true, passive: true });
 $('#nativeCam').addEventListener('change', e => {
   const files = [...(e.target.files || [])]; e.target.value = '';
-  const outs = files.map(() => shotOut(S.current)); phoneBack();     // noted until stored
+  const card = PHONE.card, outs = files.map(() => shotOut(card || S.current));
+  if (card && files.length) phoneCardSaving(card, 1);
+  phoneBack();                                                      // returned files are noted until stored
   if (!files.length) return;                                         // camera closed without a photo
   showProg('Saving photo…');
-  S.saving += files.length; render();                               // counted the moment it arrives
+  if (!card) S.saving += files.length;                               // only the in-progress camera updates its Finish button
+  render();
   photoJob(async () => {
-    let left = files.length;
+    let left = files.length, saved = 0;
     try {
-      const boxId = await currentBox();
+      const boxId = card || await currentBox();
       for (const [i, f] of files.entries()) {
         try {
           const t = (await shotTime(f)) || Date.now();
           const { blob, w, h } = await scaleTo(f, 2400, 0.92);
           const p = { id: uid(), t, blob, w, h, split: false, box: boxId, kind: null, src: 'phone' };
           await attachToBox(boxId, [p]);
-          preSort(p);                                                // wait for Finish so the box sorts in one request
-        } finally { S.saving--; left--; shotIn(outs[i]); }
+          saved++;
+          preSort(p);
+        } finally { if (!card) S.saving--; left--; shotIn(outs[i]); }
       }
       const b = S.boxes.get(boxId);
-      showProg(`Box #${b ? b.seq : ''}: ${b ? b.photos.length : ''} photo${b && b.photos.length === 1 ? '' : 's'} — tap + NEXT PHOTO, or “Finish this box” when it’s complete.`);
+      if (!card) showProg(`Box #${b ? b.seq : ''}: ${b ? b.photos.length : ''} photo${b && b.photos.length === 1 ? '' : 's'} — tap + NEXT PHOTO, or “Finish this box” when it’s complete.`);
+      else showProg('');
     } catch (err) {
       showProg('');
-      notice(isFull(err) ? FULL_MSG : err && err.dbLost ? DB_LOST_MSG : /hei[cf]/i.test(files.map(f => f.type + f.name).join(' ')) ? 'That photo is HEIC. In the Samsung camera settings turn off “High efficiency pictures”, then try again.' : 'That photo couldn’t be saved. Take it again.', true);
-    } finally { S.saving -= left; outs.forEach(shotIn); }
+      if (card) notice(cameraLostText(files.length - saved, isFull(err), err && err.dbLost), true);
+      else notice(isFull(err) ? FULL_MSG : err && err.dbLost ? DB_LOST_MSG : /hei[cf]/i.test(files.map(f => f.type + f.name).join(' ')) ? 'That photo is HEIC. In the Samsung camera settings turn off “High efficiency pictures”, then try again.' : 'That photo couldn’t be saved. Take it again.', true);
+    } finally {
+      if (!card) S.saving -= left;
+      outs.forEach(shotIn);
+      if (card) { phoneCardSaving(card, -1); if (saved) finishCardCamera(card, true, false); }
+    }
     render();
   });
 });
@@ -2307,7 +2353,7 @@ function parseWatch(names) {
 setInterval(() => { if (S.cfg.url) loadWatch(); }, 180000);
 
 /* ================= sending ================= */
-const camOn = id => CAM.target === id && !$('#cam').hidden;   // + Camera is open (or still starting) on this card: more photos are coming
+const camOn = id => (CAM.target === id && !$('#cam').hidden) || phoneCardOn(id);   // more photos may be coming to this card
 const sendable = () => allBoxes().filter(b => b.day === S.day && !b.sheetRow && b.id !== S.current && !camOn(b.id) && !hasPendingEdit(b.id) && viewStatus(b) === 'ready').sort((a, b) => a.seq - b.seq);   // never the box still being shot or edited
 const dirtyBoxes = () => allBoxes().filter(b => b.day === S.day && b.sheetRow && canWrite(b) && isDirty(b));   // (bound by its code: see canWrite)
 /* ONE TAP: checks for repeats, writes the rows, then saves the photos in the background.
@@ -2638,7 +2684,7 @@ async function finishSend(list, r, rows) {
 /* Photos → Drive folder, private links in AV–BJ of the box's row (labels first, then inside; max 15).
    Runs by itself after every send, one box at a time, and retries on its own — nothing to tap. */
 const LINK = { q: [], running: false, cur: null };
-function queueLinks(id) { const b = S.boxes.get(id); if (!b || !mayLink(b)) return; if (!LINK.q.includes(id)) LINK.q.push(id); runLinks(); }   // (WAIT, check, gone…: nothing goes)
+function queueLinks(id) { const b = S.boxes.get(id); if (!b || !mayLink(b) || phoneCardOn(id)) return; if (!LINK.q.includes(id)) LINK.q.push(id); runLinks(); }   // (WAIT, check, gone…: nothing goes)
 function linkFresh(x) { delete x.linkErrAt; delete x.linkFails; delete x.linkRefused; }
 /* Photos that didn't save go again by themselves, for every day: with the 30-s sync, waiting twice as long after each
    try that failed (2, 4, 8 … minutes, at most an hour), and at start-up and when the phone is back online (force: now) —
@@ -3611,11 +3657,12 @@ function cardHtml(b) {
   else if (proof.length) h += `<div class="lines"><div class="muted">Photo proof — each contents line next to its photos</div>` +
     proof.map(c => `<div class="line"><span>${esc(c.line)}</span><span class="thumbs">${onLine(c).map(thumbHtml).join('')}</span></div>`).join('') + looseHtml + `</div>`;
   else if (items.length) h += `<div class="thumbs">${items.map(p => thumbHtml(p.id)).join('')}</div>`;
+  const cardCamOff = !S.ready || phoneCardOn(b.id) ? ' disabled' : '';
   h += `<div class="card-actions">${b.sendError ? `<div class="err">Automatic send failed: ${esc(b.sendError)}. This box is held; fix it and tap Send.</div>` : ''}
-    ${vs === 'ready' && !S.busy ? '<button type="button" class="btn primary card-primary" data-act="send1">Send to sheet</button>' : ''}
+    ${vs === 'ready' && !S.busy && !phoneCardOn(b.id) ? '<button type="button" class="btn primary card-primary" data-act="send1">Send to sheet</button>' : ''}
     ${vs === 'check' || ((vs === 'sent' || vs === 'dirty') && b.flags.some(f => /^NOT IN CONTENTS — |^NOTE CHANGED AFTER THE CONTENTS/.test(f) || PHOTO_FLAG.test(f))) ? '<button type="button" class="btn tape card-primary" data-act="ok">Looks good</button>' : ''}
     ${vs === 'dirty' && (canWrite(b) || (idMode() && b.rowState === 'typed' && !(b.stateInfo || {}).why)) ? '<button type="button" class="btn tape card-primary" data-act="upd">Update sheet row</button>' : ''}
-    <div class="card-pair"><button type="button" class="btn" data-act="cam">+ Camera</button><button type="button" class="btn" data-act="print" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>${S.printing.has(b.id) ? 'Printing…' : 'Print label'}</button></div>
+    <div class="card-pair"><button type="button" class="btn" data-act="cam"${cardCamOff}>+ Camera</button><button type="button" class="btn" data-act="phone-cam"${cardCamOff}>Phone camera</button><button type="button" class="btn" data-act="print" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>${S.printing.has(b.id) ? 'Printing…' : 'Print label'}</button></div>
     <div class="card-more"><div class="more-label">MORE</div><div class="row-actions">
     <button type="button" class="btn" data-act="reread" ${ph.length ? '' : 'disabled'}>Read again</button>
     <button type="button" class="btn" data-act="totals">${b.noTotals ? 'Add (TOTAL)' : 'No (TOTAL)'}</button>
@@ -3932,7 +3979,9 @@ document.addEventListener('click', e => {
       break;
     }
     case 'cam': openCamera(id); break;
+    case 'phone-cam': openCardPhoneCamera(id); break;
     case 'send1':
+      if (phoneCardOn(id)) break;
       // The box in progress: finish it; a note typed since its read is read first (it then goes by itself when clean).
       // The tap is kept: it goes once that read is Ready, whatever the auto-send setting (autoSend).
       if (hasPendingEdit(id)) { const f = card.querySelector('[data-field]:focus'); if (f) f.blur(); if (b.photos.length && (b.note || '') !== ((b.read || {}).note || '')) { S.sendAfter.set(id, watchHits(b).join(' · ')); if (!noteReadOn(id, b.note || '')) queueRead(id); } render(); break; }
