@@ -15,7 +15,7 @@
 :root{
   --bg:#E2E5E1; --card:#FBFBF8; --ink:#15191B; --muted:#596266; --line:#C9CECB; --line2:#DEE2DF;
   --tape:#F2B705; --tape-ink:#1C1600; --kraft:#C3925F; --kraft-ink:#2A1907;
-  --flag-bg:#FBE6CF; --flag-ink:#87400A; --ok-bg:#D9EFE0; --ok-ink:#1D5B35;
+  --flag-bg:#FBE6CF; --flag-ink:#87400A; --ok-bg:#D9EFE0; --ok-ink:#1D5B35; --go:#1E7A44; --go-ink:#FFFFFF;
   --bad-bg:#F8DCDA; --bad-ink:#8A1C17; --info-bg:#DFE7F1; --info-ink:#21405E;
   --f-display:"Barlow Condensed","Arial Narrow",system-ui,sans-serif;
   --f-body:"Barlow",system-ui,-apple-system,"Segoe UI",sans-serif;
@@ -25,7 +25,7 @@
 @media (prefers-color-scheme: dark){:root{
   --bg:#101315; --card:#1A1E21; --ink:#ECEFEC; --muted:#9AA3A8; --line:#30373B; --line2:#252B2F;
   --tape:#F4BF28; --tape-ink:#1C1600; --kraft:#A77A4C; --kraft-ink:#1C1105;
-  --flag-bg:#3A2410; --flag-ink:#F5B878; --ok-bg:#16301F; --ok-ink:#8DD6A6;
+  --flag-bg:#3A2410; --flag-ink:#F5B878; --ok-bg:#16301F; --ok-ink:#8DD6A6; --go:#4BC07A; --go-ink:#0A1F12;
   --bad-bg:#3A1513; --bad-ink:#F1A29C; --info-bg:#1A2737; --info-ink:#A8C5E6; color-scheme:dark}}
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 var(--f-body)}
@@ -79,6 +79,7 @@ button{cursor:pointer}
 .btn{min-height:44px;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:10px 14px;font-weight:600}
 .btn.primary{background:var(--ink);color:var(--card);border-color:var(--ink)}
 .btn.tape{background:var(--tape);color:var(--tape-ink);border-color:var(--tape)}
+.btn.go{background:var(--go);color:var(--go-ink);border-color:var(--go)}   /* Looks good: green, so the camera yellow stays the camera's */
 .btn.small{min-height:44px;padding:8px 10px;font-size:14px}
 .btn.danger{color:var(--bad-ink);border-color:var(--bad-ink);background:transparent}
 .btn[disabled]{opacity:.5;cursor:default}
@@ -3720,9 +3721,9 @@ function cardHtml(b) {
   const cardCamOff = !S.ready || phoneCardOn(b.id) ? ' disabled' : '';
   h += `<div class="card-actions">${readingHtml(b)}${b.sendError ? `<div class="err">Automatic send failed: ${esc(b.sendError)}. This box is held; fix it and tap Send.</div>` : ''}
     ${vs === 'ready' && !S.busy && !phoneCardOn(b.id) ? '<button type="button" class="btn primary card-primary" data-act="send1">Send to sheet</button>' : ''}
-    ${vs === 'check' || ((vs === 'sent' || vs === 'dirty') && b.flags.some(f => /^NOT IN CONTENTS — |^NOTE CHANGED AFTER THE CONTENTS/.test(f) || PHOTO_FLAG.test(f))) ? '<button type="button" class="btn tape card-primary" data-act="ok">Looks good</button>' : ''}
+    ${vs === 'check' || ((vs === 'sent' || vs === 'dirty') && b.flags.some(f => /^NOT IN CONTENTS — |^NOTE CHANGED AFTER THE CONTENTS/.test(f) || PHOTO_FLAG.test(f))) ? '<button type="button" class="btn go card-primary" data-act="ok">Looks good</button>' : ''}
     ${vs === 'dirty' && (canWrite(b) || (idMode() && b.rowState === 'typed' && !(b.stateInfo || {}).why)) ? '<button type="button" class="btn tape card-primary" data-act="upd">Update sheet row</button>' : ''}
-    <div class="card-pair"><button type="button" class="btn" data-act="phone-cam"${cardCamOff}>Phone camera</button><button type="button" class="btn" data-act="print" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>${S.printing.has(b.id) ? 'Printing…' : 'Print label'}</button></div>
+    <div class="card-pair"><button type="button" class="btn tape" data-act="phone-cam"${cardCamOff}>Phone camera</button><button type="button" class="btn" data-act="print" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>${S.printing.has(b.id) ? 'Printing…' : 'Print label'}</button></div>
     <div class="card-more"><div class="more-label">MORE</div><div class="row-actions">
     <button type="button" class="btn" data-act="reread" ${ph.length ? '' : 'disabled'}>Read again</button>
     <button type="button" class="btn" data-act="totals">${b.noTotals ? 'Add (TOTAL)' : 'No (TOTAL)'}</button>
