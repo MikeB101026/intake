@@ -46,7 +46,7 @@ const box = (id, seq, o = {}) => G.readyBox(Object.assign({ id, seq }, o, { row:
     await H.holdTap(T, 'checkc01');
     if (ops(from).length) fail('(c) sent with warnings: ' + JSON.stringify(ops(from)));
     const c = await H.app(T.t, 'checkc01');
-    if (!c.card.panel.includes('Not in the sheet: fix what the card asks above and tap Looks good (or Read again). Then it goes in red.')) fail('(c) panel: ' + c.card.panel);
+    if (!c.card.panel.includes('Not in the sheet: fix what the card asks below and tap Looks good (or Read again). Then it goes in red.')) fail('(c) panel: ' + c.card.panel);
     if (JSON.stringify(c.card.badges) !== '["HELD","Check"]') fail('(c) badges: ' + JSON.stringify(c.card.badges));
     const bar = (await T.t.page.textContent('#sendBtn')).trim();
     if (bar !== '1 hold not in the sheet yet — tap to see') fail('(c) bar: ' + bar);

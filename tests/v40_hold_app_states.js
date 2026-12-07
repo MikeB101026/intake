@@ -27,7 +27,7 @@ const strong = n => ({ customer: 'STATE ' + n, tracking: '1Z00000000000080' + St
     let from = I.mark(T);
     await H.holdTap(T, 'checkw01');
     const c = await H.app(T.t, 'checkw01');
-    if (H.holdOps(T, from).length || !c.held || !c.card.panel.includes('On this phone only: the sheet turns red after you check its row (above).')) fail('CHECK hold: ' + H.holdOps(T, from).length + ' ' + c.card.panel.slice(0, 160));
+    if (H.holdOps(T, from).length || !c.held || !c.card.panel.includes('On this phone only: the sheet turns red after you check its row (below).')) fail('CHECK hold: ' + H.holdOps(T, from).length + ' ' + c.card.panel.slice(0, 160));
     if (!/Still this box/.test(c.card.text) || !/Not this box/.test(c.card.text)) fail('CHECK buttons missing');
     await I.tap(T, 'checkw01', 'still'); await H.idle(T);
     if (H.holdOps(T, from).length !== 1 || !H.allRed(T.sh, r.checkw01)) fail('after Still: ' + H.holdOps(T, from).length);

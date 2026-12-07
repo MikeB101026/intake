@@ -1,8 +1,8 @@
 // SPEC-HOLD 7.3 A9 (3.8): Delete box and the photo purge on held boxes. The delete confirm warns (a hold in the sheet stays
 // red and its card comes back; a hold only on this phone ends with the card). A held card deleted comes back at the
-// next sheet check, held, and its Release works; deleted again once released, it stays away. "Delete photos…" never
-// deletes the photos of a held box — held on this phone, or held by another phone since this phone's last sheet check
-// (the purge's own look-up says so) — and says how many it kept.
+// next sheet check, held, and its Release works; deleted again once released, it stays away, and so does one whose hold
+// never reached the sheet. "Delete photos…" never deletes the photos of a held box — held on this phone, or held by
+// another phone since this phone's last sheet check (the purge's own look-up says so) — and says how many it kept.
 'use strict';
 const I = require('./lib_ids.js'), H = require('./lib_hold.js'), { G, G6 } = I;
 const NAME = 'v40_hold_app_delete_purge';
@@ -12,7 +12,7 @@ const row = n => ({ customer: 'PURGE ' + n, tracking: '1Z00000000000090' + Strin
   const fail = m => { ok = false; why += m + '; '; };
   try {
     T = await I.open();
-    const r = await I.sendBoxes(T, [1, 2, 3, 4].map(n => ({ id: 'purgebx' + n, seq: n, row: row(n) })));
+    const r = await I.sendBoxes(T, [1, 2, 3, 4, 6].map(n => ({ id: 'purgebx' + n, seq: n, row: row(n) })));
     await I.save(T);
     // the delete confirm
     await H.holdTap(T, 'purgebx1');
@@ -42,6 +42,15 @@ const row = n => ({ customer: 'PURGE ' + n, tracking: '1Z00000000000090' + Strin
       await I.sync(T); await H.idle(T);
       if ((await I.cards(T.t, T.day)).some(c => c.rid === s1.rid)) fail('deleted again once released, it came back');
     }
+    // a held card whose hold never reached the sheet (no connection), deleted: its row isn't held, so it stays away
+    const s6 = await I.st(T.t, 'purgebx6');
+    await T.t.ev("HOLD_TRIES = [0, 100, 100, 100], 1");
+    T.ctl.hook = async op => (op === 'hold' ? 'ABORT' : undefined);
+    await H.holdTap(T, 'purgebx6');
+    await T.t.ev("deleteBox('purgebx6').then(() => 1)");
+    T.ctl.hook = null;
+    await I.sync(T); await H.idle(T);
+    if ((await I.cards(T.t, T.day)).some(c => c.rid === s6.rid) || H.anyRed(T.sh, r.purgebx6)) fail('a card deleted with a hold only on this phone came back');
     // the purge
     await T.t.ev("Promise.all(['purgebx2', 'purgebx3', 'purgebx4'].map(id => patchBox(id, x => { x.createdAt = Date.now() - 8 * 86400000; }))).then(() => 1)");
     await H.holdTap(T, 'purgebx2');
