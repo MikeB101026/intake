@@ -11,6 +11,8 @@ and why the rejected parts were rejected. The big changes:
 - new rows never land on a held row;
 - every phone applies a hold or release answer only to the tap it belongs to.
 
+**Revision 3 (7 Dec 2026, the builder).** Small fixes found while building; section 11 lists them.
+
 ## The owner's request (Michael, 7 Dec 2026)
 
 > "Maybe a hold button to highlight the row solid red to show that the item is being held and the operator can give a
@@ -498,13 +500,13 @@ then: x.sheetRow ? queueHoldOp(id) : autoSend();
 | in the sheet, `ok`, own log, `holdMode()` | `hold` request now. Row red, card red. Notice "✓ Box #N is on hold. Row R is red in the sheet." |
 | in the sheet, `holdMode()` false (v10, codes off, v11 without holds) | Card red. Panel: "Kept on this phone: the sheet can't show holds until the backend is updated." No request. It goes when the flag appears (`idsSeen` 0 → 1, `onIdMode`). |
 | in the sheet, no connection | Card red. The request fails with no answer. Panel: "Not in the sheet yet: no connection. It goes again by itself." It goes again at once when any sheet check answers (3.4), on 'online' and at start-up; otherwise with the photo-save backoff. |
-| CHECK / DUP / LEGACY | Card red. Panel: "On this phone only: the sheet turns red after you check its row (above)." It goes when the box is `ok` again (Still this box, Keep row, This is its row). |
+| CHECK / DUP / LEGACY | Card red. Panel: "On this phone only: the sheet turns red after you check its row (below)." It goes when the box is `ok` again (Still this box, Keep row, This is its row). |
 | typed card (row typed by hand) | The hold is a write intent: `claimTyped` (SPEC-8 3.8), then the hold. Refused (typed-changed): local only, the card stays (3.2 `removeQuiet`) and says so. |
 | another phone's card (imported, `ok`) | The same as an own box: holds that phone's row by its code. |
 | GONE or OTHER LOG | No Hold button (section 4.1). Nothing in the sheet could turn red. |
 | not in the sheet: Ready | `autoSend()`'s first loop (below) sends it now, as a tap on Send. When the append answers, `noteAnswer` queues the hold. |
 | not in the sheet: being read, queued, or the camera still open on it | Card red. Panel: "Not in the sheet yet. It goes in red as soon as it is read." It goes when the read ends Ready (`autoSend` runs after every read, line 1923). |
-| not in the sheet: Check (warnings) or a read error | Card red. Panel: "Not in the sheet: fix what the card asks above and tap Looks good (or Read again). Then it goes in red." The bar counts it (3.8). It goes after "Looks good"; the `ok` handler calls `autoSend()` when `b.onHold && b.onHold.send != null`. |
+| not in the sheet: Check (warnings) or a read error | Card red. Panel: "Not in the sheet: fix what the card asks below and tap Looks good (or Read again). Then it goes in red." The bar counts it (3.8). It goes after "Looks good"; the `ok` handler calls `autoSend()` when `b.onHold && b.onHold.send != null`. |
 | being sent (`S.sending`) | Card red. When the append answers, `noteAnswer` clears `send` and queues the hold. |
 | a box of another day | The same: rows are found by code, any day. |
 
@@ -835,12 +837,12 @@ Plain, short. Each string appears once in the code.
      sheet yet. The phone that held it tries again."
   3. Request on its way: "Putting it on the sheet…"
   4. Not sent, being read or queued: "Not in the sheet yet. It goes in red as soon as it is read."
-  5. Not sent, needs a tap (check warnings, read error): "Not in the sheet: fix what the card asks above and tap Looks
+  5. Not sent, needs a tap (check warnings, read error): "Not in the sheet: fix what the card asks below and tap Looks
      good (or Read again). Then it goes in red."
   6. Not sent, the hold's send was refused, or the operator skipped a repeat: "Not in the sheet. Tap Send to sheet to put
      it in (red)."
   7. No connection or an error: "Not in the sheet yet ({error}). It goes again by itself."
-  8. Check, dup or legacy: "On this phone only: the sheet turns red after you check its row (above)."
+  8. Check, dup or legacy: "On this phone only: the sheet turns red after you check its row (below)."
   9. Backend without holds or codes: "Kept on this phone: the sheet can't show holds until the backend is updated."
   10. Gone: "Its row is no longer in the sheet. Send it as a new row or attach it, and it goes in red there."
   11. Other log: "Held in {TAB}. Release it from a phone that logs into {TAB}."
@@ -1119,7 +1121,7 @@ For each: no write op names any other row; `snap()` of every other row is unchan
 - (b) **Being read:** a box whose read is held by the fake Claude (`ctl` delay). Hold → no `append` while it reads;
   the panel says "Not in the sheet yet. It goes in red as soon as it is read."; the read ends Ready → append + hold.
 - (c) **Warnings:** a box with a "No weight" warning: Hold → nothing sent; the panel says "Not in the sheet: fix what
-  the card asks above…"; the badge reads HELD + Check; the bar reads "1 hold not in the sheet yet — tap to see", and a
+  the card asks below…"; the badge reads HELD + Check; the bar reads "1 hold not in the sheet yet — tap to see", and a
   tap opens its card with the "held" filter. Type the weight and tap Looks good → append + hold.
 - (d) **Repeat:** its tracking already in the sheet → the repeat bar opens (no `hold`). Skip → the card says "Tap Send
   to sheet to put it in (red)", and no loop of repeat bars over 3 `autoSend()` calls.
@@ -1336,3 +1338,37 @@ review.
   pending operation per box would double the queue's states (left out, section 6).
 - **#20 "For typed-changed, offer Attach to a row…":** the kept card already shows its typed-changed panel with the
   existing actions; no new button is needed.
+
+## 11. Builder's changes (revision 3, 7 Dec 2026)
+
+Found while checking the stopped builder's work and the screenshots. Each has a test that fails without it (commit
+"Hold: tests"), except the copy change.
+
+- **2.3 step 8.4: a new hold always writes its HELD block.** The "note already has `rec.hdr`" check is only for a retry
+  of the same record. A new hold whose header is the same as an ended hold's (same minute, same phone, same box: e.g.
+  the office took the red off and the same phone holds it again) got no HELD block. Test: B4 "same minute".
+- **3.4 retries.** The bar's `holds` tap retries every hold that is not in the sheet at once, also one the backend
+  refused (as 3.4 promised for `NO_REASON` / `BAD_KEY`). A hold refused as a bug (`fails` 99) is never retried by
+  itself (before, it went again every 60 minutes). Test: A4 (e).
+- **3.3 / 4.5 line 7: an unsent held box whose send got no answer.** The hold keeps the error (`err`, `errAt`) with its
+  `send`; the card says "Not in the sheet yet ({error}). It goes again by itself." (not "Putting it on the sheet…"), and
+  the bar counts it. Everything of the send's failure is cleared when the box gets its row (`holdToRow`: `send`, `err`,
+  `errAt`, `fails`, `refused`; then `rekeyHold`). A send the backend refused keeps nothing (the operator taps Send).
+  Test: A4 (d).
+- **3.5: Release on a backend that can't show holds** (v11 before holds, codes off). A hold the sheet never confirmed
+  (`due 'hold'`, not on its way) ends on the phone with no request, as one with no code does; if it landed after all,
+  a sheet check shows it again and it is released there. A confirmed hold keeps its release on the phone, and the card
+  says "Release kept on this phone: the sheet can't show holds until the backend is updated." (not "Releasing… row R
+  goes back to its colors"). Test: A7 (c).
+- **3.2 `removeQuiet`:** a card is kept for its hold only while the hold is this phone's change not in the sheet yet
+  (`due`), on a typed card, or while its reason sheet is open. Another phone's card that only shows the sheet's hold
+  goes when this phone's box is bound to that row (`bindForeign`, "Mark as sent"): the bound box shows the hold at its
+  next sheet check. Before, both cards stayed on one code. Test: A5 9.
+- **4.5 lines 5 and 8, copy:** the hold panel is the first thing in the opened card, so what to fix is *below* it: "fix
+  what the card asks below and tap Looks good (or Read again)" and "after you check its row (below)".
+- **3.3 notice:** "It goes into the sheet in red now." only when the box really goes now (the same test as the hold's
+  send: Ready, not the box in progress, no camera or edit open, no count pause, not a possible repeat); otherwise
+  "…once it is ready."
+- **3.8 Delete box:** the card's code always goes into `goneBids`, and a held card's also into `goneHeld`. A sheet check
+  brings a deleted card back only when its code is in `goneHeld` and its row is held in the sheet now. Before, a card
+  deleted while its hold had not reached the sheet (no connection) came back at the next sheet check, plain. Test: A9.

@@ -1026,7 +1026,9 @@ function lift_(sh, tab, stamp, R, who, why) {
 }
 /** More than 20 boxes on hold: a record older than 30 days whose code is on no row of its log ends ('pruned'). */
 function pruneHolds_() {
-  const all = PROPS.getProperties() || {}, keys = Object.keys(all).filter(k => k !== 'HOLD_COLOR' && HOLD_PROP_RE_.test(k));
+  const isRec = k => k !== 'HOLD_COLOR' && HOLD_PROP_RE_.test(k);
+  if (Object.keys(idCfg_().all).filter(isRec).length <= 20) return;   // (counted from this request's one read: no extra read)
+  const all = PROPS.getProperties() || {}, keys = Object.keys(all).filter(isRec);
   if (keys.length <= 20) return;
   const old = Date.now() - 30 * 86400000, ids = {};
   keys.forEach(k => {
@@ -1080,7 +1082,8 @@ function hold_(req, who) {
         rec = null;
       } else also = { k: key, at: now, when, by, why, txt };
     }
-    if (!rec) {                                          // a new hold: its record first, then the red
+    const fresh = !rec;
+    if (fresh) {                                         // a new hold: its record first, then the red
       const id = (String(live[1] || '').trim() || String(live[0] || '').trim()).slice(0, 40);
       rec = { k: key, at: now, tap: isFinite(tap) ? tap : now, when, by, hdr: 'HELD ' + when + (late ? ' (in the sheet ' + nowText_() + ')' : '') + ' · ' + by + ' · ' + id,
         why, txt, c: holdColor_(), bg: rle_(cur), row: R, painted: 0, also: [] };
@@ -1092,7 +1095,9 @@ function hold_(req, who) {
     }
     if (!rec.painted) sh.getRange(R, 1, 1, n).setBackground(rec.c);   // (a painted hold keeps the colors the office gave it)
     const note0 = sh.getRange(R, 1).getNote();
-    if (!ownNote_(note0, rec)) lines.push(rec.hdr + '\n' + reasonLine_(rec.why, rec.txt));   // (never twice: a retry)
+    // (never twice: a retry finds its own block; a new hold always writes its own, even when an ended hold of the same
+    // minute, phone and box has the very same header)
+    if (fresh || !ownNote_(note0, rec)) lines.push(rec.hdr + '\n' + reasonLine_(rec.why, rec.txt));
     if (also) lines.push('ALSO ' + when + ' · ' + by + ': ' + reasonLine_(why, txt));
     if (lines.length) sh.getRange(R, 1).setNote(noteJoin_(note0, lines));
     SpreadsheetApp.flush();

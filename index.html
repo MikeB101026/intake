@@ -2550,7 +2550,7 @@ async function bindTo(b, { rid, row, cells: c7, tab, day }) {
     x.accepted = (c7 && c7.length ? c7 : x.sentCells.slice(0, 7)).map(v => String(v ?? ''));
     if (rid) { x.rid = rid; x.rowState = 'ok'; } else { delete x.rid; x.rowState = 'legacy'; }
     delete x.stateInfo; delete x.sendTry; delete x.sendError; delete x.mayBeIn; delete x.heldTrk; delete x.resendFresh; delete x.resendFrom;
-    if (x.onHold) { delete x.onHold.send; rekeyHold(x); }   // (held: the hold goes to this row)
+    holdToRow(x);                                       // (held: the hold goes to this row)
   });
   placedNote([], b.id);
   S.held.delete(b.id); S.sending.delete(b.id); S.sendAfter.delete(b.id); HOLD_SEND.delete(b.id);
@@ -2593,10 +2593,12 @@ function autoLabel(ids) {
 }
 async function sendFailed(list, e, automatic) {
   // A box on hold sent by its hold that got no answer: its hold's send is kept, and the next sheet check that answers sends
-  // it (sendOffline) — never a loop meanwhile.
-  if (!e.backend) for (const b of list) if (HOLD_SEND.has(b.id)) {
-    const s = HOLD_SEND.get(b.id); HOLD_SEND.delete(b.id); S.sendOffline = true;
-    await patchBox(b.id, x => { if (x.onHold && x.onHold.due !== 'release' && !x.sheetRow && x.onHold.send == null) x.onHold.send = s; }).catch(() => {});
+  // it (sendOffline) — never a loop meanwhile; its card says why it isn't in yet. Refused: the operator decides (Send).
+  for (const b of list) if (HOLD_SEND.has(b.id)) {
+    const s = HOLD_SEND.get(b.id); HOLD_SEND.delete(b.id);
+    if (e.backend) continue;
+    S.sendOffline = true;
+    await patchBox(b.id, x => { const h = x.onHold; if (h && h.due !== 'release' && !x.sheetRow && h.send == null) { h.send = s; h.err = e.message; h.errAt = Date.now(); } }).catch(() => {});
   }
   // No answer from the backend (no signal, a dropped connection): no fault of the box. It isn't held, shows no error and
   // doesn't count towards the pause; it goes again when the phone is back online or the next sheet check gets an answer.
@@ -2631,7 +2633,7 @@ function autoSend() {
   // A box held before it was in the sheet goes in once it is Ready, as a tap on Send (whatever the auto-send setting), and
   // its hold follows the answer (noteAnswer) — not while a count is being fixed (+ / −), and not a possible repeat the
   // operator decides on. A watch-list warning that wasn't on the card at the hold stops it: the operator looks first.
-  for (const x of allBoxes().filter(x => x.onHold && x.onHold.send != null && x.onHold.due !== 'release' && !x.sheetRow && !S.sending.has(x.id) && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && !countHeld(x) && viewStatus(x) === 'ready' && !x.mayBeIn && !x.heldTrk)) {
+  for (const x of allBoxes().filter(x => x.onHold && x.onHold.send != null && x.onHold.due !== 'release' && holdSends(x))) {
     const w = watchHits(x).join(' · '), seen = x.onHold.send;
     delete x.onHold.send; HOLD_SEND.set(x.id, seen);        // (cleared before it goes: a refusal or a repeat is the operator's)
     patchBox(x.id, y => { if (y.onHold) delete y.onHold.send; });
@@ -2735,7 +2737,7 @@ async function noteAnswer(r, rows) {
           delete x.stateInfo;
         }
         delete x.sendTry; delete x.sendError; delete x.resendFresh; delete x.resendFrom; delete x.mayBeIn;
-        if (x.onHold) { delete x.onHold.send; rekeyHold(x); }   // (held: the hold follows the answer, queued below)
+        holdToRow(x);                                     // (held: the hold follows the answer, queued below)
       });
       placedNote([], p.id);
     } catch (e) { lostSave = lostSave || e; }                // (the box in memory has its row: the rest are noted all the same)
@@ -3030,20 +3032,35 @@ function rekeyHold(x) {
   x.onHold = { k: uid(), why: h.why || [], txt: h.txt || '', at: h.at || Date.now(), tap: h.tap || h.at || Date.now(), by: 'this phone', also: [], due: 'hold' };
   return true;
 }
+/* The box just got its row (a send's answer, an attach, its row found): its hold goes there afresh — no send left, no
+   failure of the send before it, and a new key if it lost its old row. */
+function holdToRow(x) {
+  const h = x.onHold; if (!h) return;
+  for (const k of ['send', 'err', 'errAt', 'fails', 'refused']) delete h[k];
+  rekeyHold(x);
+}
+/* A box held before it was in the sheet goes in by itself (autoSend) once it is Ready — not while it is worked on, while
+   a count is being fixed (+ / −), or while it may be a repeat the operator decides on. */
+const holdSends = x => !x.sheetRow && !S.sending.has(x.id) && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && !countHeld(x) && viewStatus(x) === 'ready' && !x.mayBeIn && !x.heldTrk;
 let HOLD_TRIES = [0, 2000, 6000, 15000];                  // a hold's first failure: up to 4 tries; then one each round (retryHoldOps)
 const HOLDQ = { q: [], running: false, cur: null };
 const HOLD_MOVED_ONCE = new Set();                        // a hold or release answered MOVED once: it goes once more (the retry finishes it)
 const HOLD_SEND = new Map();                              // box id → its hold's send, cleared as it goes (put back when the send got no answer)
 function queueHoldOp(id) { const b = S.boxes.get(id); if (!b || !b.onHold || !b.onHold.due) return; if (!HOLDQ.q.includes(id)) HOLDQ.q.push(id); runHoldOps(); }
+/* A hold or release that could go now (holdOp's own checks). One waiting for its row's check, its row or a Send is left
+   out of the retries: it goes when the wait ends (that tap, or the sheet check after it). */
+const holdCanGo = b => b.onHold.due === 'hold' ? canWrite(b) || (b.rowState === 'typed' && !!b.sheetRow && !(b.stateInfo || {}).why)
+  : !b.rid || (ownTab(b) && ['ok', 'gone'].includes(b.rowState));
 /* Holds that didn't reach the sheet go again by themselves, with photo saves' wait (2, 4 … 60 minutes); force (a sheet
-   check answered, back online, start-up): at once — not one the backend refused, which keeps its wait. */
+   check answered, back online, start-up): at once — not one the backend refused, which keeps its wait. A refusal that is
+   a bug (fails 99: no reason, no key) never goes again by itself. 'tap' (the bar's "holds"): every one, at once. */
 function retryHoldOps(force) {
   if (!S.cfg.url || !S.cfg.token || S.notLinked || !holdMode()) return;
   for (const b of allBoxes()) {
     const h = b.onHold;
-    if (!h || !h.due || HOLDQ.q.includes(b.id) || HOLDQ.cur === b.id) continue;
+    if (!h || !h.due || !holdCanGo(b) || HOLDQ.q.includes(b.id) || HOLDQ.cur === b.id) continue;
     const wait = Math.min(3600000, 120000 * 2 ** Math.min(5, Math.max(0, (h.fails || 1) - 1)));
-    if (!h.errAt || (force && !h.refused) || Date.now() - h.errAt >= wait) queueHoldOp(b.id);
+    if (force === 'tap' || !h.errAt || (force && !h.refused) || ((h.fails || 0) < 99 && Date.now() - h.errAt >= wait)) queueHoldOp(b.id);
   }
 }
 async function runHoldOps() {
@@ -3140,18 +3157,19 @@ async function holdBox(id, why, txt) {
   const x = S.boxes.get(id); if (!x) return;
   if (x.sheetRow) queueHoldOp(id);
   else {
-    const go = viewStatus(x) === 'ready' && !x.mayBeIn && !x.heldTrk;
+    const go = holdSends(x);
     notice(go ? `Box #${x.seq} is on hold. It goes into the sheet in red now.` : `Box #${x.seq} is on hold on this phone. It goes into the sheet in red once it is ready.`);
     autoSend();
   }
   render();
 }
-/* Release hold (its second tap). Never in the sheet (no code): it ends here. Otherwise the card stops being red at once
-   and the release goes. */
+/* Release hold (its second tap). Never in the sheet (no code), or kept on this phone only (a backend that can't show
+   holds yet, and the sheet never confirmed it): it ends here — a hold that landed after all shows again at a sheet check,
+   and is released there. Otherwise the card stops being red at once and the release goes. */
 async function releaseHold(id) {
   const b = S.boxes.get(id); if (!b || !b.onHold) return;
   HOLD_SEND.delete(id);
-  if (!b.rid) { await patchBox(id, x => { delete x.onHold; x.holdAt = Date.now(); }); render(); return; }
+  if (!b.rid || (!holdMode() && b.onHold.due === 'hold' && HOLDQ.cur !== id)) { await patchBox(id, x => { delete x.onHold; x.holdAt = Date.now(); }); render(); return; }
   await patchBox(id, x => { const h = x.onHold; if (!h) return; h.due = 'release'; for (const k of ['rekey', 'send', 'err', 'errAt', 'fails', 'refused']) delete h[k]; x.holdAt = Date.now(); });
   queueHoldOp(id); render();
 }
@@ -3161,7 +3179,7 @@ const holdsWaiting = () => allBoxes().filter(b => {
   const h = b.onHold; if (!h || !h.due || needsCheck(b)) return false;
   if (h.due === 'release' || b.sheetRow) return !!h.err;
   const v = viewStatus(b);
-  return v === 'check' || v === 'error' || ((h.send == null || !!b.mayBeIn || !!b.heldTrk) && !['sending', 'reading', 'queued', 'unread'].includes(v));
+  return v === 'check' || v === 'error' || ((h.send == null || !!h.err || !!b.mayBeIn || !!b.heldTrk) && !['sending', 'reading', 'queued', 'unread'].includes(v));
 }).sort((a, c) => a.day.localeCompare(c.day) || a.seq - c.seq);
 /* What the hold panel says about the sheet (the first that applies). */
 function holdStatus(b) {
@@ -3173,12 +3191,13 @@ function holdStatus(b) {
     const v = viewStatus(b);
     if (v === 'sending') return 'Putting it on the sheet…';
     if (['reading', 'queued', 'unread'].includes(v)) return 'Not in the sheet yet. It goes in red as soon as it is read.';
-    if (v === 'check' || v === 'error') return 'Not in the sheet: fix what the card asks above and tap Looks good (or Read again). Then it goes in red.';
+    if (v === 'check' || v === 'error') return 'Not in the sheet: fix what the card asks below and tap Looks good (or Read again). Then it goes in red.';
     if (h.send == null || b.mayBeIn || b.heldTrk) return 'Not in the sheet. Tap Send to sheet to put it in (red).';
+    if (h.err) return `Not in the sheet yet (${h.err}). It goes again by itself.`;   // (its send got no answer)
     return 'Putting it on the sheet…';
   }
   if (!holdMode()) return 'Kept on this phone: the sheet can’t show holds until the backend is updated.';
-  if (['check', 'dup', 'legacy'].includes(b.rowState) || (b.rowState === 'typed' && (b.stateInfo || {}).why)) return 'On this phone only: the sheet turns red after you check its row (above).';
+  if (['check', 'dup', 'legacy'].includes(b.rowState) || (b.rowState === 'typed' && (b.stateInfo || {}).why)) return 'On this phone only: the sheet turns red after you check its row (below).';
   if (h.err && HOLDQ.cur !== b.id) return `Not in the sheet yet (${h.err}). It goes again by itself.`;
   return 'Putting it on the sheet…';
 }
@@ -3187,7 +3206,8 @@ function holdStatus(b) {
 function holdPanelHtml(b) {
   const h = b.onHold; if (!h) return '';
   if (h.due === 'release') return h.err ? `<div class="reasons">${esc(`Release not in the sheet yet (${h.err}). It goes again by itself.`)}</div>`
-    : `<div class="muted">${esc(b.sheetRow ? `Releasing… row ${b.sheetRow} goes back to its colors.` : 'Releasing…')}</div>`;
+    : `<div class="muted">${esc(!holdMode() ? 'Release kept on this phone: the sheet can’t show holds until the backend is updated.'
+      : b.sheetRow ? `Releasing… row ${b.sheetRow} goes back to its colors.` : 'Releasing…')}</div>`;
   const also = (h.also || []).map(a => `<div>${esc(`Also ${holdClock(a.at)} · ${a.by}: ${holdReason(a.why, a.txt)}`)}</div>`).join('');
   const rel = b.rowState === 'otherlog' ? '' : `<button type="button" class="btn release" data-act="release">${S.relTap && S.relTap.id === b.id ? 'Tap again to release' : 'Release hold'}</button>`;
   return `<div class="hold-panel" role="group" aria-label="Held"><div class="hold-strip">${esc(`HELD · ${holdClock(h.at)} · ${h.by || 'this phone'}`)}</div>` +
@@ -3397,7 +3417,7 @@ async function bindRow(b, r, day, tab, bid, asked, holdOn) {
         x.rowState = 'check'; x.accepted = base;
       }
     }
-    if (first && x.onHold) { delete x.onHold.send; rekeyHold(x); }   // (held, found on its row: the hold goes there)
+    if (first) holdToRow(x);                             // (held, found on its row: the hold goes there)
     // The row's hold, as every phone sees it — only from a backend that has holds (one without them can't say "not held":
     // the hold stays), and only from a sheet check asked after this box's last hold tap or answer (an older one is stale).
     if (holdOn && asked >= (x.holdAt || 0)) {
@@ -3437,7 +3457,9 @@ const ownStuff = b => (b.photos || []).some(id => (S.photos.get(id) || {}).src !
 async function removeQuiet(id, typed) {                // recheck under the same lock that stores a shot or edit
   return withBoxWrite(id, async () => {
     const b = S.boxes.get(id); if (!b || (typed && b.rowState !== 'typed')) return;
-    if (ownStuff(b) || camOn(id) || hasPendingEdit(id) || picsBusy(id) || b.onHold || S.holdFor === id) {   // (a hold, or its reason sheet open: kept)
+    // (a hold made here and not in the sheet yet, or its reason sheet open: kept. A card that only shows the sheet's hold
+    // goes: the box bound to that row shows the hold at its next sheet check)
+    if (ownStuff(b) || camOn(id) || hasPendingEdit(id) || picsBusy(id) || (b.onHold && (typed || b.onHold.due)) || S.holdFor === id) {
       if (typed && (b.stateInfo || {}).why !== 'typed-changed') { b.stateInfo = { why: 'typed-changed', at: Date.now() }; await saveBox(b); }
       return;
     }
@@ -3472,10 +3494,11 @@ async function syncIds(day, rows, tab, from, asked, holdOn) {
     else if (b.rowState === 'dup') verify.add(b.id);     // the other row may be listed on a different day
     else await bindRow(b, rs[0], day, tab, bid, asked, holdOn);
   }
-  // 4. a code no box here holds: another phone's box (a card deleted here stays away: goneBids), held if its row is
-  const goneB = new Set(lsList('goneBids')), mine = new Set(allBoxes().map(b => b.id));
+  // 4. a code no box here holds: another phone's box, held if its row is. A card deleted here stays away (goneBids) —
+  // unless it was deleted held and its row is held in the sheet now (goneHeld): it comes back, with Release.
+  const goneB = new Set(lsList('goneBids')), goneH = new Set(lsList('goneHeld')), mine = new Set(allBoxes().map(b => b.id));
   for (const [bid, rs] of byBid) {
-    if (seen.has(bid) || goneB.has(bid) || mine.has(idPart(bid))) continue;
+    if (seen.has(bid) || (goneB.has(bid) && !(goneH.has(bid) && holdOn && rs[0].hold)) || mine.has(idPart(bid))) continue;
     const held = holdOn && rs[0].hold ? { onHold: sheetHold(rs[0].hold), holdAt: asked } : {};
     if (rs.length > 1) await importCard(day, tab, rs[0], Object.assign({ rid: bid, rowState: 'dup', accepted: rs[0].cells.slice(0, 7), stateInfo: { why: 'two-rows', rows: rs.map(r => ({ row: +r.row, cells: r.cells.slice(0, 7) })), at: Date.now() } }, held));
     else await importCard(day, tab, rs[0], Object.assign({ rid: bid, rowState: 'ok', accepted: rs[0].cells.slice(0, 7).map(v => String(v ?? '')) }, held));
@@ -4317,7 +4340,7 @@ $('#sendBtn').addEventListener('click', () => {
   if (m === 'day') { S.day = $('#sendBtn').dataset.day || S.day; needsFromBar = false; render(); syncDay(); return; }
   if (m === 'check') { needsFromBar = true; render(); revealControl('#boxes .card-top'); return; }
   if (m === 'holds') {                                   // holds not in the sheet: they go again now, and the first one opens
-    retryHoldOps(true);
+    retryHoldOps('tap'); autoSend();
     const b = holdsWaiting()[0];
     if (b) { S.day = b.day; statusFilter = 'onhold'; needsFromBar = false; S.expanded.add(b.id); render(); revealControl(`[data-id="${CSS.escape(b.id)}"] .card-top`); }
     else render();
@@ -4532,8 +4555,12 @@ async function deleteBox(id) {
     const c = asSent(b.sentCells || cells(b), b.day), n = String(b.sheetRow), add = (k, v) => ls.set(k, JSON.stringify([...lsList(k).filter(g => g !== v), v].slice(-500)));
     add('goneFps', goneFp(b.day, trkId(c[1]), c)); add('goneNums', n); add('goneRows', n);
   }
-  // its row's code: that card stays away — not while its row is held: the card comes back (another phone's card) with Release
-  if (b.rid && !b.onHold) ls.set('goneBids', JSON.stringify([...lsList('goneBids').filter(g => g !== b.rid), b.rid].slice(-500)));
+  // its row's code: that card stays away — but a held card comes back (another phone's card, with Release) while its row
+  // is held in the sheet: deleting the card doesn't take the red off (goneHeld)
+  if (b.rid) {
+    ls.set('goneBids', JSON.stringify([...lsList('goneBids').filter(g => g !== b.rid), b.rid].slice(-500)));
+    ls.set('goneHeld', JSON.stringify([...lsList('goneHeld').filter(g => g !== b.rid), ...(b.onHold ? [b.rid] : [])].slice(-100)));
+  }
   HOLD_SEND.delete(id);
   if (S.attach && S.attach.id === id) S.attach = null;
   // A photo another box also lists stays with that box (it now points at it); only the rest leave the phone.
