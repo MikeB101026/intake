@@ -3,10 +3,8 @@
 // Code.gs (v11, box codes).
 // The operator sends box #1 (XAVIER) and its 2 photos are saved: row 100 links them. It was sent by mistake, so the
 // office empties the row the usual way (select A:G, Delete) — the photo links far right in AV–BJ stay. The operator
-// sends the next box (YOLANDA): the backend takes the first free row, which is row 100, and writes A–H and the box code.
-// YOLANDA's row must link YOLANDA's photos only. Today it also links XAVIER's two (v11 adds links beside the row's and
-// append never clears them; v39 on v10 replaced the whole set at its save), and every phone that shows the row loads
-// XAVIER's photos as YOLANDA's.
+// sends the next box (YOLANDA). The backend leaves the emptied row's links in place and sends YOLANDA to a clean row.
+// Every phone that shows YOLANDA must load only her own photos.
 const I = require('./lib_ids.js'), { G } = I;
 const NAME = 'v40_loop_emptied_row_links';
 (async () => {
@@ -25,7 +23,8 @@ const NAME = 'v40_loop_emptied_row_links';
     const r2 = await I.sendBoxes(T, [{ id: 'ybox0001', seq: 2, row: { customer: 'YOLANDA NEW', tracking: '1Z0000000000000Y01', weight: '5', contents: 'Y THING (1 TOTAL)' } }]);
     await I.settle(T);
     const yRow = r2.ybox0001, y = await I.st(T.t, 'ybox0001'), links = I.linksAt(T.sh, yRow);
-    if (!yRow || T.sh.row(yRow)[0] !== 'YOLANDA NEW' || !y.linked || y.savedIds.length !== 2) throw new Error('setup: box 2: ' + JSON.stringify({ yRow, cells: yRow && T.sh.row(yRow), linked: y.linked, saved: y.savedIds }));
+    if (yRow !== xRow + 1 || T.sh.row(yRow)[0] !== 'YOLANDA NEW' || !y.linked || y.savedIds.length !== 2) throw new Error('setup: box 2: ' + JSON.stringify({ yRow, cells: yRow && T.sh.row(yRow), linked: y.linked, saved: y.savedIds }));
+    if (JSON.stringify(I.linksAt(T.sh, xRow)) !== JSON.stringify(xLinks)) fail('the new send changed the emptied row’s photo links');
     const foreign = links.filter(id => xLinks.includes(id));
     if (foreign.length) fail(`YOLANDA's row ${yRow} links ${foreign.length} photo(s) of XAVIER's box (the row's earlier box): row links ${JSON.stringify(links)}, YOLANDA's own Drive files ${JSON.stringify(y.savedIds)}`);
     if (JSON.stringify(links.slice().sort()) !== JSON.stringify(y.savedIds.slice().sort())) fail(`row ${yRow} links ${links.length} photos, the box has ${y.savedIds.length}`);

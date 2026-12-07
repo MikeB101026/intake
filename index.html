@@ -1759,8 +1759,11 @@ const PARALLEL = 1;   // one box read at a time, in order (the operator's choice
 S.active = new Set(); S.readStart = new Map(); S.again = new Map();   // box id -> a read asked for while that box was being read
 S.readOpts = new Map(); S.readNote = new Map();     // the read running: what it was asked with, the note it took (once taken)
 setInterval(() => { if (S.active.size) readProg(); }, 1000);   // live seconds counter while a box reads
-// Two requests for one box make one read. It stays a note's read (Contents + flags only) only if BOTH asked for that.
-function mergeReadOpts(a, o) { const noteOnly = !!(a.noteOnly && o.noteOnly); return Object.assign(a, o, { noteOnly }); }
+// Two requests for one box make one read. Keep any request that also needs to read photos or the label.
+function mergeReadOpts(a, o) {
+  const noteOnly = !!(a.noteOnly && o.noteOnly), noteEdit = !!(a.noteEdit && o.noteEdit);
+  return Object.assign(a, o, { noteOnly, noteEdit });
+}
 /* A read of a box already in the sheet leaves its status 'sent', so the read it is owed is marked on the box (readPending:
    what was asked, never the speed) until that read ends: one cut off by the app closing, or that couldn't reach the
    backend, is asked again by readWaiting (start-up, the backend answering again). */
@@ -1776,7 +1779,12 @@ function queueRead(id, opts) {
   // Read again tapped again while that same read runs, nothing else asked since: the read after it would be the same one
   const same = !!run && !S.again.has(id) && opts.effort === 'high' && !!opts.careful && run.effort === 'high' && !!run.careful && !run.noteOnly;
   if (q) mergeReadOpts(q.opts, opts);                                            // already waiting: keep the stronger request (Read again = high)
-  else if (S.active.has(id)) { if (!same) S.again.set(id, mergeReadOpts(Object.assign({ noteOnly: !!opts.noteOnly }, S.again.get(id)), opts)); }   // being read now: read it again right after (pump; its noteOnly decides)
+  else if (S.active.has(id)) {
+    if (!same) {
+      const more = S.again.get(id);
+      S.again.set(id, more ? mergeReadOpts(more, opts) : Object.assign({}, opts));
+    }
+  }
   else S.readQ.push({ id, opts });
   patchBox(id, b => {
     if (b.status !== 'sent') b.status = 'queued'; b.readError = ''; delete b.camUnread;   // (the read its + Camera shots are owed)
@@ -1809,13 +1817,15 @@ function pump() {
     S.active.add(job.id); S.readOpts.set(job.id, job.opts); S.readNote.delete(job.id);
     readBox(job.id, job.opts).catch(() => false).then(again => {
       S.active.delete(job.id); S.readOpts.delete(job.id); S.readNote.delete(job.id);
-      const more = S.again.get(job.id); S.again.delete(job.id);
-      // The note changed, a photo was added or "Read again" was tapped during the read: read it again before it can be sent.
-      if ((again || more) && !S.readQ.some(j => j.id === job.id)) S.readQ.unshift({ id: job.id, opts: Object.assign({}, job.opts, more || {}) });
+      const pb = S.boxes.get(job.id);
+      let more = S.again.get(job.id); S.again.delete(job.id);
+      // A note typed and cleared during a read may already be covered by the result we kept.
+      if (more && more.noteEdit && pb && pb.read && !pb.readError && (pb.read.note || '') === (pb.note || '')) more = null;
+      const next = again && more ? mergeReadOpts(Object.assign({}, job.opts), more) : Object.assign({}, job.opts, more || {});
+      if ((again || more) && !S.readQ.some(j => j.id === job.id)) S.readQ.unshift({ id: job.id, opts: next });
       // A box in the sheet: the read it was owed is done (still owed: another one follows, its photos are loading, the
       // device isn't linked — also one unlinked since, whose access code the backend refuses: relinked — or it couldn't
       // reach the backend)
-      const pb = S.boxes.get(job.id);
       if (pb && pb.readPending && !S.readQ.some(j => j.id === job.id) && !picsWait.has(job.id) && S.cfg.url && S.cfg.token && !netFail(pb) && !NOT_LINKED.test(pb.readError || '')) { delete pb.readPending; patchBox(job.id, x => { delete x.readPending; }); }
       // Send was tapped before this read: read Ready, it goes now (autoSend); read Check or Error, it waits, and that is said.
       if (S.sendAfter.has(job.id) && !S.readQ.some(j => j.id === job.id)) {
@@ -1857,6 +1867,14 @@ async function readBox(id, opts) {
   S.readStart.set(id, Date.now());
   const wasSent = !!b0.sheetRow;
   const noteUsed = b0.note || '';                    // a note changed while this read runs: the box is read again (see pump)
+  let again = false;
+  const discard = b => {
+    if ((b.note || '') === noteUsed) return false;
+    const currentAlreadyRead = opts.noteEdit && b.read && (b.note || '') === (b.read.note || '');
+    if (currentAlreadyRead && !b.sheetRow) b.status = 'read';
+    again = !currentAlreadyRead;
+    return true;
+  };
   S.readNote.set(id, noteUsed);
   await patchBox(id, b => { if (!wasSent) b.status = 'reading'; b.readError = ''; });
   if (!S.watch) loadWatch().catch(() => {});
@@ -1874,8 +1892,8 @@ async function readBox(id, opts) {
         await putPhoto(undecided[i]);
       }
     } catch (e) {
-      await patchBox(id, b => { if (!b.sheetRow) b.status = 'error'; b.readError = slowErr(b, (e && e.message) || 'Claude couldn’t sort the photos. Tap Read again.'); });
-      return;
+      await patchBox(id, b => { if (discard(b)) return; if (!b.sheetRow) b.status = 'error'; b.readError = slowErr(b, (e && e.message) || 'Claude couldn’t sort the photos. Tap Read again.'); });
+      return again;
     }
   }
   ms.sort = Math.round(performance.now() - T0);
@@ -1918,6 +1936,7 @@ async function readBox(id, opts) {
     const { res, verify, contents, flags, photoFlags = [] } = r;
     const noteOnly = wasSent && !!opts.noteOnly && noteUsed !== ((b0.read || {}).note || '');
     await patchBox(id, b => {
+      if (discard(b)) return;                         // the card now has a different note, so these fields are out of date
       const ed = b.edited || {};
       // A box in the sheet: a blank read (or one that found no name, a cut-off label) never replaces a filled field.
       const keep = (k, val) => b.sheetRow && (String(val ?? '') === '' || /^(NO NAME ON LABEL|NOT IN FRAME|NOT SHOWN)/.test(caps(val))) && String(b.row[k] ?? '') !== '';
@@ -1948,10 +1967,14 @@ async function readBox(id, opts) {
         if (!b.imported && (eb || had.size)) for (const c of contents) if ((c.photos || []).length && c.photos.every(pid => !had.has(pid)) && !typed.has(caps(c.line))) extra.push(`NOT IN CONTENTS — ${c.line}`);
         if (noteUsed !== (eb ? eb.note : ((b.read || {}).note || ''))) extra.push('NOTE CHANGED AFTER THE CONTENTS WERE FIXED — CHECK CONTENTS');
       }
-      // An inside photo on no line (loosePhotos). Contents fixed by hand: the photos they were fixed against need no word,
-      // and a line a newer photo gives is NOT IN CONTENTS above; a newer photo that gave nothing, or that was only put
-      // with a line of its item's name (NOT IN CONTENTS can't see it: that line has older photos), is still said.
-      for (const x of photoFlags) if (!had || ((x.nothing || x.joined) && !had.has(x.id))) extra.push(x.flag);
+      // A result line dropped by hand-entered Contents cannot serve as proof for a later shot, even when the text matches.
+      const proof = new Set((b.proof || []).flatMap(c => c.photos || []));
+      for (const x of photoFlags) {
+        const n = b.photos.indexOf(x.id) + 1;
+        if (!n) continue;
+        if (!had || (!had.has(x.id) && (x.nothing || x.joined))) extra.push(x.flag);
+        else if (!had.has(x.id) && !proof.has(x.id)) extra.push(`PHOTO ${n}: ON NO LINE — CHECK IT AGAINST CONTENTS`);
+      }
       if (/kg/i.test(res.weight_unit || '') && wp) extra.push(`${wp} KG = ${b.row.weight} LB`);
       else if (wp && wp !== b.row.weight && /\./.test(wp)) extra.push(`LABEL ${wp} LB — ROUNDED TO ${b.row.weight}`);
       if (b.row.weight === '0') extra.push('UNDER 0.5 LB — LOGGED 0');
@@ -1962,10 +1985,9 @@ async function readBox(id, opts) {
       if (b.status !== 'sent') b.status = 'read';
     });
   } catch (e) {
-    await patchBox(id, b => { if (b.status !== 'sent') b.status = 'error'; b.readError = slowErr(b, e.message || 'Reading failed. Tap Read again.'); });
+    await patchBox(id, b => { if (discard(b)) return; if (b.status !== 'sent') b.status = 'error'; b.readError = slowErr(b, e.message || 'Reading failed. Tap Read again.'); });
   }
-  const now = S.boxes.get(id);
-  return !!(now && !now.sheetRow && (now.note || '') !== noteUsed);   // true: read it again with the new note
+  return again;
 }
 /* One full read at one effort level. The main read, the extra contents photos and the independent
    tracking check all run AT THE SAME TIME, so the check adds no waiting. */
@@ -2582,10 +2604,8 @@ async function noteAnswer(r, rows) {
   for (const [id, rs] of Object.entries(r.twoRows || {})) {
     done.add(id);
     await patchBox(id, x => {
-      x.rowState = 'dup'; x.rid = (rs[0] || {}).stamp || x.rid; x.sheetRow = +rs[0].row; x.status = 'sent'; x.sentAt = x.sentAt || at; if (tab) x.tab = tab;
-      x.stateInfo = { why: 'two-rows', rows: rs.map(q => ({ row: +q.row, cells: (q.cells || []).slice(0, 7) })), at };
-      if (!x.sentCells) x.sentCells = sentFrom(x, rs[0].cells); if (!x.accepted) x.accepted = sentOf(id, x);
-      delete x.sendTry; delete x.resendFresh; delete x.resendFrom;
+      setDup(x, rs, rs[0].stamp || x.rid, tab, sentOf(id, x));
+      delete x.resendFresh; delete x.resendFrom;
     }).catch(e => { lostSave = lostSave || e; });
   }
   for (const [id, w] of Object.entries(r.elsewhere || {})) {
@@ -2978,18 +2998,23 @@ async function bindRow(b, r, day, tab, bid, asked) {
     // Found by its code for the first time (its send's answer got lost, "Send as a new row" not answered yet, a box said
     // gone): the row is its own only while it passes the gate against what it sent — never against nothing. Otherwise it
     // waits there for a check: nothing taken over, saved or printed.
-    const bases = !x.rid && !x.imported ? sentBases(x) : null;
-    const strange = !!bases && !foundOk(c7, bases);
-    if (strange) { x.accepted = bases[0]; x.sentCells = [...bases[0], capsDate(x.day)]; x.labelDue = 1; }
+    const first = fresh || (x.rowState === 'dup' && !!x.sendTry);
+    const bases = (!x.rid || first) && !x.imported ? sentBases(x) : null;
+    const unknown = x.rowState === 'dup' && !x.imported && !x.accepted;
+    const strange = unknown || (!!bases && !foundOk(c7, bases));
+    if (strange) {
+      const orig = unknown ? s7(x.wrote || []) : bases[0];
+      x.accepted = orig; if (orig.length) x.sentCells = [...orig, capsDate(x.day)]; x.labelDue = 1;
+    }
     const base = (x.accepted || (x.sentCells || []).slice(0, 7)).map(v => String(v ?? '')), held = x.rowState === 'check' && (x.stateInfo || {}).why === 'moved';
     x.sheetRow = +r.row; x.rid = bid; x.rowDay = day; if (tab) x.tab = tab; x.boundAt = x.boundAt || Date.now();
     if (fresh) { x.status = 'sent'; x.sentAt = x.sentAt || Date.now(); delete x.sendError; delete x.mayBeIn; delete x.heldTrk; delete x.resendFresh; delete x.resendFrom; }
     const row = rowFromCells(r.cells), sc = cells({ row, day: x.day }), norm = v => caps(v).replace(/\s+/g, ' ');
-    if (fresh && !strange) takeRowFix(x, r.cells);     // (a send whose answer was lost: see takeRowFix)
+    if (first && !strange) takeRowFix(x, r.cells);     // (a send whose answer was lost: see takeRowFix)
     const changed = !x.sentCells || sc.slice(0, 7).some((v, i) => norm(v) !== norm(x.sentCells[i]));
     // Fields taken over from the sheet (or another phone) count as edited, so a later read here never puts the old
     // reading back (contents keep the read's own rules for lines a photo or note adds).
-    if (changed && !isDirty(x) && !S.active.has(x.id)) {
+    if (!strange && changed && !isDirty(x) && !S.active.has(x.id)) {
       if (x.sentCells) FIELDS.forEach((f, i) => {
         if (norm(sc[i]) === norm(x.sentCells[i])) return;
         (x.edited = x.edited || {})[f] = true;
@@ -3001,7 +3026,7 @@ async function bindRow(b, r, day, tab, bid, asked) {
     if (!x.sentCells) x.sentCells = sc;
     delete x.sendTry;
     if (!held) {                                       // a write MOVED twice waits for the operator
-      if (bases ? !strange : (gateOk(c7, base) || (x.imported && !waits(x)))) { x.rowState = 'ok'; x.accepted = c7; delete x.stateInfo; }
+      if (!strange && (bases || gateOk(c7, base) || (x.imported && !waits(x)))) { x.rowState = 'ok'; x.accepted = c7; delete x.stateInfo; }
       else {
         const si = x.stateInfo || {};
         if (si.why !== 'changed' || si.row !== +r.row || JSON.stringify(si.cells) !== JSON.stringify(c7)) x.stateInfo = { why: 'changed', cells: c7, row: +r.row, at: Date.now() };
@@ -3009,7 +3034,7 @@ async function bindRow(b, r, day, tab, bid, asked) {
       }
     }
     if (JSON.stringify(x) !== before) await saveBox(x);
-    return fresh && !x.imported && !strange;
+    return first && !x.imported && !strange;
   });
   const x = S.boxes.get(b.id);
   // Another phone's box takes its row's links (see takePics) — not while this phone saves them (its own new links come with
@@ -3017,9 +3042,17 @@ async function bindRow(b, r, day, tab, bid, asked) {
   if (x && x.imported && r.pics && S.linking !== x.id && LINK.cur !== x.id && !picsBusy(x.id) && !(x.picsAt > asked) && JSON.stringify(x.pics || []) !== JSON.stringify(r.pics || [])) await takePics(x.id, r.pics || [], asked);
   if (found && x) { autoLabel([x.id]); queueLinks(x.id); }   // its send's answer got lost: in the sheet now
 }
-async function markDup(b, rs, bid, tab) {
-  await patchBox(b.id, x => { x.rid = bid; if (tab) x.tab = tab; x.rowState = 'dup'; x.sheetRow = x.sheetRow || +rs[0].row; if (!x.sentCells) x.sentCells = sentFrom(x, rs[0].cells); if (x.status !== 'sent') { x.status = 'sent'; x.sentAt = x.sentAt || Date.now(); delete x.sendTry; }
-    x.stateInfo = { why: 'two-rows', rows: rs.map(r => ({ row: +r.row, cells: r.cells.slice(0, 7).map(v => String(v ?? '')) })), at: Date.now() }; });
+function setDup(x, rows, bid, tab, fallback) {
+  const at = Date.now();
+  // A copied code can be the first sight of a lost send. Keep the phone's attempted cells until there is one row to check.
+  if (!x.rid && !x.imported && !x.accepted) x.accepted = sentBases(x, fallback)[0];
+  if (!x.sentCells) x.sentCells = [...(x.accepted || s7(cells(x))), capsDate(x.day)];
+  x.rid = bid; if (tab) x.tab = tab;
+  x.rowState = 'dup'; x.sheetRow = x.sheetRow || +rows[0].row; x.status = 'sent'; x.sentAt = x.sentAt || at;
+  x.stateInfo = { why: 'two-rows', rows: rows.map(r => ({ row: +r.row, cells: s7(r.cells) })), at };
+}
+async function markDup(b, rows, bid, tab) {
+  await patchBox(b.id, x => setDup(x, rows, bid, tab));
 }
 /* Another phone's box (a code no box here holds), or a row typed by hand (no code): a card of its own. */
 async function importCard(day, tab, r, extra) {
@@ -3989,7 +4022,7 @@ function noteRead(id) {
   // the row's contents (as readAdded; the note's change handler says so). Read again still reads it.
   if (b.sheetRow && b.photosPurged) return;
   if (noteReadOn(id, v)) return;
-  queueRead(id, { noteOnly: !!b.sheetRow });
+  queueRead(id, { noteOnly: !!b.sheetRow, noteEdit: true });
 }
 /* A note left by a tap (its change comes as the finger goes down): read after that tap's click, so the read's redraw
    doesn't move or remove what is under the finger (the tap on Send would be lost). A tap that started a read of the box

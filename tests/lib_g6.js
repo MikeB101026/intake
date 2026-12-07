@@ -346,8 +346,7 @@ function checkInvariant(ss, body, out, who, audit) {
         }
       }
       if (separators.has(w.row) && w.columns.every(c => c <= 8 || (c === idCol && !after))) continue;
-      if (b && w.columns.every(c => c <= 8 || (photo(c) && !w.after.get(c) && String(w.before.get(c)).startsWith('=')) ||
-        (c === idCol && (!after || after === stampOf(b.id, who.id))))) continue;
+      if (b && w.columns.every(c => c <= 8 || (c === idCol && (!after || after === stampOf(b.id, who.id))))) continue;
       if (atCode && !after && belongs(before) && (freeForAppend(w.before, who.tab === who.main) || !(body.cv >= 40))) continue;
       if (atCode && !before && p && after === p.stamp && after === stampOf(p.id, who.id)) continue;
     }
