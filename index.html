@@ -79,7 +79,7 @@ button{cursor:pointer}
 .btn{min-height:44px;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:10px 14px;font-weight:600}
 .btn.primary{background:var(--ink);color:var(--card);border-color:var(--ink)}
 .btn.tape{background:var(--tape);color:var(--tape-ink);border-color:var(--tape)}
-.btn.go{background:var(--go);color:var(--go-ink);border-color:var(--go)}   /* Looks good: green, so the camera yellow stays the camera's */
+.btn.go{background:var(--go);color:var(--go-ink);border-color:var(--go)}   /* Send to sheet: green (card, and the bar while it sends); the camera yellow stays the camera's */
 .btn.upd{background:var(--upd);color:var(--upd-ink);border-color:var(--upd)}   /* Update sheet row: blue, its own color */
 .btn.small{min-height:44px;padding:8px 10px;font-size:14px}
 .btn.danger{color:var(--bad-ink);border-color:var(--bad-ink);background:transparent}
@@ -3721,8 +3721,8 @@ function cardHtml(b) {
   else if (items.length) h += `<div class="thumbs">${items.map(p => thumbHtml(p.id)).join('')}</div>`;
   const cardCamOff = !S.ready || phoneCardOn(b.id) ? ' disabled' : '';
   h += `<div class="card-actions">${readingHtml(b)}${b.sendError ? `<div class="err">Automatic send failed: ${esc(b.sendError)}. This box is held; fix it and tap Send.</div>` : ''}
-    ${vs === 'ready' && !S.busy && !phoneCardOn(b.id) ? '<button type="button" class="btn primary card-primary" data-act="send1">Send to sheet</button>' : ''}
-    ${vs === 'check' || ((vs === 'sent' || vs === 'dirty') && b.flags.some(f => /^NOT IN CONTENTS — |^NOTE CHANGED AFTER THE CONTENTS/.test(f) || PHOTO_FLAG.test(f))) ? '<button type="button" class="btn go card-primary" data-act="ok">Looks good</button>' : ''}
+    ${vs === 'ready' && !S.busy && !phoneCardOn(b.id) ? '<button type="button" class="btn go card-primary" data-act="send1">Send to sheet</button>' : ''}
+    ${vs === 'check' || ((vs === 'sent' || vs === 'dirty') && b.flags.some(f => /^NOT IN CONTENTS — |^NOTE CHANGED AFTER THE CONTENTS/.test(f) || PHOTO_FLAG.test(f))) ? '<button type="button" class="btn primary card-primary" data-act="ok">Looks good</button>' : ''}
     ${vs === 'dirty' && (canWrite(b) || (idMode() && b.rowState === 'typed' && !(b.stateInfo || {}).why)) ? '<button type="button" class="btn upd card-primary" data-act="upd">Update sheet row</button>' : ''}
     <div class="card-pair"><button type="button" class="btn tape" data-act="phone-cam"${cardCamOff}>Phone camera</button><button type="button" class="btn" data-act="print" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>${S.printing.has(b.id) ? 'Printing…' : 'Print label'}</button></div>
     <div class="card-more"><div class="more-label">MORE</div><div class="row-actions">
@@ -3863,6 +3863,7 @@ function renderBar() {
       || (waitV11 ? WAIT_TEXT : sentToday ? '✓ All sent' : 'Nothing ready to send'));
   btn.disabled = !mode;
   btn.classList.toggle('done', !mode && !S.busy && sentToday && !waitV11);
+  btn.classList.toggle('go', mode === 'send'); btn.classList.toggle('upd', mode === 'update');   // the card buttons' colors
   btn.dataset.mode = mode; btn.dataset.day = away ? away.day : '';
   // Ready boxes that would go by themselves, but the watch list couldn't load yet: the bar says why they wait (autoSend).
   $('#watchMsg').hidden = !(mode === 'send' && S.autoSend && !Array.isArray(S.watch) && S.watchFailed && S.cfg.url && S.cfg.token);
