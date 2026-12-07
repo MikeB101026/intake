@@ -3,6 +3,14 @@
 Branch `hold` (worktree `C:\Users\wildr\SideProjects\v40-hold`), based on v40-loop `7c4065d`. Line numbers below are from that
 commit. Written by the designer on 7 Dec 2026, before any code.
 
+**Revision 2 (7 Dec 2026, same day).** Closes the critic's 23 gaps. Section 10 says where each accepted one is handled,
+and why the rejected parts were rejected. The big changes:
+- a hold record exists only while the box is held, and a hold whose write was cut off is finished by its retry (never
+  answered "released");
+- the backend itself ends a hold whenever it takes the box's code off its row, for every app build;
+- new rows never land on a held row;
+- every phone applies a hold or release answer only to the tap it belongs to.
+
 ## The owner's request (Michael, 7 Dec 2026)
 
 > "Maybe a hold button to highlight the row solid red to show that the item is being held and the operator can give a
@@ -31,10 +39,15 @@ His answers:
 1. **One new backend op, `hold`, with `mode: 'hold' | 'release'`.**
    - It finds the row by box code only, under the script lock. It is refused with `NO_IDS` when box codes are off
      (v11 before `setup()`), and with "Unknown request." on v10 and on today's v11 (7c4065d).
-   - The app knows the backend has it from a new flag, `hold: 1`, in `doGet`, `ping` and `dayRows`. The app's
-     `holdMode() = idMode() && S.hold === 1`. VERSION stays 11, as for `ids`.
-2. **The hold's truth is a script property `HOLD_<stamp>`, not the sheet.**
-   - The property holds the hold (key, who, when, reasons) and the row's original backgrounds.
+   - The app knows the backend has it from a new flag, `hold: 1`, in `doGet`, `ping`, `dayRows` and `locate`. The
+     app's `holdMode() = idMode() && S.hold === 1`. VERSION stays 11, as for `ids`.
+2. **The hold's truth is one script property per held box, and it exists only while the box is held.**
+   - Name: `HOLD_<stamp>` for the main log, `HOLD_<stamp>:<tab>` for another log (the existing `key_` rule). So a
+     stamp on two logs has two separate holds.
+   - It holds the hold (key, who, when, reasons) and the row's original backgrounds.
+   - Release **deletes** it. The keys of ended holds go into one capped property, `HOLDS_DONE`, so a retried request
+     is answered "released" and never brings a hold back. The number of `HOLD_` properties is the number of boxes on
+     hold right now, usually a handful.
    - `idCfg_` already reads every script property once per request. So `dayRows` and `locate` can tell every phone
      which rows are held with **no extra Sheets read** on the 30-s path.
    - The red and the note are only what the hold looks like in the sheet. The app never reads colors or notes back.
@@ -46,47 +59,59 @@ His answers:
    - Nothing else is touched: no separator or date row, no value, no font, and not BK.
 4. **The note goes on column A (the customer cell).** The app only ever adds lines to it. It never edits or removes what
    is there, including the office's own note text.
-   - A new hold adds a `HELD <time> · <device>` block.
+   - A new hold adds a `HELD <when> · <device> · <tracking>` block. The tracking says which delivery the note is about,
+     even on a copy.
    - A second phone holding a held box adds an `ALSO …` line.
-   - A release adds `RELEASED <time> · <device>`.
+   - A release adds `RELEASED <when> · <device>`, but only to a note that holds this hold's own HELD line.
    - The device name comes from the backend's own device record, so the app can't fake it.
 5. **Every hold and release carries a key (the app's uid), so a retry never writes twice.**
-   - A hold already on with that key answers "again".
-   - A hold whose key was already released answers "released" and is not put back.
-   - A release whose key is no longer the current hold is refused (`HOLD_CHANGED`), so it never ends a newer hold.
-6. **The phone keeps the hold first, then the sheet follows.**
+   - A hold already written with that key answers "again".
+   - A hold whose write was cut off (an error, a lost run, a row moved at that instant) is finished by its retry with
+     the same key. Cells already red keep their saved originals.
+   - A hold whose key was released answers "released" and is not put back.
+   - A release whose key is not the current hold's is refused (`HOLD_CHANGED`), so it never ends a newer hold.
+6. **The backend ends a hold whenever it takes the box's code off its row, or finds its row gone.**
+   - "Not this box", "Keep row N" (for the copies), "Attach to a row…", "Send as a new row", and an older app's resend
+     all take the red off the row they take the code from and add a `NOT HELD` line.
+   - This holds for every app build, old or new. No build has to remember to release first.
+7. **New rows never land on a held row.** `nextFree_` (used by every append and every date separator) skips a row
+   whose A cell is hold red, or whose code has a hold.
+8. **The phone keeps the hold first, then the sheet follows.**
    - The card turns red at the tap, and the sheet write is queued like a photo save.
    - The write goes as soon as the box can be written: in the sheet, bound by its code, state `ok`, own log.
-   - Until then the card says why: still being read, not ready, no connection, check the row first, or backend not
+   - Until then the card says why: still being read, needs a tap, no connection, check the row first, or backend not
      updated.
-7. **A box held before it is in the sheet goes in at once.** It is sent as if Send to sheet were tapped the moment it is
-   Ready. The usual repeat, watch-list and Ready checks still apply. The hold follows the append's answer. The row is not
-   red for the 1–3 s between the two requests.
-8. **Other phones learn of holds from the backend's records.** Each `dayRows` / `locate` row carries `hold`, so within
-   30 s every phone's card for that box turns red with the reason. Any phone of that log can release it.
-9. **Hold is in the card's MORE row** as a solid red "Hold box" button, after Print 1/N… and before Undo update.
-   - A bottom sheet asks why: 5 quick toggle buttons plus a text box. "Hold box" stays off until a reason is given.
-   - "Release hold" is solid kraft (the cardboard color of the box-number badge) with a dashed dark border. It sits in
-     the red hold panel at the top of the opened card, far from Delete box, and needs a second tap
-     ("Tap again to release").
-10. **Updates, photos, Undo and sends never change colors or notes.**
-    - The test harness now fails any op other than `hold` that changes a background or a note.
+   - An answer is applied only to the tap it belongs to. A newer tap is never undone by an older answer.
+9. **A box held before it is in the sheet goes in at once.** It is sent as if Send to sheet were tapped the moment it is
+   Ready. The usual repeat, watch-list, Ready and count-pause checks still apply. The hold follows the append's answer.
+   The row is not red for the 1–3 s between the two requests.
+10. **Other phones learn of holds from the backend's records.** Each `dayRows` / `locate` row carries `hold`, so within
+    30 s every phone's card for that box turns red with the reason. Any phone of that log can release it.
+11. **Hold is in the card's MORE row** as a solid red "Hold box" button, after Print 1/N… and before Undo update.
+    - A bottom sheet asks why: 5 quick toggle buttons plus a text box. "Hold box" stays off until a reason is given.
+    - "Release hold" is solid kraft (the cardboard color of the box-number badge) with a dashed dark border. It sits in
+      the red hold panel at the top of the opened card, far from Delete box, and needs a second tap
+      ("Tap again to release"), at least 0.6 s after the first.
+12. **Updates, photos, Undo and sends never change colors or notes.**
+    - Only `hold`, and the hold endings of decision 6, write backgrounds or notes. The test harness fails anything else.
     - A held row stays red through Update and Undo update.
     - Photos of held boxes are never cleared from the phone.
-    - Delete box only warns.
+    - Delete box only warns, and a held card comes back while its row is held.
 
 ## 1. Principles
 
-- **H1. A hold belongs to a box code (stamp).** It is found, written and ended by that code only, never by a row number,
-  exactly as SPEC-8 P2. No row, or two rows, is a coded refusal (a release of a row that no longer exists simply ends
-  the hold).
+- **H1. A hold belongs to a box code (stamp) in one log.** It is found, written and ended by that code only, never by a
+  row number, exactly as SPEC-8 P2. The one exception is a cleared row whose code is gone: it is cleaned by its saved
+  row number only when its note proves it is this hold's (2.4 a).
 - **H2. A hold never writes a cell value.**
   - It writes only the backgrounds of A..BJ of one row and the note of that row's A cell.
-  - Nothing else in the system writes backgrounds or notes.
+  - Nothing else writes backgrounds or notes, except the hold endings of 2.8, which use the same restore.
 - **H3. The phone is where the hold starts.** The card is red at the tap. The sheet follows when the box can be written.
-  Nothing typed is lost (no connection, backend not updated, row to check).
-- **H4. Every hold and release is said, and kept, in the note.** It only adds lines.
-- **H5. Simple over complete.** Anything the office does by hand that the app can't see (recoloring, removing the note,
+  Nothing typed is lost (no connection, backend not updated, row to check, the card's row typed over).
+- **H4. Every hold and release is said, and kept, in the note.** It only adds lines, and only to the hold's own note.
+- **H5. A red row always has a held record behind it.** If the sheet is red because of a hold, every phone of that log
+  can see it and release it. The one exception is the documented sub-second race with a hand insert (2.3 step 8.5).
+- **H6. Simple over complete.** Anything the office does by hand that the app can't see (recoloring, removing the note,
   restoring a version) is left to the office. The app's state is the backend's record.
 
 ## 2. Backend (backend/Code.gs)
@@ -96,44 +121,64 @@ His answers:
 - `doGet` adds `hold: 1`: `{ ok, app, v: 11, ids, hold: 1 }`.
 - `ping` adds `hold: 1`.
 - `dayRows` adds `hold: 1` (beside `v` and `ids`), so a rollback during a session is seen within 30 s.
+- `locate` adds `hold: 1` at the top of its answer.
 - `doPost`: `case 'hold': return out(needIds_(() => hold_(req, who)));`.
-- Header comment: a "v11 holds" paragraph. Script properties list: `HOLD_COLOR` (optional, default `#ff0000`) and
-  `HOLD_<code>` (written by the app; one per held box).
+- Header comment: a "v11 holds" paragraph. Script properties list:
+  - `HOLD_COLOR` (optional, default `#ff0000`; `#rrggbb` or `#rgb`, anything else is ignored);
+  - `HOLD_<code>` and `HOLD_<code>:<tab>` (written by the app; one per box on hold now);
+  - `HOLDS_DONE` (written by the app; the keys of ended holds).
 - DEPLOY.md: no new step (no column, no setup). Mention `HOLD_COLOR`.
 
-### 2.2 The hold record (script property `HOLD_<stamp>`)
+### 2.2 The hold record
 
 ```js
-{ on: 1|0, k: '<key>', t: '<tab>', at: <ms>, when: '7 DEC 2026 14:32', by: '<device name>',
-  why: ['Damaged', ...], txt: '<typed, ≤300>', c: '#ff0000',            // the color it was painted with
-  bg: [['#ffffff', 7], ['#fff2cc', 1], ['#ffffff', 54]],                // A..BJ before the hold, run-length
-  also: [{ k, at, when, by, why, txt }],                                // a second phone's hold of the same box
-  relAt: <ms>, relWhen: '…', relBy: '…' }                               // once released (on: 0)
+// HOLD_<stamp> (main log) or HOLD_<stamp>:<tab> (another log). It exists exactly while the box is held.
+{ k: '<key>', at: <ms, server>, tap: <ms, the phone's tap>, when: '7 DEC 2026 14:32', by: '<device name>',
+  hdr: 'HELD 7 DEC 2026 14:32 · Dock phone · 1Z999AA10123456784',   // the exact HELD line written to the note
+  why: ['Damaged', ...], txt: '<typed, ≤300>', c: '#ff0000',          // the color it was painted with
+  bg: [['#ffffff', 7], ['#fff2cc', 1], ['#ffffff', 54]],              // A..BJ before the hold, run-length
+  row: 101,                                                           // the row it was last written on
+  painted: 1,                                                         // 0: its write is not finished yet
+  also: [{ k, at, when, by, why, txt }] }                             // other phones' holds of it (the last 10)
+
+// HOLDS_DONE: ended holds, newest last, trimmed from the front to at most 8,000 characters (about 60 holds)
+[{ ks: ['<key>', '<also key>', ...], when: '7 DEC 2026 15:10', by: 'Office phone' }]
 ```
 
+- **Names.** `holdKey_(stamp, tab) = key_('HOLD_' + stamp, tab)`.
 - **Read path (memo).**
   - `idCfg_` keeps `all` (the `getProperties()` it already reads).
-  - `holds_()` parses the `HOLD_` keys from it once per request into `{stamp: rec}`, `on` records only.
+  - `holds_(tab)` parses the records of that tab from it once per request into `{stamp: rec}`. Only keys whose stamp
+    part matches `STAMP_RE_` count, so `HOLD_COLOR` is never read as a record.
+  - Each `JSON.parse` is in try/catch. A bad value (edited by hand, cut short) is skipped and never breaks `dayRows`
+    or `locate`.
   - No new Properties read on the 30-s path.
-- **Inside `hold_` (under the lock):** read `PROPS.getProperty('HOLD_' + stamp)` again, fresh. Never use the memo
-  there: another request may have changed it since this one started.
-- **Size:** about 0.3–1 KB per record (limit 9 KB per value, 500 KB total).
-- **Pruning:** only when there are more than 300 `HOLD_` keys, and only inside `hold_` under the lock.
-  - Released records older than 30 days are deleted.
-  - Held records older than 30 days whose stamp is on no row of their tab are deleted (one `readIds_` per tab).
-- `pub_(rec)`: the record as answered to phones, without `bg` and `c`:
-  `{ k, at, when, by, why, txt, also }`.
-- `holdBy_(who)`:
+- **Fresh reads.** Inside `hold_`, `lift_` and `endNoRow_` (all under the lock), read
+  `PROPS.getProperty(holdKey_(stamp, tab))` again. Never use the memo there: another request may have changed it since
+  this one started. A bad value counts as no record, and a new hold overwrites it.
+- **`done_(rec, when, by)`:** deletes the record and adds `{ks: [rec.k, ...rec.also.map(a => a.k)], when, by}` to
+  `HOLDS_DONE`, trimmed. A bad `HOLDS_DONE` value counts as `[]`. `doneOf_(key)` gives the newest entry with that key,
+  or null.
+- **Size:** at most about 6 KB per record (62 runs of `bg`, 10 `also` entries of at most 450 bytes each). The limit is
+  9 KB per value and 500 KB in all.
+- **Pruning:** only inside `hold_` under the lock, and only when there are more than 20 `HOLD_` keys. A record older
+  than 30 days whose stamp is on no row of its tab is ended (`done_`, by `'pruned'`). One `readIds_` per tab.
+- **`pub_(rec)`:** the record as answered to phones, without `bg`, `c` and `hdr`:
+  `{ k, at, when, by, why, txt, also, painted }`.
+- **`holdBy_(who)`:**
   - `who.id ''` (the main access code): `'main code'`.
   - Otherwise the `name` of `DEV_<id>` from the memo, with newlines removed, trimmed, at most 40 characters, or
     `'a linked device'`.
+- **`holdColor_()`:** `HOLD_COLOR`, trimmed and lowercased. `#rgb` becomes `#rrggbb`. Anything that is not then
+  `#rrggbb` gives `#ff0000`. Sheets reports backgrounds as lowercase `#rrggbb`, so the restore's comparison always
+  works. `holdColors_(tab)` = `holdColor_()` plus every record's `c` of that tab (memo).
 
 ### 2.3 `hold` with `mode: 'hold'`
 
 **Request.**
 
 ```js
-{ op: 'hold', mode: 'hold', stamp, tab, row /* hint, messages only */, key,
+{ op: 'hold', mode: 'hold', stamp, tab, row /* hint, messages only */, key, tap: <ms>,
   expect: [7] /* the box's accepted A–G: the gate */, why: ['Damaged', ...], text: '...' }
 ```
 
@@ -148,73 +193,111 @@ His answers:
      written.").
 3. `rec` = the fresh record. Then `R = oneRow_(sh, tab, stamp)`, which gives `NO_ROW` or `TWO_ROWS {rows}` (nothing
    written).
-4. Already done:
-   - `rec.on` and `key` is `rec.k` or one of `rec.also[].k`: answer `{ ok: true, row: R, hold: pub_(rec), again: true }`.
-     **No write.**
-   - `!rec.on` and `key` is one of its keys: answer `{ ok: true, row: R, hold: null, released: { when: rec.relWhen,
-     by: rec.relBy } }`. **No write.** It was released after this hold went in, and a retry must not bring it back.
-5. Read the row:
-   - `live = A:H display`. If the row is emptied (`empty_`): `CLEARED {row}`.
+4. **This key was seen before.**
+   - `rec` and `key` is `rec.k` or one of `rec.also[].k`:
+     - `rec.painted`: answer `{ ok: true, row: R, hold: pub_(rec), again: true }`. **No write.**
+     - not painted: its write was cut off. Go on with steps 5 and 6, then step 8 with this record.
+   - Otherwise `doneOf_(key)` (with or without a newer `rec`): answer `{ ok: true, row: R, hold: rec ? pub_(rec) :
+     null, released: { when, by } }`. **No write.** That hold was released after it went in, and a retry must not
+     bring it back, not even as an ALSO line on a newer hold.
+5. **The gate.** `live = A:H display`.
+   - The row is emptied (`empty_`): `CLEARED {row}`.
    - `gate_(live7, expect)` fails: `CHECK {row, cells}`. The phone shows CHECK; nothing is made red on a row that may
      hold another delivery now.
-6. **Held already, by another key (a second phone).**
-   - Append to A's note: `ALSO <when> · <by>: <reason>`.
-   - `flush`, then `moved_(sh, R, stamp, 'noted')`. A `MOVED` here leaves the record unchanged, so the retry adds the
-     line on the real row.
-   - Only then push `{k, at, when, by, why, txt}` to `rec.also` and save the record.
-   - Answer `{ ok: true, row: R, hold: pub_(rec), added: true }`. The colors are not touched: they are already the
-     hold's, and their saved originals stay the first hold's.
-7. **New hold.**
-   1. `n = idCol_() - 1` (62 = BJ). `bg0 = sh.getRange(R, 1, 1, n).getBackgrounds()[0]` (lowercased).
-      `note0 = sh.getRange(R, 1).getNote()`.
-   2. `color = (prop('HOLD_COLOR') || '#ff0000').toLowerCase()`.
-   3. Save the record **first**: `{on: 1, k: key, t: tab, at, when: nowText_(), by: holdBy_(who), why, txt, c: color,
-      bg: rle(bg0), also: []}`.
-   4. Write the row:
-      - `sh.getRange(R, 1, 1, n).setBackground(color)`, one call.
-      - `sh.getRange(R, 1).setNote(join(note0, block))`, where `block` is `HELD <when> · <by>` + `\n` + the reason line.
-   5. `SpreadsheetApp.flush()`.
-   6. If `idAt_(sh, R) !== stamp`, a hand insert or delete moved the rows at that instant:
-      - set `rec.on = 0` and `rec.moved = 1` and save it, so a retry writes again on the real row;
+6. `cur` = the backgrounds of A..BJ of R (lowercased). `n = idCol_() - 1` (62 = BJ).
+7. **Held already, by another key (a second phone).**
+   - **The office took the red off by hand:** `rec.painted` and no cell of `cur` is `rec.c`. End it:
+     `done_(rec, nowText_(), 'the sheet (red taken off by hand)')`. The new hold's note lines start with
+     `RELEASED in the sheet (red taken off by hand), seen <now>`. Then go on as a new hold (step 8 with no `rec`), so
+     the row turns red again and the office sees the new hold.
+   - **Otherwise:** write through steps 8.2–8.5 with the extra line `ALSO <when> · <by>: <reason>`. Steps 8.2 and
+     8.3 act only on a record not painted yet, so the colors of a painted record are not repainted, and an office
+     recolor made during the hold stays. After the check (8.5), push `{k, at, when, by, why, txt}` to `rec.also` (keep
+     the last 10), set `painted: 1` and `row: R`, save, and answer `{ ok: true, row: R, hold: pub_(rec), added: true }`.
+8. **Write the hold.** This one path serves a new hold, the retry of a cut-off one, and an ALSO.
+   1. **A new hold** (no `rec`):
+      - `late` = `tap` is a number, not later than now + 1 minute, not older than 30 days, and more than 5 minutes
+        before now. `when` = the tap time when `late`, otherwise now, formatted as `nowText_` does.
+      - `hdr = 'HELD ' + when + (late ? ' (in the sheet ' + nowText_() + ')' : '') + ' · ' + holdBy_(who) + ' · ' + id`,
+        where `id` is B as read now (at most 40 characters), or A when B is empty. An ALSO line uses the same `late`
+        rule for its time.
+      - **Save the record first:** `{k: key, at: now, tap, when, by, hdr, why, txt, c: holdColor_(), bg: rle(cur),
+        row: R, painted: 0, also: []}`.
+   2. **A record not painted yet** (step 4's retry, or step 7's ALSO on it): its saved `bg` stays the truth for cells
+      that are red now:
+      `bg[i] = cur[i] === rec.c ? unrle(rec.bg)[i] : cur[i]`. Save the record with that `bg` and `row: R` (still
+      `painted: 0`). A cell red from the earlier try never becomes an "original".
+   3. **Paint**, only when `!rec.painted`: `sh.getRange(R, 1, 1, n).setBackground(rec.c)`, one call.
+   4. **Note.** `note0 = sh.getRange(R, 1).getNote()`. The lines to add, in order:
+      - the "red taken off by hand" line of step 7, if any;
+      - the HELD block (`rec.hdr` + `\n` + the reason line), only when `note0` does not already contain `rec.hdr`
+        (so a retry never writes it twice);
+      - the ALSO line, if any.
+      If there is any, `setNote(join(note0, lines))`.
+   5. `SpreadsheetApp.flush()`. If `idAt_(sh, R) !== stamp`, a hand insert or delete moved the rows at that instant:
       - add `MOVED <stamp> <R> <time> (hold)` to the ROWLOG;
       - `refuse_('MOVED', 'A row was inserted or deleted in the sheet at the moment row R was made red. Check rows
         R-1–R+1 (File → Version history).', {row: R})`.
-      This is the same documented race as photosId; it is not undone.
-   7. Any other error after step 3: set `rec.on = 0`, save, and rethrow (the retry writes again).
-   8. Answer `{ ok: true, row: R, hold: pub_(rec) }`.
+      - The record stays as it is (a new hold: `painted: 0`). The retry with the same key writes again on the real
+        row, and step 8.2 keeps the saved originals of any cell already red there.
+      - Red that reached another row at that instant is not undone: the same documented race as photosId (SPEC-8 risk
+        1), said in the ROWLOG.
+   6. `rec.painted = 1`, `rec.row = R`, save. Answer `{ ok: true, row: R, hold: pub_(rec) }`.
+   7. **Any other error after the record is saved:** the record stays with `painted: 0` and the error goes back. The
+      retry (same key) finishes the write through step 4. It is never answered "released".
 
-**Why save the record before painting?** A record saved after the paint would, if the run died in between, leave a red
-row with no record. A retry would then save the **red** as the "original" colors, and a release would paint it red
-again. Saving first can at worst leave a record without red, which the retry's step 4 answers "again". That is
-acceptable and visible: the card says held, and the owner check G3 covers it.
+**Why save the record before painting?** So that red in the sheet always has a record behind it (H5). A run that dies
+anywhere after the save leaves `painted: 0`. Its retry finishes the write, and cells already red keep their saved
+originals, so red is never saved as the "original". If that phone never retries, every phone still sees the hold (with
+"not red in the sheet yet") and any of them can release it, which takes off whatever red is there.
 
 ### 2.4 `hold` with `mode: 'release'`
 
-**Request.** `{ op: 'hold', mode: 'release', stamp, tab, key }`. There is no gate: the hold belongs to the code, so
-taking the red off the code's row is always right, even if the office changed the row's cells.
+**Request.** `{ op: 'hold', mode: 'release', stamp, tab, key, expect: [7] /* the box's accepted A–G */ }`.
 
 **Steps.** Under `waitLock(30000)`.
 
 1. Tab, stamp and key checks, as above. `rec` = the fresh record.
-2. Not held (`!rec || !rec.on`): answer `{ ok: true, row: 0, hold: null, again: true }`, plus
-   `released: {when, by}` when `rec` exists. **No write.** (A lost answer retried, or another phone released it
-   first.)
+2. **No record:**
+   - `doneOf_(key)`: answer `{ ok: true, row: 0, hold: null, released: { when, by } }`;
+   - otherwise `{ ok: true, row: 0, hold: null, again: true }` (nothing of it is held).
+   - **No write.** (A lost answer retried, or another phone released it first.)
 3. `key` is neither `rec.k` nor in `rec.also`: refuse `HOLD_CHANGED` ("Box was held again since (<by>, <when>). Nothing
    was released.", `{hold: pub_(rec)}`).
 4. Find the rows: `hit = rowsWith_(readIds_(sh, tab), stamp)`.
-   - **0 rows:** end the record (`on: 0`, `relAt`, `relWhen`, `relBy`, `noRow: 1`) and answer
-     `{ ok: true, row: 0, hold: null, noRow: true }`. Nothing is painted: the row went with its red.
+   - **0 rows:** step a below.
    - **2 or more:** `TWO_ROWS {rows}` (a copied row: Keep one first).
-5. One row, `R` (an emptied row is fine: its red comes off too).
-   1. `cur = getBackgrounds()` of A..BJ (lowercased). `orig = unrle(rec.bg)`.
-   2. For each cell `i`: if `cur[i] === rec.c`, the target is `orig[i]`, or **no fill** when `orig[i]` is `#ffffff`
-      or missing (count it as restored). Otherwise the office recolored the cell: leave it (count it as kept).
-   3. Write the targets in **runs** of equal neighbouring targets: `getRange(R, a, 1, len).setBackground(color | null)`.
-      This relies only on `setBackground(null)` = reset, which Apps Script documents. Most rows take 1–3 calls.
-   4. Append `RELEASED <when> · <by>` to A's note. `flush()`.
-   5. `idAt_(sh, R) !== stamp`: ROWLOG line and `MOVED {row: R}`. The record stays `on`, so the retry releases the real
-      row.
-   6. Save the record off (`relAt`, `relWhen`, `relBy`). Answer `{ ok: true, row: R, hold: null, restored, kept }`.
+5. **One row, `R`.**
+   1. `live = A:H display`. `own` = A's note contains `rec.hdr`.
+   2. **The gate.** The row may be released when `own`, or the row is emptied (`empty_`), or `gate_(live7, expect)`
+      passes. Otherwise refuse `CHECK {row, cells}` and **write nothing**: the code's row may hold another delivery now
+      (part of the row moved by hand), and its colors and note are not this hold's. The phone shows CHECK. After "Still
+      this box" the release goes again with the new accepted cells and passes; after "Not this box" the claim ends the
+      hold (2.8).
+   3. `restore_(sh, R, rec)` → `{restored, kept}`.
+   4. `own`: append `RELEASED <now> · <by>` to A's note. Not `own`: the note is left as it is (the office edited or
+      deleted it).
+   5. `flush()`. `idAt_(sh, R) !== stamp`: ROWLOG line and `MOVED {row: R}`. The record stays, so the retry releases
+      the real row (its restore touches only cells still red, and its note line goes only on the hold's own note).
+   6. `done_(rec, now, by)`. Answer `{ ok: true, row: R, hold: null, restored, kept }`.
+
+**a. The code is on no row (`noRow`).** Its row was deleted, or cleared as a whole (the code went with the contents).
+- At `rec.row`, when it is a row of the sheet: if it has **no code** and A's note **contains `rec.hdr`**, it is the
+  hold's own cleared row. `restore_` it, append `RELEASED <now> · <by>` to the note, and answer `cleaned: rec.row`.
+- Otherwise, if every cell of A..BJ at `rec.row` is `rec.c`, nothing is written and the answer says
+  `redLeft: rec.row` (a red row that can't be proved to be this hold's).
+- `done_(rec, now, by)`. Answer `{ ok: true, row: 0, hold: null, noRow: true, cleaned?, redLeft? }`.
+- `endNoRow_(sh, tab, stamp, by)` is the same cleanup and end, for a record found by `appendRows_` and `claim` (2.8).
+
+**`restore_(sh, R, rec)`**, used by release, the noRow cleanup and every hold ending of 2.8:
+1. `cur = getBackgrounds()` of A..BJ (lowercased). `orig = unrle(rec.bg)`.
+2. For each cell `i`:
+   - `cur[i] === rec.c`: the target is `orig[i]`, or **no fill** when `orig[i]` is `#ffffff` or missing. It counts as
+     restored.
+   - otherwise the office recolored the cell: leave it. It counts as kept.
+3. Write the targets in **runs** of equal neighbouring targets: `getRange(R, a, 1, len).setBackground(color | null)`.
+   This relies only on `setBackground(null)` = reset, which Apps Script documents. Most rows take 1–3 calls.
+4. Return `{restored, kept}`.
 
 ### 2.5 Which cells, and why
 
@@ -225,17 +308,18 @@ taking the red off the code's row is always right, even if the office changed th
   - Not beyond BK: that is outside the log.
   - Not the whole sheet row (`R:R`): that would also paint columns past the log.
 - **Never another row:**
-  - not the separator or date row above;
+  - not the separator or date row above, and no separator is ever written onto a held row (2.8, `nextFree_`);
   - not MARC's pre-filled rows;
-  - not the copies the office made.
-  A box's row is never a separator, because `sepRow_` clears codes.
-- **Restore rule** (2.4 step 5): saved originals, only where the hold red is still there. That covers:
+  - not the copies the office made (Keep row N takes the red off them, 2.8).
+- **Restore rule** (2.4 `restore_`): saved originals, only where the hold red is still there. That covers:
   - the office's own colors before the hold (they come back);
   - the office's colors added during the hold (they stay);
   - white or default cells (they go back to "no fill", so banding shows again).
-- **Color:** `HOLD_COLOR`, default `#ff0000`, the owner's "solid red".
+- **Color:** `holdColor_()`, default `#ff0000`, the owner's "solid red".
   - Black text on it is 4.43:1. The blue photo links on it are 1.64:1, so they are hard to read while the row is held.
     See owner check G4.
+  - A value Sheets would not report back the same way (`red`, `#F66 `, `ff6666`) is normalized or ignored, so a
+    release always finds its red.
   - The color is saved in the record (`c`), so a later change of `HOLD_COLOR` never breaks a release.
 
 ### 2.6 The note (cell A of the row)
@@ -245,46 +329,92 @@ The note is plain text, and lines are only ever added:
 ```
 <the office's own note, untouched>
 
-HELD 7 DEC 2026 14:32 · Dock phone
+HELD 7 DEC 2026 14:32 · Dock phone · 1Z999AA10123456784
 Damaged, Wrong count: corner crushed, 2 of 3 pieces
 ALSO 7 DEC 2026 14:35 · Phone 2: Missing items
 RELEASED 7 DEC 2026 15:10 · Office phone
 
-HELD 8 DEC 2026 09:02 · Dock phone
+HELD 8 DEC 2026 09:02 (in the sheet 8 DEC 2026 09:40) · Dock phone · 1Z999AA10123456784
 Wrong label
+NOT HELD 8 DEC 2026 10:05 · Dock phone — box code taken off this row (not this box)
 ```
 
+- **The HELD line** (`rec.hdr`, saved in the record): when, who, and the delivery's tracking (or customer). A hold
+  tapped with no signal and sent more than 5 minutes later shows the tap time, then "(in the sheet <time>)". A copy of
+  the note on another delivery's row plainly names a different tracking.
 - **Reason line:**
   - the quick words joined by `, `;
   - then `: ` and the text, when there is text;
   - only the text, when no quick word was picked.
-- **`join(old, block)`:**
-  - empty `old`: the block itself;
-  - otherwise `old` without trailing whitespace + `\n\n` + block for a HELD block, or `\n` + line for ALSO and
-    RELEASED.
+- **`join(old, lines)`:**
+  - empty `old`: the lines themselves;
+  - otherwise `old` without trailing whitespace, then `\n\n` before a HELD block, or `\n` before any other line.
+- **Lines written only to the hold's own note** (one that contains `rec.hdr`): `RELEASED` (release, noRow cleanup) and
+  `NOT HELD` (2.8). A note that doesn't have it (edited or deleted by the office, or another delivery's note now) is
+  left as it is.
 - **Who:** `holdBy_(who)`. **When:** `nowText_()` (America/New_York, as elsewhere).
 - **An office note already on A:** kept as is; the app's block goes under it.
-- **The office edited or deleted the note while the box was held:** the release adds its line to whatever is there (a
-  deleted note becomes just the RELEASED line).
 - **Repeated hold and release:** each hold is a new HELD block under a blank line, so the history stays readable.
 
 ### 2.7 What the read ops add
 
-- **`dayRows_`** (box codes on): each row whose `bid` has an `on` record gains `hold: pub_(rec)`. The answer gains
-  `hold: 1`. No new Sheets call (records come from the memo).
-- **`locate_`:** each entry gains `hold` the same way. Used by the phone's locate path, Update and the purge check.
+- **`dayRows_`** (box codes on): each row whose `bid` has a record in `holds_(tab)` gains `hold: pub_(rec)`. The answer
+  gains `hold: 1`. No new Sheets call (records come from the memo).
+- **`locate_`:** each entry gains `hold` the same way, and the answer gains `hold: 1`. Used by the phone's locate path,
+  Update and the photo purge.
 - **`ping`, `doGet`:** `hold: 1`.
 
-### 2.8 Every other op stays as it is
+### 2.8 Every other op
 
-- `append`, `updateId`, `photosId`, `claim`, v39's `update` and `photos`, and `sepRow_` write values, formulas, number
-  formats or font sizes only. **A held row stays red and keeps its note through all of them.** Sheets keeps formatting
-  and notes when values change. Tests check this (7.2 B5).
-- `claim keep` (a copied row): the other rows lose the code but keep their red and the note copy. This is left to the
-  office (section 6).
-- `claim release` ("Not this box") does not touch colors. The app takes the hold off the row first (3.7).
+**Values only.** `updateId`, `photosId`, v39's `update` and `photos` write values, formulas, number formats or font
+sizes only. **A held row stays red and keeps its note through all of them.** Sheets keeps formatting and notes when
+values change. Tests check this (7.2 B5).
 
-### 2.9 Old backends
+**New rows never land on a held row (`nextFree_`).** After the existing checks pass for a block of n rows, two more
+small reads: A's backgrounds for the n rows and, with codes on, BK for the n rows. A row is **not free** when:
+- its A background is one of `holdColors_(tab)`, or
+- it carries a code that has a hold record (a fresh `getProperty`, only for rows that carry a code; that is rare in a
+  free block).
+
+This covers every append and every date separator (`sepRow_` calls `nextFree_`, so it never lands on a held row and
+never clears a held code). It covers:
+- the office clearing the held row as a whole (code gone, red kept);
+- A:G cleared with the code kept;
+- blank rows the office inserts next to a held row, which may take its red (G3).
+
+Such a row stays as it is until it is released (2.4 a) or the office recolors or deletes it. New rows go below it.
+
+**An op that takes a code off a row ends that row's hold (`lift_`).** Under the op's lock, right after its read-back
+(`codesCheck_`) confirmed the code is off, and only when a record exists for that code (fresh read):
+- `restore_` that row (only cells still hold red);
+- if A's note contains `rec.hdr`: append `NOT HELD <now> · <by> — box code taken off this row (<why>)`;
+- `done_(rec, now, by)`: the hold ends, and its keys are answered "released" from then on.
+
+| Op | The row | `<why>` |
+|---|---|---|
+| `claim` release ("Not this box") | the row the code comes off | `not this box` |
+| `claim` attach / byTracking | the box's old code on an emptied row | `attached to row N` |
+| `append` (`againIds_`): "Send as a new row" (fresh), an older app's box whose row changed (`theirs`), a cut-off send's emptied row | the row the code comes off | `sent as a new row` |
+
+**`claim` keep (a copied row):** each row that loses the code is restored and, when its note contains `rec.hdr`, gets
+`NOT HELD <now> · <by> — copy of row N; the hold stays on row N`. The record stays on, with `row` = the kept row.
+
+**A code written onto a row while its hold has no row (`endNoRow_`).** Just before `appendRows_` writes its stamps, and
+before `claim` attach / byTracking puts the stamp on R: a stamp with a record (memo first, then the fresh read) has no
+row by then (any row with it was handled above). Its hold ends with 2.4 a's cleanup. The phone holds the new row with a
+new key (3.7).
+
+**Why the backend and not the app.** Each of these ops takes the code off for good. An app that forgot to release first
+(an earlier v40 build still cached on a phone, the TEST build, a race with another phone's hold) would leave a red row
+that is no longer the box's, or another delivery under a HELD note. Done here, under the same lock, it can't be
+forgotten.
+
+**The invariant (7.1)** allows exactly these writes and no others.
+
+**Cost.** `lift_` is one `getProperty` per code taken off (rare ops). `nextFree_` adds 2 small reads per append.
+`endNoRow_` adds nothing unless the memo has a record for a stamp being written.
+
+### 2.9 Old backends and old app builds
 
 | Backend | `hold` op answers | Phone |
 |---|---|---|
@@ -293,7 +423,14 @@ Wrong label
 | this v11, box codes off (before `setup()`) | `NO_IDS` | WAIT mode (`S.ids = 0`) |
 | this v11, codes on | works | hold mode |
 
-In every case the hold is kept on the phone (card red), and the card says the sheet can't show it yet.
+In every case the hold is kept on the phone (card red), and the card says the sheet can't show it yet. On an older
+backend the phone leaves its holds as they are (3.6), so a rollback never makes a held card plain.
+
+| App build against this backend | What it can do to a held row | Result |
+|---|---|---|
+| v39 | Update and photos by row number; a resend whose row changed (`theirs`) | values only, the row stays red; the resend ends the hold (`lift_`) |
+| an earlier v40 build (cached), the TEST build | Not this box, Keep row N, Attach, Send as a new row | the backend ends the hold and takes the red off (2.8) |
+| any | an append onto a held row | never (`nextFree_`) |
 
 ## 3. App (index.html)
 
@@ -312,18 +449,23 @@ In every case the hold is kept on the phone (card red), and the card says the sh
     it: a v11 without holds still has codes.
 - **Naming.** The app already has `S.held`, `heldTrk` and `countHeld` (auto-send holds and the count pause), and tests
   have `lib_ids.hold()` (it pauses photo saves). The new code uses **`onHold` / `isOnHold` / `holdOp*`** names, and CSS
-  `.onhold`, so the two meanings never mix.
+  `.onhold`, so the two meanings never mix in code.
+- **Copy.** The one card string that says "held" for the auto-send kind (line 3723, "This box is held; fix it and tap
+  Send.") becomes "**This box waits; fix it and tap Send.**" The builder greps the visible copy for "held" and "hold":
+  only the hold feature may use them.
 
 ### 3.2 The box's hold (one field)
 
 ```js
 b.onHold = {
-  k: '<uid>', why: ['Damaged'], txt: '…', at: <ms>, when: '…' /* backend's text, once in the sheet */,
-  by: '<device name, or "this phone" until the sheet answers>', also: [ {k, at, when, by, why, txt} ],
+  k: '<uid>', why: ['Damaged'], txt: '…', at: <ms>, tap: <ms of the tap>, when: '…' /* backend's text, once in the sheet */,
+  by: '<device name, or "this phone" until the sheet answers>', also: [ {k, at, when, by, why, txt} ], painted: 0|1,
   due: 'hold' | 'release' | undefined,   // a change made here that the sheet hasn't confirmed yet
   send: '<watch hits seen at the tap>' | undefined,   // held before it was in the sheet: send it when Ready (3.3)
-  err: '…', errAt: <ms>, fails: <n>, row: <n>         // the last failure (backoff as photo saves), the red row's number
+  rekey: 1 | undefined,                  // the box lost its row: the hold goes to its next row under a new key (3.7)
+  err: '…', errAt: <ms>, fails: <n>, refused: <bool>, row: <n>   // the last failure (refused: the backend answered it)
 }
+b.holdAt = <ms>   // the last hold or release tap, or the last hold answer applied: sheet reads asked before it are ignored (3.6)
 ```
 
 - `isOnHold(b) = !!b.onHold && b.onHold.due !== 'release'`. The card is red exactly when this is true.
@@ -333,15 +475,19 @@ b.onHold = {
   - it counts in "need checking";
   - it is located every 2 minutes;
   - WAIT mode pings every 5 minutes.
-- **Field keeping:** no migration is needed. Every place that rebuilds a box keeps `onHold`; the builder greps for
-  object rebuilds. `resendFrom` does not need it.
+- **Field keeping:** no migration is needed. Every place that rebuilds a box keeps `onHold` and `holdAt`; the builder
+  greps for object rebuilds. `resendFrom` does not need it.
+- **`removeQuiet`** (line 3149) keeps a card that has `onHold`, or whose hold sheet is open (`S.holdFor === id`), as it
+  keeps a card with its own photos or edits. A typed card the office is still typing then stays with its hold and
+  shows its typed-changed panel; the hold goes once it is attached.
 
 ### 3.3 Hold (the tap)
 
 Hold box (MORE) → reason sheet (4.2) → "Hold box":
 
 ```js
-patchBox(id, x => { x.onHold = { k: uid(), why, txt, at: Date.now(), by: 'this phone', also: [], due: 'hold' };
+patchBox(id, x => { x.onHold = { k: uid(), why, txt, at: Date.now(), tap: Date.now(), by: 'this phone', also: [], due: 'hold' };
+                    x.holdAt = Date.now();
                     if (!x.sheetRow) x.onHold.send = watchHits(x).join(' · '); });
 then: x.sheetRow ? queueHoldOp(id) : autoSend();
 ```
@@ -350,22 +496,24 @@ then: x.sheetRow ? queueHoldOp(id) : autoSend();
 |---|---|
 | in the sheet, `ok`, own log, `holdMode()` | `hold` request now. Row red, card red. Notice "✓ Box #N is on hold. Row R is red in the sheet." |
 | in the sheet, `holdMode()` false (v10, codes off, v11 without holds) | Card red. Panel: "Kept on this phone: the sheet can't show holds until the backend is updated." No request. It goes when the flag appears (`idsSeen` 0 → 1, `onIdMode`). |
-| in the sheet, no connection | Card red. The request fails with no answer. Panel: "Not in the sheet yet: no connection. It goes again by itself." Backoff as `retryLinks` (2, 4 … 60 min; at once on 'online', at start-up, and on the next sheet-check answer). |
+| in the sheet, no connection | Card red. The request fails with no answer. Panel: "Not in the sheet yet: no connection. It goes again by itself." It goes again at once when any sheet check answers (3.4), on 'online' and at start-up; otherwise with the photo-save backoff. |
 | CHECK / DUP / LEGACY | Card red. Panel: "On this phone only: the sheet turns red after you check its row (above)." It goes when the box is `ok` again (Still this box, Keep row, This is its row). |
-| typed card (row typed by hand) | The hold is a write intent: `claimTyped` (SPEC-8 3.8), then the hold. Refused (typed-changed): local only, and the card says so. |
+| typed card (row typed by hand) | The hold is a write intent: `claimTyped` (SPEC-8 3.8), then the hold. Refused (typed-changed): local only, the card stays (3.2 `removeQuiet`) and says so. |
 | another phone's card (imported, `ok`) | The same as an own box: holds that phone's row by its code. |
 | GONE or OTHER LOG | No Hold button (section 4.1). Nothing in the sheet could turn red. |
 | not in the sheet: Ready | `autoSend()`'s first loop (below) sends it now, as a tap on Send. When the append answers, `noteAnswer` queues the hold. |
-| not in the sheet: being read, queued, not read, or the camera still open on it | Card red. Panel: "Not in the sheet yet. It goes in red as soon as it is ready." It goes when the read ends Ready (`autoSend` runs after every read, line 1923). |
-| not in the sheet: Check (warnings) | As above, plus the card's "Check before sending" list. It goes after "Looks good"; the `ok` handler calls `autoSend()` when `b.onHold && b.onHold.send != null`. |
+| not in the sheet: being read, queued, or the camera still open on it | Card red. Panel: "Not in the sheet yet. It goes in red as soon as it is read." It goes when the read ends Ready (`autoSend` runs after every read, line 1923). |
+| not in the sheet: Check (warnings) or a read error | Card red. Panel: "Not in the sheet: fix what the card asks above and tap Looks good (or Read again). Then it goes in red." The bar counts it (3.8). It goes after "Looks good"; the `ok` handler calls `autoSend()` when `b.onHold && b.onHold.send != null`. |
 | being sent (`S.sending`) | Card red. When the append answers, `noteAnswer` clears `send` and queues the hold. |
 | a box of another day | The same: rows are found by code, any day. |
 
 **The hold's send.** In `autoSend()`'s first loop, beside `S.sendAfter`:
 
 - **Which boxes:** `x.onHold && x.onHold.send != null && x.onHold.due !== 'release' && !x.sheetRow && !S.sending.has(x.id)
-  && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && viewStatus(x) === 'ready' && !x.mayBeIn &&
-  !x.heldTrk`.
+  && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && !countHeld(x) && viewStatus(x) === 'ready' &&
+  !x.mayBeIn && !x.heldTrk`.
+  - `!countHeld(x)`: the 2-second count pause after + / − taps, as `autoNext`. A "Wrong count" box never goes in with
+    its count half fixed. `countHold` already calls `editEnded`, which runs `autoSend` when the pause ends.
 - **Steps:**
   1. Clear `send` (saved) before trying.
   2. A watch-list warning that wasn't on the card at the hold stops it: notice "Box #N: <warning> — check it, then tap
@@ -379,113 +527,143 @@ then: x.sheetRow ? queueHoldOp(id) : autoSend();
 - **Boxes with `mayBeIn` / `heldTrk`** ("may already be in the sheet", a repeat held before) never go by the hold. The
   operator decides first.
 - **The auto-send setting doesn't matter:** this is the owner's "goes in right away".
+- **Warnings are not skipped.** A hold does not count as "Looks good": a wrong count or missing weight must not go in as
+  if checked. Owner question Q1 (section 8) asks whether he wants that.
 
 ### 3.4 The hold queue (one request at a time, like photo saves)
 
-`HOLDQ = { q: [], running: false, cur: null }`, `queueHoldOp(id)`, `runHoldOps()`, `retryHoldOps(force)` (backoff as
-`retryLinks`).
+`HOLDQ = { q: [], running: false, cur: null }`, `queueHoldOp(id)`, `runHoldOps()`, `retryHoldOps(force)`.
+`retryHoldOps` works as `retryLinks`: backoff 2, 4 … 60 minutes after each failed try; `force` skips the backoff only
+for holds whose last failure got no answer (`!refused`), as `force && !linkRefused`.
 
 **Where it is queued.** Next to every `queueLinks(id)` that follows a box getting its row:
 - `noteAnswer` (the boxes taken);
 - `bindTo`, and `bindRow` when found;
 - the `still` handler;
-- `claimTyped` success.
+- `claimTyped` success;
+- `attachTo` success.
 
-**Where it is retried.** Next to every `retryLinks()`:
-- `syncDay`'s answer;
-- `onIdMode`;
-- the boot ping;
-- the 'online' handler (`retryHoldOps(true)`).
+**Where it is retried.**
+- `syncDay`'s answer: **`retryHoldOps(true)`**. A sheet check that answered proves the signal is back, and the
+  'online' event often doesn't fire at the edge of coverage or on Wi-Fi without internet (lines 950, 3058). Holds the
+  backend refused keep their backoff.
+- `onIdMode`, the boot ping and the 'online' handler: `retryHoldOps(true)`.
 
 **`holdOp(b)`:**
 
 ```
-nothing due, or !holdMode()                            → return (the card says why)
+h = b.onHold; nothing due, or !holdMode()              → return (the card says why)
+k0 = h.k, mode0 = h.due                                 (the request belongs to this tap)
 due 'hold':
   rowState 'typed'                                     → claimTyped(b) first; false → return
   !canWrite(b)                                         → return (waits: check / dup / gone / otherlog / legacy)
-  api('hold', {mode:'hold', stamp:b.rid, tab:b.tab, row:+b.sheetRow, key:h.k, expect:b.accepted, why:h.why, text:h.txt})
-  answer.hold                                          → onHold = sheetHold(answer.hold), row = answer.row (due, err cleared)
-                                                         added: notice "Box #N was already on hold (<by>). Your reason was added to its note."
-  answer.released                                      → delete onHold; notice "Box #N was released on <by> at <when>."
+  api('hold', {mode:'hold', stamp:b.rid, tab:b.tab, row:+b.sheetRow, key:k0, tap:h.tap, expect:b.accepted, why:h.why, text:h.txt})
 due 'release':
   !b.rid                                               → delete onHold (nothing of it is in the sheet)
   !ownTab(b)                                           → return (otherlog: no Release button anyway)
-  api('hold', {mode:'release', stamp:b.rid, tab:b.tab, key:h.k})
-  ok (also again / noRow)                              → delete onHold; notice "✓ Box #N released. Row R is back to its colors." (noRow: no row part)
+  rowState not 'ok' and not 'gone'                     → return (check / dup / legacy: after the check, as a hold)
+  api('hold', {mode:'release', stamp:b.rid, tab:b.tab, key:k0, expect:b.accepted})
+```
+
+**The answer belongs to its tap.** Every answer and every refusal is applied inside `patchBox`, and only while
+`x.onHold && x.onHold.k === k0 && x.onHold.due === mode0`. Otherwise the operator tapped again meanwhile: the answer is
+dropped and `queueHoldOp(id)` runs, so the newer tap goes next. Examples:
+- Release in flight, then Hold again (a new key): the release's answer is dropped; the new hold goes (a new HELD block,
+  or an ALSO line if the release never landed). The new hold and its typed reason are never deleted.
+- Hold in flight, then Release: the hold's answer is dropped; the release of that key goes and ends it.
+
+**Applying an answer** (always also `holdAt = Date.now()`):
+
+```
+hold:    answer.released  → notice "Box #N was already released (<by>, <when>)."; then
+                            answer.hold (a newer hold) ? onHold = sheetHold(answer.hold) : delete onHold
+         answer.hold      → onHold = sheetHold(answer.hold), row = answer.row (due, err cleared)
+                            added: notice "Box #N was already on hold (<by>). Your reason was added to its note."
+release: ok               → delete onHold; notice by the answer:
+                            row R      "✓ Box #N released. Row R is back to its colors."
+                            noRow      "✓ Box #N released. Its row is no longer in the sheet."
+                              + cleaned "Row N is back to its colors."  + redLeft "Row N may still be red: recolor it in the sheet."
+                            released / again: the same notice without a row part
 ```
 
 **Refusals.** Nothing was written, and none counts toward `fails`.
 - `NO_ROW`, `CLEARED`, `TWO_ROWS`, `CHECK`, `OTHER_TAB`, `BAD_STAMP` → `refusedWrite(b, e)`. The state says why; `due`
-  stays and goes again when the box is `ok`.
+  stays and goes again when the box is `ok` (a release: `ok` or `gone`).
 - `HOLD_CHANGED` (release) → `onHold = sheetHold(e.info.hold)` (due cleared). Notice: "Box #N was held again on
   another phone (<by>, <when>: <reason>). Your release was not done."
-- `MOVED` → once more at once (`HOLD_MOVED_ONCE`, as `MOVED_ONCE`). The second time: `movedText` notice and
-  `setState('check', {why: 'moved'})`, as `linkRefused`.
-- `NO_REASON`, `BAD_KEY`: a bug, not a wait. Notice with the backend's text. `err` is set and `fails` set to 99, so it
-  is not retried by itself (the bar's `holds` mode can still retry it). `due` stays, so the card never claims the
-  sheet is red.
+- `MOVED` → once more at once (`HOLD_MOVED_ONCE`, as `MOVED_ONCE`): the retry with the same key finishes the write on
+  the real row (2.3 step 8.2). The second time: `movedText` notice and `setState('check', {why: 'moved'})`, as
+  `linkRefused`.
+- `NO_REASON`, `BAD_KEY`: a bug, not a wait. Notice with the backend's text. `err` is set, `refused` true and `fails`
+  set to 99, so it is not retried by itself (the bar's `holds` mode can still retry it). `due` stays, so the card never
+  claims the sheet is red.
 
-**No answer, or another error.** `err`, `errAt`, `fails++`. The first time: notice "Box #N is on hold on this phone,
-but row R couldn't turn red yet (<error>). It tries again by itself."
+**No answer, or another error.** `err`, `errAt`, `fails++`, `refused = !!e.backend`. The first time: notice "Box #N is
+on hold on this phone, but row R couldn't turn red yet (<error>). It tries again by itself."
 
 ### 3.5 Release (the tap)
 
-"Release hold" → the button turns into "Tap again to release" for 4 s (`S.relTap = {id, until}`; the owner's own
-"Tap again" pattern from Settings) → second tap:
-- **Never in the sheet:** `due === 'hold'` and `!b.rid` (not sent, legacy, typed, WAIT). Delete `onHold` and `send`.
-  No request. If a hold may have landed (a lost answer), the next sheet check shows it red again from the sheet, and
-  the operator can release it there.
-- **Otherwise:** `due = 'release'` (the card stops being red at once, and shows the "Releasing…" line), then
-  `queueHoldOp(id)`.
+"Release hold" → the button turns into "Tap again to release" (`S.relTap = {id, from, until}`; the owner's own "Tap
+again" pattern from Settings) → a second tap **between 0.6 s and 4 s** after the first. A second tap sooner (a double
+tap, a bouncing finger) is ignored and the label stays. After 4 s the label goes back.
+
+- **Never in the sheet:** `!b.rid` (not sent, legacy, typed, WAIT, or its code given back by "Not this box"). Delete
+  `onHold` and `send`. No request. If a hold may have landed (a lost answer), the next sheet check shows it red again
+  from the sheet, and the operator can release it there.
+- **Otherwise:** `due = 'release'`, `delete rekey`, `holdAt = Date.now()` (the card stops being red at once, and shows
+  the "Releasing…" line), then `queueHoldOp(id)`.
 
 ### 3.6 Other phones (the sheet check)
 
-Each row of `dayRows` and `locate` may carry `hold`. A row with no `hold` means "not held". Applied in `bindRow`, for
-own and imported boxes:
+Each row of `dayRows` and `locate` may carry `hold`. `syncIds` passes `holdOn` (the answer had `hold: 1`) down to
+`bindRow` and `located`. The hold part of `bindRow` runs only when:
+- **`holdOn`** — an answer from a backend without holds (a rollback, the base 7c4065d) can't say "not held", so it
+  leaves `onHold` as it is (card red, photos kept); and
+- **`asked >= (x.holdAt || 0)`** — a sheet read asked before the box's last hold tap or answer is older than what the
+  phone knows, so it is skipped for the hold (the next round has it).
 
 ```
 no due              → r.hold ? onHold = sheetHold(r.hold) : delete onHold
-due 'hold'          → r.hold has h.k among its keys (k or also[].k) → onHold = sheetHold(r.hold)   (a lost answer: it went)
-                      else keep (the queue adds it; another phone's different hold gets an ALSO line)
+due 'hold'          → r.hold, r.hold.painted, and h.k among its keys (k or also[].k)
+                         → onHold = sheetHold(r.hold)                 (a lost answer: it went)
+                      else keep (the queue sends it; a cut-off write is finished by the retry)
 due 'release'       → !r.hold → delete onHold   (a lost answer: it went)   else keep
 ```
 
 - `importCard(…, r, extra)` sets `onHold = sheetHold(r.hold)` when present.
-- `sheetHold(h) = {k, why, txt, at, when, by, also}`, with no `due`.
+- `sheetHold(h) = {k, why, txt, at, when, by, also, painted}`, with no `due`.
 - So within one 30-s check, every phone of that log shows the box red with the reason, and any of them can release it.
-- **Old phones** (v39, earlier v40 builds) ignore `hold`. Their Update and photo saves keep the red (2.8).
+- **Old phones** (v39, earlier v40 builds) ignore `hold`. Their Update and photo saves keep the red (2.8), and their
+  claims and resends end the hold cleanly in the backend (2.9).
 
 ### 3.7 A held box leaving its row
 
-`liftHold(b)` runs before each of these, when `b.rid && holdMode()`:
-- "Not this box" (`notThisBox`, before its `claim release`);
-- "Send as a new row" (`resend`, becomes a `rowAction`);
-- "Attach to a row…" on a GONE box (`attachTo`).
+The backend ends the hold of a row whose code it takes off (2.8). The app only carries the hold to the box's next row:
 
-It does this:
-- `api('hold', {mode: 'release', stamp: b.rid, tab, key: h.k})`.
-- `NO_ROW`, `HOLD_CHANGED`, or answered: fine, nothing of this hold is left on that row.
-- Any other error: notice "Couldn't take the hold off row R (<error>). Nothing was changed." The action stops.
-- Then `onHold.k = uid(); onHold.due = 'hold'; onHold.also = []`. The box is still held physically, so the hold lands
-  on its new row (the new append's or attach's answer queues it).
-- Not lifting would leave a red row that is no longer the box's: another delivery after "Not this box", or an emptied
-  row after "Send as a new row".
+- **Own box, "Not this box":** after the claim succeeds, the box is GONE without a code. `onHold` stays (no `due`) with
+  `rekey: 1`, and the card stays red: "Its row is no longer in the sheet. Send it as a new row or attach it, and it
+  goes in red there." The old row is already back to its colors with a `NOT HELD` line.
+- **"Send as a new row" and "Attach to a row…" on a held box:** `rekey: 1` at the tap.
+- **The first answer that gives the box a row** (`noteAnswer`, `attachTo`'s claim, `bindRow`'s first find) re-keys:
+  `k = uid(), due = 'hold', also = [], by = 'this phone'`, `delete rekey`, then `queueHoldOp`. The new key is needed:
+  the old one is in `HOLDS_DONE` now and would be answered "released".
+- **Another phone's card (imported), "Not this box":** `delete onHold` here only. The row and its hold belong to the
+  other phone's box, which keeps both. Nothing is released.
 
 ### 3.8 Interplay
 
 | Feature | Held box |
 |---|---|
-| Auto-send | Unsent held boxes go by the hold's send (3.3). Any setting, not paused by `autoSendPaused`, not by the watch list not loaded (it's a tap). |
+| Auto-send | Unsent held boxes go by the hold's send (3.3). Any setting, not paused by `autoSendPaused`, not by the watch list not loaded (it's a tap). The count pause applies. |
 | Send to sheet (card or bar) | As usual. The hold follows the answer. |
 | Update sheet row, Undo update | As usual (`updateId`). The row stays red with its note: values only, 2.8. The hold is no part of the Undo. |
 | Photos (`photosId`) | As usual. The row stays red. |
 | Print label, Print 1/N… | Unchanged (no "HELD" on the label: left out). |
-| Delete box | The confirm adds: held in the sheet → "**Its row stays red in the sheet (on hold).** Release it first if the problem is solved."; held on this phone only → "Its hold is only on this phone and ends with it." |
-| Photo purge (Settings) | `purgeSafe(b)` returns an empty set while `b.onHold` is set (held, or releasing): a held box's photos are the evidence. The result line adds "Kept N photos of boxes on hold." After release, the usual rules (7 days, confirmed in Drive). |
+| Delete box | The confirm adds a line (4.5). A card with a code and a hold: its code is **not** added to `goneBids`, so the card comes back (as another phone's card) at the next sheet check of its day while its row is held, with Release. Once released, deleting it again keeps it away as usual. A hold only on this phone ends with the card. |
+| Photo purge (Settings) | `purgeSafe(b)` returns an empty set while `b.onHold` is set (held, or releasing): a held box's photos are the evidence. The purge's own `locate` answer protects too: a box whose entry carries `hold` keeps its photos, even if its card hasn't seen the hold yet (another phone held it). The result line adds "Kept N photos of boxes on hold." After release, the usual rules (7 days, confirmed in Drive). |
 | Read again, + Camera, Phone camera | Unchanged. Hold doesn't block them. |
 | Card list filters and stats | 4.3. |
-| Bottom bar | New mode **`holds`**, after `check` and before `day`. n = boxes of any day with `onHold.due`, `onHold.err` and able to go (`holdMode()` and, for hold, `canWrite`; for release, `rid && ownTab`). Text "{n} hold{s} not in the sheet yet — tap to try again". Tap: `retryHoldOps(true)`. Holds waiting for something else (a check, WAIT, being read) are not counted here: their cards say why, and check ones count in "need checking". |
+| Bottom bar | New mode **`holds`**, after `check` and before `day`. n = held boxes of any day whose hold is not in the sheet and needs a tap or a retry: `due 'hold'` with `err`; an unsent box whose `viewStatus` is check or error, or whose hold's send was cleared (refused, repeat skipped); `due 'release'` with `err`. Text "{n} hold{s} not in the sheet yet — tap to see". Tap: `retryHoldOps(true)`, then open the first such box's day with the "held" filter and expand its card. Holds waiting for a row check count in "need checking" instead. |
 | Work meter | Unchanged. |
 
 ## 4. UI
@@ -508,6 +686,7 @@ It does this:
 
 A bottom sheet built from the print prompt's classes (`.pp` / `.pp-in`), id `holdPrompt`, `role="dialog"`,
 `aria-modal`. `.pp-in` gets `max-height: 85dvh; overflow: auto`, so a phone's keyboard can't hide the buttons.
+`S.holdFor` is the box id while it is open.
 
 ```
 ┌───────────────────────────────────────────┐
@@ -534,7 +713,8 @@ A bottom sheet built from the print prompt's classes (`.pp` / `.pp-in`), id `hol
   `NO_REASON`.
 - **Opening:** focuses the first quick button and starts empty.
 - **Escape and Cancel:** close it, and nothing is kept. A tap outside does nothing (as the print prompt).
-- **The card gone while open** (deleted, or another phone's card dropped): the sheet closes.
+- **The card gone while open** (deleted by the operator, or another phone's card dropped): the sheet closes. A card the
+  sync would drop stays while the sheet is open on it (3.2 `removeQuiet`).
 - **Hold box:** closes it, then 3.3.
 
 ### 4.3 The held card
@@ -544,13 +724,16 @@ The card is red exactly when `isOnHold(b)`:
 - **The `card-top` header:** solid red, white text. The sub line (`.who span`, normally muted) is white too. The box
   number badge keeps its kraft color.
   - Collapsed, a held card is a red bar in the list.
-- **The status badge:** "HELD" (`.st.onhold`, white badge, red text) in place of the usual status. Inside the card,
-  the panels still say the box's state.
+- **The badges:** a "HELD" badge (`.st.onhold`, white badge, red text) **in front of** the usual status badge ("HELD"
+  "Check", "HELD" "Ready", "HELD" "✓ Row 12"). A held box that still needs a tap reads differently from one that is
+  red in the sheet, even collapsed.
 - **A chip:** `HELD: Damaged, Wrong count` (or the start of the typed text), at most 60 characters, solid red.
-- **The hold panel:** `.hold-panel`, a light red tint with a 2 px red border, dark red text.
+- **The hold panel:** `.hold-panel`. It does not look like the red error panel (`.err`), which may sit right under it:
+  - a **solid red strip** on top, white text: `HELD · 14:32 · Dock phone` (another day: `HELD · 7 DEC 14:32 · Dock
+    phone`);
+  - under it, on a light red tint with a 2 px red border, dark red text:
 
   ```
-  HELD · 14:32 · Dock phone                      (another day: "HELD · 7 DEC 14:32 · Dock phone")
   Damaged, Wrong count: corner crushed, 2 of 3 pieces
   Also 14:35 · Phone 2: Missing items             (one line per also)
   <status line, 4.5>
@@ -582,8 +765,8 @@ The app has no manual theme switch; the dark block is the only override.
 .card.onhold .who span{color:var(--hold-ink)}
 .st.onhold{background:var(--hold-ink);color:var(--hold)}
 .chip.onhold,.day-chip.onhold{background:var(--hold);color:var(--hold-ink)}
-.hold-panel{display:flex;flex-direction:column;gap:6px;border:2px solid var(--hold);background:var(--hold-bg);color:var(--hold-tx);border-radius:8px;padding:10px 12px;font-size:15px}
-.hold-panel b{font:700 18px/1.1 var(--f-display);letter-spacing:.05em;text-transform:uppercase}
+.hold-panel{display:flex;flex-direction:column;gap:6px;border:2px solid var(--hold);background:var(--hold-bg);color:var(--hold-tx);border-radius:8px;padding:0 12px 10px;font-size:15px;overflow:hidden}
+.hold-panel .hold-strip{margin:0 -12px;padding:8px 12px;background:var(--hold);color:var(--hold-ink);font:700 18px/1.1 var(--f-display);letter-spacing:.05em;text-transform:uppercase}
 .hold-panel .btn{width:100%;min-height:52px}
 .hold-why{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .hold-why .btn{min-height:48px;min-width:0;overflow-wrap:anywhere}
@@ -616,7 +799,7 @@ Why Release is kraft and dashed:
 
 | Pair | Light | Dark |
 |---|---|---|
-| Hold box, held header, chip: white on `--hold` | 6.54 | 5.28 |
+| Hold box, held header, chip, panel strip: white on `--hold` | 6.54 | 5.28 |
 | HELD badge: `--hold` on white | 6.54 | 5.28 |
 | Hold panel text `--hold-tx` on `--hold-bg` | 8.77 | 9.55 |
 | Release: `--kraft-ink` on `--kraft` | 6.12 | 4.89 |
@@ -644,31 +827,39 @@ Plain, short. Each string appears once in the code.
   - hint "Pick a reason or type one.".
 - **Quick words** (exactly these, also the backend's list): Damaged · Wrong count · Missing items · Opened/customs ·
   Wrong label.
-- **Badge and chip:** "HELD" · "HELD: {reasons}".
+- **Badge, strip and chip:** "HELD" · "HELD · {time} · {by}" · "HELD: {reasons}".
 - **Hold panel status lines** (one at a time, first that applies):
   1. In the sheet: "Row {R} is red in the sheet. The reason is in a note on its customer cell."
-  2. Request on its way: "Putting it on the sheet…"
-  3. Not sent, not ready yet: "Not in the sheet yet. It goes in red as soon as it is ready."
-  4. Not sent, the hold's send was refused, or the operator skipped a repeat: "Not in the sheet. Tap Send to sheet to put
+  2. In the sheet, its write not finished (`painted` 0, another phone's hold): "Held, but row {R} isn't red in the
+     sheet yet. The phone that held it tries again."
+  3. Request on its way: "Putting it on the sheet…"
+  4. Not sent, being read or queued: "Not in the sheet yet. It goes in red as soon as it is read."
+  5. Not sent, needs a tap (check warnings, read error): "Not in the sheet: fix what the card asks above and tap Looks
+     good (or Read again). Then it goes in red."
+  6. Not sent, the hold's send was refused, or the operator skipped a repeat: "Not in the sheet. Tap Send to sheet to put
      it in (red)."
-  5. No connection or an error: "Not in the sheet yet ({error}). It goes again by itself."
-  6. Check, dup or legacy: "On this phone only: the sheet turns red after you check its row (above)."
-  7. Backend without holds or codes: "Kept on this phone: the sheet can't show holds until the backend is updated."
-  8. Gone: "Its row is no longer in the sheet, so nothing there is red."
-  9. Other log: "Held in {TAB}. Release it from a phone that logs into {TAB}."
+  7. No connection or an error: "Not in the sheet yet ({error}). It goes again by itself."
+  8. Check, dup or legacy: "On this phone only: the sheet turns red after you check its row (above)."
+  9. Backend without holds or codes: "Kept on this phone: the sheet can't show holds until the backend is updated."
+  10. Gone: "Its row is no longer in the sheet. Send it as a new row or attach it, and it goes in red there."
+  11. Other log: "Held in {TAB}. Release it from a phone that logs into {TAB}."
 - **Notices:**
   - "✓ Box #{seq} is on hold. Row {R} is red in the sheet."
   - "Box #{seq} is on hold. It goes into the sheet in red now." (unsent, ready)
   - "Box #{seq} is on hold on this phone. It goes into the sheet in red once it is ready." (unsent, not ready)
   - "✓ Box #{seq} released. Row {R} is back to its colors."
+  - "✓ Box #{seq} released. Its row is no longer in the sheet." + "Row {N} is back to its colors." / "Row {N} may still
+    be red: recolor it in the sheet."
   - "Box #{seq} was already on hold ({by}). Your reason was added to its note."
-  - "Box #{seq} was released on {by} at {when}."
+  - "Box #{seq} was already released ({by}, {when})."
   - "Box #{seq} was held again on another phone ({by}, {when}: {reason}). Your release was not done."
   - "Box #{seq} is on hold on this phone, but row {R} couldn't turn red yet ({error}). It tries again by itself."
-  - "Couldn't take the hold off row {R} ({error}). Nothing was changed."
-- **Delete confirm, added:** "Its row stays red in the sheet (on hold). Release it first if the problem is solved." /
-  "Its hold is only on this phone and ends with it."
-- **Bar:** "{n} hold{s} not in the sheet yet — tap to try again".
+- **Delete confirm, added:**
+  - held, with a code: "Release it first if the problem is solved: deleting the card doesn't take the red off. While
+    its row is held, its card comes back."
+  - held on this phone only: "Its hold is only on this phone and ends with it."
+- **Auto-send error line** (line 3723, changed): "Automatic send failed: {error}. This box waits; fix it and tap Send."
+- **Bar:** "{n} hold{s} not in the sheet yet — tap to see".
 - **Day stats and chips:** "· {n} held" · "{n} held".
 
 ## 5. The office's hand edits
@@ -676,27 +867,32 @@ Plain, short. Each string appears once in the code.
 | Office does | Result |
 |---|---|
 | Inserts or deletes rows above, drags the row, cuts and pastes the whole row, sorts the whole sheet | Code, colors and note move together. Release finds it by its code and restores it. |
-| Deletes the held row | The red goes with it. The card goes GONE (by the sheet check or a refusal). Release answers `noRow` and ends the record. |
-| Copies the held row | Two red rows with one code: the card goes DUP. Release is refused (`TWO_ROWS`) and waits. After "Keep row N", the release goes. The copy keeps its red and the note copy: the office deletes or recolors it (left out). |
-| Clears the row's contents (A:G) | Red and note stay; the card goes GONE (emptied). Release works on an emptied row (no gate) and takes the red off. Hold refuses `CLEARED`. |
-| Moves part of a row (cut A:G, sort A:H only) | The code stays; the gate catches the content (CHECK). The red of the moved cells moves with them. Release restores only cells of the code's row that are still hold red; red that moved elsewhere stays (office). The owner was told not to do this (SPEC-8 Q6). |
+| Deletes the held row | The red goes with it. The card goes GONE (by the sheet check or a refusal). Release answers `noRow` and ends the hold. "Send as a new row" ends it too (2.8 `endNoRow_`) and holds the new row. |
+| Clears the whole row (selects the row number, presses Delete: A..BK, the code too) | Red and note stay; the card goes GONE. New rows go below it, never onto it (`nextFree_`). Release (`noRow`) finds it at its saved row number by its HELD line, takes the red off and adds RELEASED. If it can't prove the row, the notice says "Row N may still be red". |
+| Clears A:G only (the code stays) | Red and note stay; the card goes GONE (emptied). New rows skip it. Release works on an emptied row and takes the red off. Hold refuses `CLEARED`. |
+| Copies the held row | Two red rows with one code: the card goes DUP. Release is refused (`TWO_ROWS`) and waits. "Keep row N" takes the red off the copy and adds `NOT HELD — copy of row N` to its note; the hold stays on row N, and the release goes. |
+| Copies the held row's **cells** (A..BJ, not the row: BK is hidden) into another row | The copy is red with a copy of the note, and no code. It is **not held**: no phone sees it, and the app never touches it. Its HELD line names the held box's tracking, which is not the copy's. The office recolors it. Owner check G7. |
+| Moves part of a row (cut A:G, sort A:H only) | The code stays; the gate catches the content (CHECK). Release takes the red off the code's row only if its A still has the hold's note, or the row is emptied, or it still passes the gate. Otherwise release waits on CHECK, and nothing is written to the delivery now on that row. Red that moved with the cells stays (office). The owner was told not to do this (SPEC-8 Q6). |
 | Recolors cells while held | Kept on release. |
 | Had colored or noted the row before | Its colors come back on release. Its note stays above the app's lines. |
-| Edits or deletes the note | The app never reads it. Release adds its line to whatever is there. |
-| Takes the red off by hand | Not seen: the phones still show held until Release is tapped (left out). |
-| Inserts a row right next to a held row | Sheets may copy the red into the new row. It is not held; the office recolors it. Owner check G3. |
+| Edits or deletes the note | The app never reads it, except to find its own HELD line. Without it, release still takes the red off but writes no RELEASED line. |
+| Takes the red off by hand | Not seen: the phones still show held until Release is tapped. If another phone then holds it, the row turns red again and the note says the earlier hold's red was taken off by hand. |
+| Inserts a row right next to a held row | Sheets may copy the red into the new row. It is not held; new boxes skip it; the office recolors it. Owner check G3. |
 | Restores an older version | Colors and note return to that version; the records don't. Left out (rare, visible). |
 
 ## 6. Deliberately left out
 
-- **Editing a hold's reason:** release and hold again; the note keeps both. Another phone can add a reason only by
-  holding (it gets "added").
-- **Releasing from the sheet** (the office removing the red): not detected.
-- **Removing the red from copies or inserted neighbours:** that is the office's.
+- **Adding to a hold's reason from the phone that held it:** release and hold again; the note keeps both. Another phone
+  can add a reason by holding (it gets "added").
+- **Releasing from the sheet** (the office removing the red): not detected, except when a new hold meets it (2.3 step
+  7).
+- **Removing the red from cell copies or inserted neighbours:** that is the office's (they have no code).
 - **Holding from another log's phone:** hidden. **Holding a GONE card:** use Send as a new row / Attach first.
 - **"HELD" on the printed label, an email or alert to the office, a hold history screen on the phone.**
-- **Undoing a hold written onto the wrong row in the sub-second MOVED race:** it is reported and logged, as for photos
-  (SPEC-8 risk 1).
+- **Undoing red written onto the wrong row in the sub-second MOVED race:** it is reported and logged, as for photos
+  (SPEC-8 risk 1). The hold itself is finished on the real row by the retry.
+- **Refusing a hold tapped offline that reaches the sheet after another phone released the box:** it lands, and its
+  HELD line shows the tap time, so the office sees the order.
 - **Keeping photos after a release:** the normal rules apply.
 - **A font or text color change for readability on red:** only backgrounds and the note are touched, to keep the
   restore simple. `HOLD_COLOR` can pick a lighter red.
@@ -709,9 +905,10 @@ flag, no fake formats, no button. Then build until it passes. New shared helpers
 - `RED = '#ff0000'`;
 - `bgs(sh, r, n = 62)` → 62 colors;
 - `noteAt(sh, r)`;
+- `holdRec(be, stamp, tab)` (the parsed property or null) and `doneKeys(be)`;
 - `holdCall(be, stamp, o)` / `relCall(be, stamp, o)`, which build the request bodies;
 - `holdTap(T, id, {why, text})` (MORE → sheet → picks → Hold box);
-- `releaseTap(T, id)` (both taps).
+- `releaseTap(T, id)` (both taps, 0.7 s apart).
 
 Not in `lib_ids.js`, whose `hold()` means something else.
 
@@ -719,30 +916,35 @@ Not in `lib_ids.js`, whose `hold()` means something else.
 
 **Formats.**
 - `Sheet.fmt = new Map()`: row → `Map(col → {bg, note})`.
-- The helpers `sh.bg(r, c)` (default `'#ffffff'`), `sh.note(r, c)` (default `''`) and `sh.clearFormats(r, c1 = 1,
-  c2 = 63)`.
+- The helpers `sh.bg(r, c)` (default `'#ffffff'`), `sh.note(r, c)` (default `''`), `sh.paint(r, c1, c2, color)` (an
+  office recolor) and `sh.clearFormats(r, c1 = 1, c2 = 63)`.
 - **Moves exactly as Sheets moves formatting:**
   - `insertRowsBefore`, `deleteRows`, `moveRow`, `cutRow`, `copyRow` and `sortRows` without `cols` carry the row's
     formats;
-  - `sortRows` with `cols` and `cutCells(c1..c2)` carry only those columns' formats, and the source cells lose theirs;
-  - `clearCells` (clear contents) keeps formats;
+  - `sortRows` with `cols`, `cutCells(c1..c2)` and `copyCells(c1..c2)` carry only those columns' formats; a cut's
+    source cells lose theirs;
+  - `clearCells` (clear contents, any columns, A..BK included) keeps formats;
   - `getLastRow()` ignores rows that only have formats or notes.
 - **`Range`:**
   - `getBackgrounds()` / `getBackground()`: lowercase `#rrggbb`, `'#ffffff'` when unset.
-  - `setBackground(c)`: every cell; `null` resets.
+  - `setBackground(c)`: every cell; `null` resets. A CSS name (`'red'`) or `'#F66'` is stored as Sheets would report
+    it (`'#ff0000'`, `'#ff6666'`), so a missing normalization fails the B1 color variant.
   - `setBackgrounds(grid)`: `null` resets.
   - `getNote()`, `getNotes()`.
   - `setNote(t)`: `''` or `null` deletes. `setNotes(grid)`.
-- Each `set*` first fires `ss.beforeWrite` (the hand edit at the last instant, as `setValues` does).
+- Each `set*` first fires `ss.beforeWrite` (the hand edit at the last instant, as `setValues` does). A test can make it
+  throw once (`ss.failOnce = 'note'`) to act as a transient "Service Spreadsheets failed".
 - Each `set*` records `audit.fmtWrites.push({sheet, row, cols, kind: 'bg' | 'note'})` while an audit is on. Office
   helpers bypass it, as for values.
 
 **Invariant (`checkInvariant`), new rules:**
-- (a) an op other than `hold` with any `fmtWrites` → "`<op>`: changed colors or notes of row N";
+- (a) an op other than `hold` writes formats only as a hold ending (2.8): each fmt write is on a row whose code that
+  same request wrote `''` (a lift), or on a row with no code whose A note had a `HELD ` line before the request (an
+  `endNoRow_` cleanup); otherwise "`<op>`: changed colors or notes of row N";
 - (b) `hold` with any value write (`audit.writes`) → violation (no branch allows it);
-- (c) every `hold` fmt write is on `out.row` of the request's tab, notes only in column 1, backgrounds only in columns
-  1..idCol-1, and that row carries `body.stamp` after the request, unless the answer is `MOVED` with a ROWLOG line (the
-  documented race);
+- (c) every fmt write (any op) is notes only in column 1 and backgrounds only in columns 1..idCol-1; every `hold` fmt
+  write is on `out.row` of the request's tab, which carries `body.stamp` after the request, or on the answer's
+  `cleaned` row, unless the answer is `MOVED` with a ROWLOG line (the documented race);
 - (d) `hold` joins `photosId|updateId|claim` in the "outside the request's log" tab check.
 
 `bridge()` (lib_g2 and lib_g4 models) doesn't need formats: those tests never hold.
@@ -750,35 +952,42 @@ Not in `lib_ids.js`, whose `hold()` means something else.
 ### 7.2 Backend tests (node, the real Code.gs through lib_g6)
 
 **B0 `v40_hold_fake_sheet.js`: the fake itself.**
-- (a) default `'#ffffff'`; set/get round trip lowercased; `setBackground(null)` resets; notes set, read and deleted;
+- (a) default `'#ffffff'`; set/get round trip lowercased; `'red'` reads `'#ff0000'`; `setBackground(null)` resets;
+  notes set, read and deleted;
 - (b) formats follow `insertRowsBefore`, `deleteRows`, `moveRow`, `cutRow`, `copyRow` and whole-row `sortRows`;
-  `sortRows(..., 8)` and `cutCells(A:G)` move only those columns; `clearCells` keeps formats; `getLastRow` ignores a
-  format-only row;
-- (c) `beforeWrite` fires before `setBackground` and `setNote`;
+  `sortRows(..., 8)`, `cutCells(A:G)` and `copyCells(A:BJ)` move or copy only those columns; `clearCells` (A..BK) keeps
+  formats; `getLastRow` ignores a format-only row;
+- (c) `beforeWrite` fires before `setBackground` and `setNote`; `failOnce = 'note'` throws once;
 - (d) a Code.gs patched (`src`) to `setBackground` in `updateId_` gives an invariant violation (`be.violations`),
   and so does one that writes a value in `hold_` (the pattern of `v40_loop_invariant_blind.js`; reset
   `process.exitCode` after).
 
 **B1 `v40_hold_backend_basic.js`.** An `idsBackend`, a separator at 99, rows 100–102 of today. Row 101: C101
 `#fff2cc` and AV101 `#d9ead3` (office colors), and a note "call first" on A101. The stamp `s` is on 101.
-- **Flags:** `doGet`, `ping` and `dayRows` answer `hold: 1`.
+- **Flags:** `doGet`, `ping`, `dayRows` and `locate` answer `hold: 1`.
 - **Hold** `{why: ['Damaged', 'Wrong count', 'Bogus'], text: ' corner\n crushed '}`:
   - answer `ok`, `row 101`, `hold.why = ['Damaged', 'Wrong count']`, `hold.txt = 'corner crushed'`, `hold.by = 'main
-    code'`;
+    code'`, `hold.painted = 1`;
   - `bgs(101)` all `RED`; BK unchanged; A–BK values unchanged;
   - rows 99, 100 and 102: backgrounds and notes unchanged;
-  - the note is exactly `call first\n\nHELD <when> · main code\nDamaged, Wrong count: corner crushed`;
-  - property `HOLD_<s>` has `on: 1` and the run-length originals.
+  - the note is exactly `call first\n\nHELD <when> · main code · <B101>\nDamaged, Wrong count: corner crushed`;
+  - property `HOLD_<s>` has `painted: 1`, `row: 101` and the run-length originals.
 - **Reads:** `dayRows` row 101 has `hold.k`; rows 100 and 102 have no `hold`. `locate [s]` has `hold`.
 - **Again:** the same key gives `again`, and the audit shows **zero** writes of any kind.
 - **Release:**
   - `restored: 62, kept: 0` (every cell was still hold red; 60 go back to no fill, C and AV to the office's colors);
   - C101 `#fff2cc` and AV101 `#d9ead3` are back, every other cell `'#ffffff'` (no fill);
   - the note ends with `\nRELEASED <when> · main code`;
-  - the record has `on: 0`.
-- **Again:** release again gives `again`, zero writes. A hold with the released key gives `released: {when, by}`, zero
-  writes.
+  - `HOLD_<s>` is gone; `HOLDS_DONE` has the key.
+- **Again:** release again gives `released: {when, by}`, zero writes. A hold with the released key gives `released`,
+  zero writes.
 - **A new hold** with a new key: a second HELD block after a blank line, and the row red again.
+- **Late tap:** a hold with `tap` 20 minutes ago: the HELD line shows that time, then `(in the sheet <now>)`. A `tap`
+  in the future or 40 days ago is ignored (now).
+- **Color variants** (fresh backends): `HOLD_COLOR` `'red'` and `'xyz'` paint `#ff0000`; `' #FF6666 '` and `'#f66'`
+  paint `#ff6666`. After each, release restores every cell (no cell left red).
+- **Done list:** 100 hold/release cycles on three stamps: `HOLDS_DONE` stays ≤ 8,000 characters, the newest released
+  key still answers `released`, and no `HOLD_` property is left.
 
 **B2 `v40_hold_backend_refusals.js`.** Nothing is written for any of these: each checks no value, background or note
 changed anywhere, and no `HOLD_` property was added.
@@ -799,26 +1008,52 @@ changed anywhere, and no `HOLD_` property was added.
     `cells`.
   - A strong box with only its weight edited: the hold **passes**.
 - **`HOLD_CHANGED`:** release with an unknown key on a held row; the answer carries `hold`.
+- **Two logs, one stamp:** the same stamp on a MAIN row and a MARC row. Held from MARC: MAIN's `dayRows` row has no
+  `hold`, MAIN's release answers `again` and writes nothing, and the MARC row is still red.
+- **A bad record:** `HOLD_<s>` set by hand to `'{not json'`: `dayRows` and `locate` answer normally (the row has no
+  `hold`), and a new hold on `s` works and overwrites it. A bad `HOLDS_DONE` counts as empty.
 
 **B3 `v40_hold_backend_office.js`.** Hold row 101, then each separately on a fresh backend:
 - **Moves:** `insertRowsBefore(100, 2)` → release finds 103 and restores it exactly. `moveRow(101, 108)` → the same at
   108. Whole-row `sortRows` → the same.
 - **Office recolors** D101 `#00ff00` while held: release keeps it (`kept: 1`); the rest are restored.
-- **Delete:** `deleteRows(101, 1)` → release gives `noRow: true`, `row: 0`, no writes, record off.
-- **Clear:** `clearCells(101)` → release restores the colors (not refused); hold on that row gives `CLEARED`.
-- **Partial move:** `cutCells(101 → 110)` (A:G) → release paints only cells of 101 still red (H..BJ), and A:G at 110
-  stay red (the documented partial-move result).
+- **Delete:** `deleteRows(101, 1)` → release gives `noRow: true`, `row: 0`, no `cleaned`, no `redLeft`, no writes,
+  record gone.
+- **Clear A:G:** `clearCells(101, 1, 7)` → release restores the colors and adds RELEASED (emptied row); hold on that row
+  gives `CLEARED`.
+- **Partial move:** `cutCells(101 → 110)` (A:G) → release paints only cells of 101 still red (H..BJ: the row is
+  emptied), writes no note line (the note went with A), and A:G at 110 stay red (the documented partial-move result).
+- **Partial move, another delivery pasted:** after that cut, another delivery's A:G (with its own note "fragile") goes
+  into 101 → release answers `CHECK`, nothing is written, and A101's note is still exactly "fragile".
+- **Whole-row clear, then append** (hold the **last** row of the log, 102): `clearCells(102, 1, 63)` (code too).
+  - Append 1 box: it lands on 103, not on 102. Row 102 is still red with its note.
+  - The next day's first box: its date separator is not on 102 and is not red.
+  - Release: `noRow`, `cleaned: 102`; row 102 is back to its colors with a RELEASED line.
+  - Variant: the row at the saved row number is red but its note has no HELD line of this hold → `redLeft`, nothing
+    written there.
+- **A:G cleared, code kept, on the last row:** append 1 box → it lands below; BK of the held row still has its stamp.
+- **Inherited red:** a blank row 103 painted `RED` by hand under the held row 102: append 1 box → it lands on 104.
 - **MARC:** a MARC device holds its row under a MARC separator. The separator row's backgrounds (preset `#cfe2f3`) and
   font size are unchanged after hold and release.
-- **Copy:** `copyRow` + `claim keep` leaves the copy red (documents section 5).
-- **Prune:** 301 off records older than 30 days are pruned on the next hold; on records with a row are kept.
+- **Copy:** `copyRow` → DUP; `claim keep` of 101 → the copy's cells are back to the originals (no `RED`), its note ends
+  with `NOT HELD … copy of row 101`; 101 still red; the record stays with `row: 101`. Then release works.
+- **Cell copy:** `copyCells(101, A..BJ → 120)` → row 120 is red with the note copy and no code; nothing the backend does
+  (append, release) touches 120.
+- **Prune:** 21 records older than 30 days with no row are ended on the next hold (`HOLDS_DONE` by `'pruned'`); one
+  with a row is kept.
 
 **B4 `v40_hold_backend_two_phones.js`.** Devices A and B (`G6.device`).
 - A holds (key a). B holds (key b): `added: true`; the note has one HELD block plus `ALSO <when> · <B name>: Missing
-  items`; backgrounds written once (the audit shows no bg write in B's call); one record with `also[0].k === b`.
+  items`; the audit shows no background write in B's call; one record with `also[0].k === b`.
 - B's retry: `again`. B releases with key b: released (b is one of its keys).
 - A's lost-answer retry of hold with key a: `released`, no write.
-- C holds again (key c). A releases with stale key a: `HOLD_CHANGED`, still held, still red.
+- C holds again (key c). A's hold retry with key a: `released` (with C's hold in the answer), no write, no ALSO line.
+  A releases with stale key a: `HOLD_CHANGED`, still held, still red.
+- **The office took the red off:** C's hold is on; the office paints A..BJ back to white and C101 `#fff2cc` by hand.
+  B holds (key e): a normal hold (not `added`); the row is red again; the note has the `RELEASED in the sheet (red
+  taken off by hand)` line and a new HELD block; C's keys answer `released`. Release with e restores C101 `#fff2cc`.
+- **Also cap:** 12 phones' keys on one hold: the record keeps the last 10 `also`, stays under 9 KB, and the note has
+  all 12 lines.
 - `holdBy_` uses the device records' names (not anything in the request).
 
 **B5 `v40_hold_backend_keeps_red.js`.** On a held row:
@@ -827,11 +1062,36 @@ changed anywhere, and no `HOLD_` property was added.
 - `append` of 3 new boxes below: their rows and the separator have no red and no note.
 - `dayRows` and `locate`: no write of any kind (extends the read-only ops test idea).
 
-**B6 `v40_hold_backend_moved.js`.**
-- `ss.beforeWrite` inserts a row above 101 at the instant of the hold's `setBackground`: answer `MOVED {row: 101}`,
-  ROWLOG has `MOVED <s> 101 … (hold)`, the record is **not** on. The invariant accepts it (the documented race).
-- The retry with the same key paints the real row (now 102) and answers `ok`.
-- The same for release: `MOVED`, record still on, the retry restores 102.
+**B6 `v40_hold_backend_moved.js`.** Row 101 has C101 `#fff2cc`.
+- **Insert at the paint:** `ss.beforeWrite` inserts a row above 101 at the instant of the hold's `setBackground`:
+  answer `MOVED {row: 101}`, ROWLOG has `MOVED <s> 101 … (hold)`, the record has `painted: 0`. The invariant accepts it
+  (the documented race).
+  - The retry with the same key is **not** `released`: it paints the real row (now 102) and answers `ok`; the note of
+    102 has one HELD block.
+  - Release: 102 is back (C `#fff2cc`, the rest no fill).
+- **Insert after the note, before the check:** `beforeWrite` inserts the row right after the hold's `setNote` (the
+  write reached the real row): `MOVED`. The retry answers `ok`, writes no second HELD block, and keeps the saved
+  originals. Release: C `#fff2cc`, the rest no fill, **no cell red**.
+- **A transient error after the paint:** `ss.failOnce = 'note'` → the hold answers an error; the row is red, the
+  record has `painted: 0`, and `dayRows` shows the row held with `painted: 0`. The retry answers `ok` (not
+  `released`), writes one HELD block, and release brings back C `#fff2cc` and no fill elsewhere.
+- **Release:** the insert at the restore's first `setBackground`: `MOVED`, record still there; the retry restores 102.
+
+**B7 `v40_hold_backend_lift.js`.** Hold-unaware request shapes (what an earlier v40 build or v39 sends) on a held row.
+After each: no row without the stamp has any `RED` cell (except where noted), the invariant passes, and the record is
+ended unless noted.
+- `claim release` (Not this box, its exact cells): the row is back to its colors; its note ends with `NOT HELD … (not
+  this box)`; the stamp's keys answer `released`.
+- `claim keep` after `copyRow`: as B3's copy case (the record stays on the kept row).
+- `claim attach` of the box to another row of the day while its old code is on its emptied row: the old row is back to
+  its colors with `NOT HELD … (attached to row N)`; the new row is not red.
+- `append` with `fresh` (Send as a new row) while its code is on its emptied row: the same, `(sent as a new row)`; the
+  new row is not red.
+- An older app's append (`cv` 39) whose row now holds another delivery (`theirs`): the code comes off, the row is
+  restored, and its note gets the NOT HELD line.
+- `append` with `fresh` after the held row was deleted: the record ends (`endNoRow_`) before the new row is written;
+  the new row is not red and no `HOLD_` property is left.
+- `sepRow_` never meets a held code: with the held row emptied as the last row, a new day's separator goes below it.
 
 ### 7.3 App tests (Chromium, the real Code.gs: lib_ids `open()` / `sendBoxes()`)
 
@@ -842,10 +1102,12 @@ For each: no write op names any other row; `snap()` of every other row is unchan
   box.
 - **The sheet:** tap Hold box. "Hold box" in the sheet is **disabled**. Tap Damaged (`aria-pressed=true`, "✓
   Damaged"); now enabled. Type "corner crushed"; tap Hold box.
-- **Requests:** exactly one `hold` request (`mode 'hold'`, `stamp = rid`, `expect = accepted`, `why ['Damaged']`).
+- **Requests:** exactly one `hold` request (`mode 'hold'`, `stamp = rid`, `expect = accepted`, `why ['Damaged']`,
+  a numeric `tap`).
 - **Sheet:** row red A..BJ; note as 2.6.
-- **Card:** `.card.onhold`; header background is `--hold`; badge "HELD"; chip "HELD: Damaged: corner crushed"; the
-  panel says "Row N is red in the sheet."; Hold box no longer in MORE.
+- **Card:** `.card.onhold`; header background is `--hold`; a "HELD" badge in front of the status badge; chip "HELD:
+  Damaged: corner crushed"; the panel's strip reads "HELD · <time> · …"; the panel says "Row N is red in the sheet.";
+  Hold box no longer in MORE.
 - **List:** day stats "· 1 held"; the "1 held" chip filters to it.
 - **Yesterday's box:** a box b of yesterday held from its own day: its row is red and its card held.
 - **Typing alone:** with no quick word, typing "x" keeps Hold box off; "xy" turns it on.
@@ -854,26 +1116,32 @@ For each: no write op names any other row; `snap()` of every other row is unchan
 - (a) **Ready, not sent:** Hold → exactly one `append` then one `hold`. The row is written and red. No Send tap was
   needed.
 - (b) **Being read:** a box whose read is held by the fake Claude (`ctl` delay). Hold → no `append` while it reads;
-  the panel says "Not in the sheet yet. It goes in red as soon as it is ready."; the read ends Ready → append + hold.
-- (c) **Warnings:** a box with a "No weight" warning: Hold → nothing sent. Type the weight and tap Looks good → append
-  + hold.
+  the panel says "Not in the sheet yet. It goes in red as soon as it is read."; the read ends Ready → append + hold.
+- (c) **Warnings:** a box with a "No weight" warning: Hold → nothing sent; the panel says "Not in the sheet: fix what
+  the card asks above…"; the badge reads HELD + Check; the bar reads "1 hold not in the sheet yet — tap to see", and a
+  tap opens its card with the "held" filter. Type the weight and tap Looks good → append + hold.
 - (d) **Repeat:** its tracking already in the sheet → the repeat bar opens (no `hold`). Skip → the card says "Tap Send
   to sheet to put it in (red)", and no loop of repeat bars over 3 `autoSend()` calls.
 - (e) **Watch list:** a watch-list name that appeared after the hold (`S.watch` changed) stops the send with the notice.
 - (f) **Release first:** Release before it was sent → no request at all; the box is unsent and not held.
+- (g) **Count pause:** a held unsent box flagged COUNT UNSURE; tap + once (the flag clears, Ready), then end another
+  box's read at once (`autoSend` runs) → no `append` until the 2-s pause ends; tap + twice more inside it → the append
+  carries the final count.
 
 **A3 `v40_hold_app_release.js`.**
 - **Setup:** hold a sent box whose C cell the office had colored `#fff2cc`.
 - **First tap:** the Release button reads "Tap again to release", and no request is sent.
+- **Double tap:** a second tap 0.2 s after the first sends nothing; the label still reads "Tap again to release".
 - **After 4 s:** it reads "Release hold" again.
-- **Two taps:** exactly one `hold` with `mode 'release'` and `key = onHold.k`. The row is back (C `#fff2cc`, others no
-  fill); the note has RELEASED; the card is not `.onhold`; Hold box is back in MORE; the notice is as in 4.5.
+- **Two taps 0.7 s apart:** exactly one `hold` with `mode 'release'`, `key = onHold.k` and `expect = accepted`. The row
+  is back (C `#fff2cc`, others no fill); the note has RELEASED; the card is not `.onhold`; Hold box is back in MORE; the
+  notice is as in 4.5.
 - **Look:** `.btn.release` computed style has `border-style: dashed`, and its background differs from every other
   card button's.
 
 **A4 `v40_hold_app_offline.js`.**
 - (a) **No connection:** `ctl.hook` aborts every `hold`. Hold → the card is red; the panel has "Not in the sheet yet";
-  one notice. After the 4 tries, the bar shows "1 hold not in the sheet yet — tap to try again".
+  one notice. After the 4 tries, the bar shows "1 hold not in the sheet yet — tap to see".
 - **Back online:** the hook is removed; the next `syncDay` answer → the row turns red; the bar leaves `holds` mode.
 - (b) **Lost answer:** `ctl.lose.hold = 1` (written, answer lost) → the retry answers `again`. The note has exactly
   one HELD block. The card is held, from the sheet.
@@ -881,18 +1149,30 @@ For each: no write op names any other row; `snap()` of every other row is unchan
   "Releasing…" state with no second RELEASED line.
 - (d) **Offline before send:** the hold of an unsent ready box with `append` aborted (no connection) → the send flag
   is back and `S.sendOffline` is set. The hook is removed and the next sync → append + hold.
+- (e) **Long backoff:** a hold failed with no answer 5 times (`fails 5`, `errAt` now: a 32-min wait). The hook is
+  removed; **the next `syncDay` answer** sends it at once (no 'online' event). A hold refused by the backend
+  (`refused`) is not sent by that answer.
 
 **A5 `v40_hold_app_two_phones.js`.** This phone plus "phone 2" (`G6.device`, `be.call`).
 - **Phone 2 holds this phone's box:** after one sync, this card is red with phone 2's name and reason, and it has
   Release.
-- **This phone releases:** the row is back; phone 2's record shows released.
+- **This phone releases:** the row is back; phone 2's keys answer `released`.
 - **Phone 2 holds again; this phone holds the same box:** "added" notice; one HELD block plus one ALSO line; the card
   shows both.
 - **Stale release:** phone 2 releases and holds again (new key) while this phone is offline with a pending release
   (key old). Online → `HOLD_CHANGED` → the card stays red with phone 2's new reason, and the notice says the release
   wasn't done.
+- **A new tap during a request:** the release is held in flight (`ctl` delay); tap Hold again with a new reason → the
+  release answers ok → the new hold is still `due` and goes next; the row ends red with the new reason in a new HELD
+  block. And the mirror: Hold in flight, Release tapped → the hold's answer is dropped, the release goes, the row ends
+  with its colors.
+- **Rollback:** the backend is swapped for the base Code.gs (no `hold` flag) → after two syncs the held card is still
+  held, and Delete photos… keeps its photos.
+- **Stale read:** a `dayRows` asked before a hold's answer (held with `ctl` delay) and answered after it → the card
+  stays held.
 - **Imported card:** phone 2's own box shows as an imported card here. Hold it from here → its row red, its stamp
-  unchanged.
+  unchanged. Then phone 2 holds its box; the office edits the row so this phone shows CHECK; "Not this box" here →
+  **no** `hold` or `claim` request; the row is still red with phone 2's hold.
 
 **A6 `v40_hold_app_office_moved.js`.**
 - **Insert and drag:** hold box a (row 101), then `insertRowsBefore(100, 2)` (a goes to 103) and `moveRow(103, 110)`.
@@ -900,8 +1180,8 @@ For each: no write op names any other row; `snap()` of every other row is unchan
   101 and 103 are untouched.
 - **Update while held:** hold again; change the weight on the card; Update sheet row → the row's value changed, still
   all `RED`, note unchanged. Undo update → still red.
-- **Copy:** the office copies the held row → DUP. Release → `TWO_ROWS` → waits. Keep row N → the release goes; the
-  kept row is restored; the copy is still red (documented).
+- **Copy:** the office copies the held row → DUP. Release → `TWO_ROWS` → waits. Keep row N → the copy's red comes off
+  (NOT HELD line), then the release goes and the kept row is restored. No `RED` cell is left.
 
 **A7 `v40_hold_app_old_backends.js`.** Three runs.
 - (a) **`v: 10`:** send a strong box, hold it → the card is red with "Kept on this phone: the sheet can't show holds
@@ -909,38 +1189,47 @@ For each: no write op names any other row; `snap()` of every other row is unchan
 - (b) **`'11off'`:** the same. Then `T.be.setup()` → the next sync gives `ids: 1` → the strong box claims its row by
   tracking (`onIdMode`) → the hold goes → the row is red.
 - (c) **Base Code.gs** (`gitShow('7c4065d:backend/Code.gs')`, codes on, no `hold` flag; lib_ids `open()` gains a
-  `src` option passed to `loadBackend`): hold → no `hold` request;
-  WAIT text. Force one `hold` call (set `S.hold = 1` in the page) → "Unknown request." → `S.hold` back to 0 and
-  `S.ids` still 1 (photos still save).
+  `src` option passed to `loadBackend`): hold → no `hold` request; WAIT text; the card stays held through 3 syncs.
+  Force one `hold` call (set `S.hold = 1` in the page) → "Unknown request." → `S.hold` back to 0 and `S.ids` still 1
+  (photos still save).
 
 **A8 `v40_hold_app_states.js`.**
 - **CHECK:** a weak box whose weight the office edited → hold → local, "check its row" text, the CHECK panel shows its
   buttons. Still this box → the hold goes.
-- **Not this box:** on a held row in CHECK → the release goes first, then `claim release`. The row has no red, plus a
-  RELEASED line. The card is GONE and still held on the phone. Send as a new row → the new row is red (a new key); the
-  old row has no red.
+- **Not this box:** on a held row in CHECK → **one** request, `claim release` (no separate release). The row has no
+  red and a `NOT HELD … (not this box)` line. The card is GONE and still held, with the Gone status line. Send as a new
+  row → the new row is red (a new key, not answered `released`); the old row has no red.
 - **GONE:** a gone card has no Hold box button. A held card that went GONE (row deleted) → Release → `noRow` → not
-  held.
+  held. A held card whose row was cleared as a whole → Release → `cleaned` → that row is back to its colors.
 - **OTHER LOG:** after `setTab` the card has no Hold box, and the held panel has no Release, with the TAB text.
 - **Typed card:** a typed card (a row typed by hand) → Hold → one `claim` (attach), then one `hold`; the row is red.
-  The office changed the row first → the claim is refused → held locally, "typed-changed" text, no `hold` request.
+  The office changed the row first → the claim is refused → held locally, "typed-changed" text, no `hold` request; the
+  next syncs (the office still typing) keep the card and its hold.
+- **Reason sheet open on a typed card** while the office edits its row: the card stays and the typed text is kept.
 
 **A9 `v40_hold_app_delete_purge.js`.**
-- **Delete confirm:** on a held card it contains "Its row stays red in the sheet (on hold)."; on an unsent held card,
+- **Delete confirm:** on a held card it contains "Release it first if the problem is solved"; on an unsent held card,
   "Its hold is only on this phone and ends with it."
+- **Delete a held sent card:** confirm → the card goes; after the next sync it is back (held, with Release); Release
+  works (row back to its colors). Deleted again → it stays away.
 - **Purge:** two 8-day-old sent boxes with confirmed Drive photos, one held. "Delete photos…" twice → only the
   not-held box's photos go; the message has "Kept N photos of boxes on hold."
+- **Purge, held elsewhere:** phone 2 holds the other box after this phone's last sync of that day → "Delete photos…"
+  keeps its photos too (the purge's `locate` answer carries `hold`).
 
 **A10 `v40_hold_ui_look.js`.** In light and dark (`emulateMedia`):
 - **Colors:**
   - Hold box background is red (r > g + 80 and r > b + 80) and differs from Delete box's background (transparent);
   - Release's background and border style differ from Send, Looks good, Update, Phone camera, Hold and Delete;
-  - contrast ≥ 4.5 for: Hold box text, Release text, the HELD badge, held header text, hold-panel text, the pressed
-    quick word.
+  - the hold panel has a strip whose background is `--hold`, and an error panel (`.err`) right under it has none;
+  - contrast ≥ 4.5 for: Hold box text, Release text, the HELD badge, held header text, the panel strip, hold-panel
+    text, the pressed quick word.
 - **Sizes:** Hold box ≥ 48 px tall; Release ≥ 48; quick reasons ≥ 48 and two per row at 360 px and at 320 px; sheet
   buttons ≥ 48.
 - **Layout:** no horizontal page scroll at 320 px with the sheet open and the keyboard-sized viewport (height 400).
 - **Focus:** opening the sheet focuses Damaged; Escape closes it.
+- **Copy:** no visible text outside the hold feature contains "held" or "hold" (the auto-send error reads "This box
+  waits").
 
 ### 7.4 Existing tests to extend (each failing first where it asserts something new)
 
@@ -949,11 +1238,12 @@ For each: no write op names any other row; `snap()` of every other row is unchan
 - **`v40_ui_bar_layout.js`:** the `holds` mode text fits on one bar line at 320 px.
 - **`v40_loop_readonly_ops.js`, `v40_loop_guard_readonly_ops.js`:** the snapshot also covers backgrounds and notes
   (read-only ops change neither).
+- Any test asserting the old auto-send error text ("This box is held") takes the new text.
 
 ### 7.5 Run
 
 - One test: `cd /c/Users/wildr/SideProjects/v40-hold && export NODE_PATH='C:\Users\wildr\SideProjects\intake-testkit\node_modules' REPO=$PWD; node tests/<name>.js`.
-- Then `JOBS=8 node tests/run-all.js`: 310 + 17 new must pass. `ID_READY=1` must pass too for the `g6_backend_*`,
+- Then `JOBS=8 node tests/run-all.js`: 310 + 18 new must pass. `ID_READY=1` must pass too for the `g6_backend_*`,
   `v40_backend_*`, `v40_rows_backend_*` and `v40_hold_backend_*` suites.
 - Parse check: `node -e "const s=require('fs').readFileSync('index.html','utf8');new Function(s.match(/<script>([\s\S]*)<\/script>/)[1])"`.
 
@@ -963,20 +1253,85 @@ For each: no write op names any other row; `snap()` of every other row is unchan
   (`setBackground(null)` = no fill).
 - **G2.** Does any conditional formatting rule on MAIN LOG (MBS) or MARC hide the red? If yes, the rule wins: tell
   the owner.
-- **G3.** Insert a row directly above and below a held row: does Sheets copy the red into it? Also a run cut off after
-  the record is saved (not testable live): accepted.
+- **G3.** Insert a row directly above and below a held row: does Sheets copy the red into it? (New boxes skip a red
+  blank row either way.)
 - **G4.** Solid `#ff0000`: are the row's text and the blue photo links readable enough (4.43:1 and 1.64:1)? If not, set
-  the script property `HOLD_COLOR` (e.g. `#ff6666`). Holds made before keep working (the color is in each record).
-- **G5.** The note triangle on the customer cell is easy to find; hovering shows the HELD block.
-- **G6.** Speed: hold and release each take ≤ 1.5 s; `dayRows` is no slower (no new Sheets read).
+  the script property `HOLD_COLOR` (e.g. `#ff6666`; a value that isn't `#rrggbb` or `#rgb` is ignored). Holds made
+  before keep working (the color is in each record).
+- **G5.** The note triangle on the customer cell is easy to find; hovering shows the HELD block with the tracking.
+- **G6.** Speed: hold and release each take ≤ 1.5 s; `dayRows` is no slower (no new Sheets read); an append is at most
+  0.3 s slower (`nextFree_`'s two small reads).
+- **G7.** Select a held row's visible cells (A..BJ), copy, paste into an empty row: the copy is red with the note, the
+  app shows nothing for it, and its HELD line names the held box's tracking. Recolor and clear it by hand.
+- **G8.** Script properties page after a week of use: only the boxes on hold now have `HOLD_` lines, plus
+  `HOLDS_DONE`.
+- **Q1 (a question for the owner).** A box held before it went to the sheet still waits for its warnings (Check, read
+  error) to be fixed and "Looks good" tapped, then goes in red by itself. Should a hold count as "Looks good" instead,
+  so it goes in at once even with a count or contents warning? The default built here is **no**: a wrong count must not
+  go in as if it were checked.
 
 ## 9. Build order and size
 
 1. Fake sheet and invariant (7.1) + B0.
-2. Backend `hold_`, flags, `dayRows` and `locate` fields + B1–B6. About +130 lines.
-3. App model, queue, sync, `liftHold`, interplay (sections 3.1–3.8). About +220 lines.
-4. UI: sheet, card, panel, CSS, copy (section 4). About +90 lines.
+2. Backend `hold_`, `restore_`, `lift_`, `endNoRow_`, `done_`, `nextFree_`, flags, `dayRows` and `locate` fields
+   + B1–B7. About +200 lines.
+3. App model, queue (answers bound to their tap), sync (`holdOn`, `holdAt`), `rekey`, interplay (sections 3.1–3.8).
+   About +230 lines.
+4. UI: sheet, card, panel with strip, CSS, copy (section 4). About +95 lines.
 5. A1–A10 and the 7.4 extensions; the full suite; the parse check.
 
 Commit messages end with the two lines given in the job. No push, no deploy: Claude main does the TEST deploy after
 review.
+
+## 10. Critic points, revision 2
+
+**Accepted, and where.**
+
+| # | Gap | Where it is handled |
+|---|---|---|
+| 1, 9 | A failed or MOVED hold saved as off, so its retry was answered "released"; a naive fix saves red as the original | 2.2 (a record exists only while held; ended keys in `HOLDS_DONE`), 2.3 steps 4, 8.2, 8.5, 8.7 (`painted`; the retry finishes the write; red cells keep the saved originals; the HELD block is never written twice); 3.6 (`painted` before a lost answer counts as gone); B6 |
+| 2 | An emptied held row is free to `nextFree_` | 2.8 `nextFree_`; 2.4 a (`rec.row`, `cleaned`, `redLeft`); B3 |
+| 3 | Ops that take a held code off a row leave red behind | 2.8 `lift_`, `claim keep`, `endNoRow_`; 2.9; invariant (a); B7 |
+| 4 | Release writes RELEASED to another delivery's note | 2.4 step 5.2 (gate: own note, emptied, or `gate_` with `expect`; otherwise CHECK, nothing written); 2.6; B3 |
+| 5 | `HOLD_COLOR` not checked | 2.2 `holdColor_`; fake 7.1; B1 color variants |
+| 6 | One property per held box kept 30 days | 2.2 (deleted at release, `HOLDS_DONE` capped by size, try/catch per record, `also` capped at 10, prune above 20); B1 done list, B2 bad record, G8 |
+| 7 | Copying the visible cells copies the red with no code | 2.6 (the HELD line names the tracking); section 5; G7; B3 cell copy |
+| 8 | Records keyed by stamp alone | decision 2 and 2.2 (`HOLD_<stamp>:<tab>` through `key_`); B2 two logs |
+| 10 | Late answers overwrite a newer tap | 3.4 "The answer belongs to its tap"; A5 |
+| 11 | Delete box hides a held row's code for good | 3.8 Delete box (no `goneBids` while held); 4.5; A9 |
+| 12 | A held unsent box that needs a tap says it goes by itself | 3.3 table, 4.3 badges, 4.5 status line 5, 3.8 bar; Q1 for the owner; A2 (c) |
+| 13 | The office took the red off, a second phone's hold only adds a line | 2.3 step 7; B4 |
+| 14 | "No hold on the row" applied from answers that can't know | 3.6 (`holdOn`, `holdAt`); A5 rollback and stale read; A7 (c) |
+| 15 | A hold with no answer waits out the photo backoff | 3.4 (`syncDay`'s answer calls `retryHoldOps(true)`; `refused` keeps its backoff); A4 (e) |
+| 16 | An offline hold lands with its arrival time | 2.3 step 8.1 and 2.6 (the tap time in the HELD line); B1 late tap. The refusal part is rejected below. |
+| 17 | "Not this box" on another phone's card lifts that phone's hold | 3.7 (no app-side release at all; an imported card only drops its hold here); A5 |
+| 19 | The hold's send skips the count pause | 3.3 (`!countHeld(x)`); A2 (g) |
+| 20 | A local hold on a typed or imported card is dropped by `removeQuiet` | 3.2 `removeQuiet`, 4.2; A8 |
+| 21 | The hold panel looks like the error panel; "held" used for two things | 4.3 strip, 4.4 CSS, 3.1 and 4.5 copy; A10 |
+| 22 | A quick double tap gets past "Tap again" | 3.5 (0.6–4 s); A3 |
+| 23 | The purge ignores a hold its own `locate` reports | 3.8 Photo purge; A9 |
+
+**Rejected critic points**
+
+- **#1 "Better still for MOVED: find the stamp's row and answer ok":** the retry is now idempotent and finishes the
+  write on the real row with the right originals, so a false MOVED costs one silent retry; a second search path adds
+  code for the same result.
+- **#9 "In the 7.7 catch, also try to write bg0 back first":** the retry finishes the hold instead of undoing it; a
+  restore inside the catch can fail itself and race that retry.
+- **#3 "Refuse with a new HELD code unless the request carries liftedHold":** old builds have no Release button, so a
+  refusal would leave them stuck; ending the hold in the same op (the other option offered) is taken instead.
+- **#5 "Read back getBackground() of A and store it as rec.c":** once `HOLD_COLOR` is validated to `#rrggbb`, Sheets
+  reports exactly that value, so the read-back is one more call per hold for nothing.
+- **#6 "Pack the records into HOLDS_n shards":** with release deleting the record, the property count is the number of
+  boxes on hold now; shards would only add a 9 KB value every hold contends for.
+- **#10 "Hide Hold box while a release is in flight":** binding answers to their tap already makes a hold tapped during
+  a release land correctly, and hiding the button for a request's second makes it flicker.
+- **#11 "Or refuse Delete box while held":** the card coming back while held keeps Release reachable without blocking a
+  legitimate cleanup.
+- **#16 "Answer releasedAfter and offer Hold again":** a late hold landing is the safe direction (a red row the office
+  checks), and its HELD line shows the tap time before the release; refusing it would drop a problem nobody resolved
+  on that phone.
+- **#18 "An Add a reason button":** low severity; release and hold again keeps both reasons in the note, and a second
+  pending operation per box would double the queue's states (left out, section 6).
+- **#20 "For typed-changed, offer Attach to a row…":** the kept card already shows its typed-changed panel with the
+  existing actions; no new button is needed.
