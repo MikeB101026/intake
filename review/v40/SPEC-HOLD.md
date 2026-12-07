@@ -24,11 +24,12 @@ His answers:
 - **Held before it went to the sheet:** it goes into the sheet right away as a red row, with the reason in the note.
 - **Ending a hold:** the card shows "Release hold". It clears the red on the sheet and the card, and a line in the note
   says it was released and when.
-- **Colors:** every main card button has its own color:
-  - Send to sheet: white in dark mode, black in light mode
-  - Looks good: green
+- **Colors:** every main card button has its own color (updated by the owner the same day, after the design; this
+  replaces his first list, which had Send white/black and Looks good green):
+  - Send to sheet: green, on the card and on the bottom bar while it offers "Send N to sheet"
+  - Looks good: white in dark mode, black in light mode (the old Send look)
   - Phone camera: the camera yellow
-  - Update sheet row: blue
+  - Update sheet row: blue, on the card and on the bar's "Update N changed rows"
   - Delete box: red outline
   - Hold: red
   - Release hold: a style no other main button has, and not like Delete box
@@ -779,9 +780,9 @@ The app has no manual theme switch; the dark block is the only override.
 
 | Button | Look (light / dark) | Where |
 |---|---|---|
-| Send to sheet | solid black / solid white (`.btn.primary`) | top of the actions |
-| Looks good | solid green (`.btn.go`) | top |
-| Update sheet row | solid blue (`.btn.upd`) | top |
+| Send to sheet | solid green (`.btn.go`); the bar too while it offers "Send N to sheet" | top of the actions |
+| Looks good | solid black / solid white (`.btn.primary`) | top |
+| Update sheet row | solid blue (`.btn.upd`); the bar's "Update N changed rows" too | top |
 | Phone camera | solid camera yellow (`.btn.tape`) | middle pair |
 | **Hold box** | **solid red** (`.btn.hold`) | MORE row |
 | **Release hold** | **solid kraft (cardboard) with a dashed dark border** (`.btn.release`) | red hold panel, top of the card |
