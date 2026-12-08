@@ -4887,10 +4887,13 @@ $('#gearBtn').addEventListener('click', openSettings);
 // Boxes with something still to go stay here and wait, so the first tap names them and a second one opens it.
 function oldSay(text, warn) { const m = $('#oldMsg'); m.textContent = text; m.className = warn && text ? 'err' : 'muted'; }
 function oldDisarm() { delete $('#oldMsg').dataset.sure; $('#oldBtn').textContent = 'Open old version (v39)'; }
-// Never while something is on its way (it would be cut off). Photo saves and holds that only wait (no signal: up to an
-// hour) don't stop it: they are counted in the warning.
-const oldBusy = () => S.busy || S.saving > 0 || S.ending > 0 ? 'Still sending or saving photos: open it when that is done.'
-  : S.sending.size || S.linking || LINK.cur || HOLDQ.cur ? 'Still sending a hold or photos: open it when that is done.' : '';
+// Never while something is on its way (it would be cut off): photos saved into the phone or a card, a send, a hold, a
+// box's row fixed (Not this box, Attach…), labels to the printer. Photo saves and holds that only wait (no signal: up to
+// an hour) don't stop it: they are counted in the warning.
+const oldBusy = () => S.busy || S.saving > 0 || S.ending > 0 || PHONE.saving.size ? 'Still sending or saving photos: open it when that is done.'
+  : S.sending.size || S.linking || LINK.cur || HOLDQ.cur ? 'Still sending a hold or photos: open it when that is done.'
+  : rowActions.size ? 'Still fixing a box’s row in the sheet: open it when that is done.'
+  : S.printing.size ? 'Still sending labels to the printer: open it when that is done.' : '';
 /* The copy's own worker answers its address (owner, Dec 8 2026): on a first open with weak or no signal this app's worker
    answered it with the NEW app. So the first time (no worker of the copy yet) the copy's worker is put in and must run,
    and the copy must come from the network, before the page goes there; later opens work offline from the copy's cache. */

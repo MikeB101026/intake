@@ -1,15 +1,17 @@
 // Owner, Dec 8 2026: "make a button that shows the user the old v39 version before today's update", for real work.
 // Settings → "Open old version (v39)" opens v39's own copy (v39/, tools/make_v39_copy.py) on the same phone; backend v11.
 //  1) A v40 phone with one box not in the sheet yet and one in the sheet whose photos wait to be saved (no signal: they
-//     wait up to an hour): while photos are on their way it refuses; the first tap names both boxes (red), and the button
-//     says "Tap again…"; the second opens the old version in place of the new one (no step back into it).
+//     wait up to an hour): while photos are on their way (into the phone, into a card or to Drive), labels go to the
+//     printer or a box's row is fixed it refuses; the first tap names both boxes (red), and the button says "Tap
+//     again…"; the second opens the old version in place of the new one (no step back into it).
 //  2) The copy: its bar (OLD VERSION, "Back to the new version") is the first row of its sticky header; it is set up with
 //     the current app's address, access code and settings (auto-send off here); installing it installs the current app;
 //     it shows none of v40's boxes (its own list), and while it works the current app's box and settings stay as they
 //     were before it opened.
 //  3) A box in the old version goes to the real sheet (backend v11) at its row, as on a phone still on v39.
-//  4) Back: never while it sends; a box of the old version not in the sheet yet is named first, the second tap opens the
-//     current app again (no step back) with its box as before, and its Settings say the old version keeps photos here.
+//  4) Back: never while it sends; a box of the old version not in the sheet yet is named first; another box than the one
+//     named (as many) is named again, and so is one after the message went (10 s); then the second tap opens the current
+//     app again (no step back) with its box as before, and its Settings say the old version keeps photos here.
 //     No page errors anywhere.
 const R = require('./lib_loop_oldphones.js');
 const NAME = 'v40_old_copy_phone';
@@ -42,6 +44,15 @@ const mine = P => P.t.page.evaluate(async () => {
 
     // 1) photos on their way: no; then the first tap names both boxes that wait here; the second opens the old version
     await page.click('#gearBtn');
+    for (const [on, off, want] of [['S.printing.add("newboxaaaa")', 'S.printing.delete("newboxaaaa")', 'Still sending labels to the printer: open it when that is done.'],
+      ['PHONE.saving.set("newboxaaaa", 1)', 'PHONE.saving.delete("newboxaaaa")', 'Still sending or saving photos: open it when that is done.'],   // (photos into its card)
+      ['rowActions.add("newboxwait")', 'rowActions.delete("newboxwait")', 'Still fixing a box’s row in the sheet: open it when that is done.']]) {   // (Not this box, Attach…)
+      await P.t.ev(`${on}, 1`);
+      await page.click('#oldBtn'); await page.waitForTimeout(300);
+      const m = (await page.textContent('#oldMsg')).trim();
+      await P.t.ev(`${off}, 1`);
+      if (m !== want || /\/v39\//.test(page.url())) fail(`${on}: "${m}" at ${page.url()} (want "${want}")`);
+    }
     await P.t.ev('LINK.cur = "newboxwait", 1');               // (a photo save on its way: runLinks marks it so)
     await page.click('#oldBtn'); await page.waitForTimeout(300);
     let msg = (await page.textContent('#oldMsg')).trim();
@@ -84,16 +95,39 @@ const mine = P => P.t.page.evaluate(async () => {
     if (after !== kept) fail(`the current app's box or settings changed while the old version worked: ${kept} -> ${after}`);
 
     // 4) back to the new version: never while it sends; the box that waits is named first
-    const backMsg = () => page.evaluate(() => { const m = document.querySelector('#oldBackMsg'); return m.hidden ? '' : m.textContent.trim(); });
-    await P.t.ev('S.busy = true, 1');
+    const backMsg = () => page.evaluate(() => { const m = document.querySelector('#oldBackMsg'); return !m ? '(not in the old version)' : m.hidden ? '' : m.textContent.trim(); });
+    // a gallery photo still on its way into the phone (held in scaleTo; then refused, so nothing is added): Back waits
+    await P.t.ev("(window.__hold = new Promise((ok, no) => { window.__drop = no; }), (s => { window.__scale = s; scaleTo = async (...a) => { await window.__hold; return s(...a); }; })(scaleTo), 1)");
+    await page.setInputFiles('#pickAll', { name: 'held.jpg', mimeType: 'image/jpeg', buffer: await R.L.jpeg(page, 'A') });
+    await page.waitForTimeout(300);
     await page.click('#oldBack'); await page.waitForTimeout(300);
     let bm = await backMsg();
+    if (bm !== 'Still saving photos: go back when that is done.' || !/\/v39\/$/.test(page.url())) fail(`Back while a photo is saved: "${bm}" at ${page.url()}`);
+    await P.t.ev("(window.__drop(new Error('test: dropped')), scaleTo = window.__scale, 1)");
+    await R.L.waitFor(P.t, 'oldSaves === 0', 5000);
+    await P.t.ev('S.busy = true, 1');
+    await page.click('#oldBack'); await page.waitForTimeout(300);
+    bm = await backMsg();
     if (bm !== 'Still sending, reading or saving photos: go back when that is done.' || !/\/v39\/$/.test(page.url())) fail(`Back while sending: "${bm}" at ${page.url()}`);
     await P.t.ev('S.busy = false, 1');
     await page.click('#oldBack'); await page.waitForTimeout(300);
     bm = await backMsg();
-    if (bm !== '1 box in the old version isn’t in the sheet yet. It stays here; the new version can’t see it. Tap again to go back anyway.' || !/\/v39\/$/.test(page.url()))
-      fail(`Back, first tap: "${bm}" at ${page.url()} (want the waiting box named, still in the old version)`);
+    const one = '1 box in the old version isn’t in the sheet yet. It stays here; the new version can’t see it. Tap again to go back anyway.';
+    if (bm !== one || !/\/v39\/$/.test(page.url())) fail(`Back, first tap: "${bm}" at ${page.url()} (want the waiting box named, still in the old version)`);
+    // the box named goes to the sheet and a sent one is changed (not updated yet): one box again, but not the one named
+    await R.tapCard(P, 'oldboxcccc', 'send1'); await R.idle(P);
+    await P.t.ev("patchBox('oldboxbbbb', x => { x.row.weight = '9'; }), 1"); await page.waitForTimeout(200);
+    const shown = await backMsg();                            // (within the first tap's 10 s)
+    await page.click('#oldBack'); await page.waitForTimeout(300);
+    bm = await backMsg();
+    if (!shown) fail('setup: the first tap\'s message went before the boxes changed (over 10 s)');
+    else if (bm !== one || !/\/v39\/$/.test(page.url())) fail(`Back, another box than the one named: "${bm}" at ${page.url()} (want it named, still in the old version)`);
+    // the message goes after 10 s, and the first tap with it
+    await page.waitForTimeout(10500);
+    const went = await page.evaluate(() => { const m = document.querySelector('#oldBackMsg'); return m.hidden && !('sure' in m.dataset); });
+    await page.click('#oldBack'); await page.waitForTimeout(300);
+    bm = await backMsg();
+    if (!went || bm !== one || !/\/v39\/$/.test(page.url())) fail(`Back 10 s after the first tap: message gone ${went}, then "${bm}" at ${page.url()} (want it gone, then the box named again)`);
     const hist2 = await page.evaluate(() => history.length);
     await Promise.all([page.waitForURL(u => new URL(u).pathname === '/', { timeout: 10000 }), page.click('#oldBack')]);
     P.app = 'v40';

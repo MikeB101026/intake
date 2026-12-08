@@ -13,10 +13,12 @@ current app and the TEST app, so the build keeps everything that origin shares a
     cache of the origin, the current app's and the TEST app's too) and opens offline from its own cache only; the
     current app's clears only "intake-v<n>" ones and leaves the copy's address to the copy's worker
   - a bar in its sticky header says it is the old version, with "Back to the new version" (../): never while a box is
-    sent, read or its photos saved, and a first tap names the boxes that stay behind (the new version can't see them)
+    sent, read or its photos saved, and a first tap names the boxes that stay behind (the new version can't see them):
+    a second tap within 10 s goes back, unless other boxes would stay behind
   - installing it from the browser installs the current app (its manifest link is the current app's)
   - it shares the phone's access code with the current app, so the backend sees one device: it never takes over a row
-    that carries another box's code (its two ways of finding a lost send's row: syncDay, planSend)
+    that carries another box's code (its three ways of taking a sent box's row: syncDay's and planSend's lookups of a
+    lost send, and the operator's "mark as sent" on a repeat, not offered for such a row)
 The built-in backend is the current app's (the copy's is checked to be the same), or with --test the TEST backend:
 --test builds the TEST app's copy (ID "intake-test-v39", the TEST app's address and code, a red TEST bar).
 
@@ -55,15 +57,19 @@ const localStorage = (() => {
   };
 })();
 /* Back to the new version (owner, Dec 8 2026): never while a box is sent, read or its photos saved (it would be cut off).
-   Boxes not (all) in the sheet stay here, and the new version can't see them: the first tap names them. */
+   Boxes not (all) in the sheet stay here, and the new version can't see them: the first tap names them, and a second
+   tap goes back only while that message shows (10 s) and names the same boxes; else they are named again. */
+let oldBackT = 0, oldSaves = 0;                             // photos being saved into this phone (phone camera, gallery, app camera)
+const oldSaving = f => async (...a) => { oldSaves++; try { return await f(...a); } finally { oldSaves--; } };
 document.getElementById('oldBack').addEventListener('click', () => {
-  const m = document.getElementById('oldBackMsg'), say = t => { m.textContent = t; m.hidden = !t; };
+  const m = document.getElementById('oldBackMsg'), say = t => { m.textContent = t; m.hidden = !t; clearTimeout(oldBackT); if (t) oldBackT = setTimeout(() => { say(''); delete m.dataset.sure; }, 10000); };
   try {
+    if (oldSaves) return say('Still saving photos: go back when that is done.');
     if (S.busy || S.sending.size || S.printing.size || LINK.running || S.linking || S.active.size || S.readQ.length || S.sortP.size || sorting)
       return say('Still sending, reading or saving photos: go back when that is done.');
-    const n = allBoxes().filter(b => (b.photos.length && (!b.sheetRow || !b.photosLinked)) || isDirty(b)).length + (pendingPhotos().length ? 1 : 0);
-    if (n && m.dataset.sure !== String(n)) {
-      m.dataset.sure = String(n);
+    const ids = allBoxes().filter(b => (b.photos.length && (!b.sheetRow || !b.photosLinked)) || isDirty(b)).map(b => b.id).concat(pendingPhotos().length ? ['(photos in no box)'] : []), n = ids.length, key = ids.sort().join(' ');
+    if (n && m.dataset.sure !== key) {
+      m.dataset.sure = key;
       return say(`${n} box${n === 1 ? ' in the old version isn’t' : 'es in the old version aren’t'} in the sheet yet. ${n === 1 ? 'It stays' : 'They stay'} here; the new version can’t see ${n === 1 ? 'it' : 'them'}. Tap again to go back anyway.`);
     }
   } catch (e) { /* the old app didn't start: nothing of it runs, so nothing is cut off */ }
@@ -138,6 +144,29 @@ def main():
     html = sub_once(html, "const own = dupes.filter(d => isOwnLostRow(d.b, d.row) && dayRowSet.get(d.b.day).has(+d.row));",
                     "const own = dupes.filter(d => isOwnLostRow(d.b, d.row) && dayRowSet.get(d.b.day).has(+d.row) && ['', d.b.id].includes(dayRowSet.get(d.b.day).get(+d.row)));",
                     "planSend's own row of a lost send")
+    # The operator's "mark as sent" on a repeat (renderPlan → adoptRows → its photos saved over the row's): not for a row
+    # with another box's code (v11's append answer names it in dupeInfo, on any day; else the day's rows above).
+    html = sub_once(html, "    let hits;\n", "    let hits, dupeInfo = {};\n", "planSend's repeats")
+    html = sub_once(html, "      hits = r.dupes;\n", "      hits = r.dupes; dupeInfo = r.dupeInfo || {};\n", "planSend's repeats from the append answer")
+    html = sub_once(html, "    if (own.length) {\n      await adoptRows(own);",
+                    "    for (const d of dupes) { const c = String((dupeInfo[d.b.row.tracking] || {}).bid || '').split('.')[0] || dayRowSet.get(d.b.day).get(+d.row); if (c && c !== d.b.id) d.foreign = true; }   // (copy: another box's row)\n"
+                    "    if (own.length) {\n      await adoptRows(own);", "planSend's repeats with another box's code")
+    html = sub_once(html, "    `<div class=\"muted\" style=\"margin-top:6px\">Sent before and the app just didn’t hear back? Tap “Mark as sent” — nothing is written again.</div>` +\n",
+                    "    (dupes.some(d => !d.foreign) ? `<div class=\"muted\" style=\"margin-top:6px\">Sent before and the app just didn’t hear back? Tap “Mark as sent” — nothing is written again.</div>` : '') +\n"
+                    "    dupes.filter(d => d.foreign).map(d => `<div style=\"margin-top:6px\">Row ${d.row} carries another box’s code (sent from the new version?): #${d.b.seq} can’t be marked as sent.</div>`).join('') +\n",
+                    "the repeat's note")
+    html = sub_once(html, "dupes.map((d, i) => `<button type=\"button\" class=\"btn small primary\" data-adopt=\"${i}\">",
+                    "dupes.map((d, i) => d.foreign ? '' : `<button type=\"button\" class=\"btn small primary\" data-adopt=\"${i}\">", "the mark as sent buttons")
+    html = sub_once(html, "const d = dupes[+btn.dataset.adopt]; if (!d) return;", "const d = dupes[+btn.dataset.adopt]; if (!d || d.foreign) return;", "mark as sent")
+    # Photos on their way into this phone (none of v39's busy flags shows them): Back waits for them (oldSaves, above).
+    html = sub_once(html, "$('#nativeCam').addEventListener('change', async e => {", "$('#nativeCam').addEventListener('change', oldSaving(async e => {", "phone camera photos")
+    html = sub_once(html, "  render();\n});\n\n/* ================= native Android app bridge", "  render();\n}));\n\n/* ================= native Android app bridge", "phone camera photos' end")
+    html = sub_once(html, "$('#pickAll').addEventListener('change', async e => {", "$('#pickAll').addEventListener('change', oldSaving(async e => {", "gallery photos")
+    html = sub_once(html, "  render();\n});\n\n/* ================= sorting into boxes", "  render();\n}));\n\n/* ================= sorting into boxes", "gallery photos' end")
+    html = sub_once(html, "  nativeQ = nativeQ.then(async () => {\n    try {\n      const r = await fetch(url, { cache: 'no-store' });",
+                    "  oldSaves++;\n  nativeQ = nativeQ.then(async () => {\n    try {\n      const r = await fetch(url, { cache: 'no-store' });", "app camera photos")
+    html = sub_once(html, "    } catch (e) { notice('A photo from the camera couldn’t be saved. Take it again.', true); }\n  });",
+                    "    } catch (e) { notice('A photo from the camera couldn’t be saved. Take it again.', true); } finally { oldSaves--; }\n  });", "app camera photos' end")
     if a.test:
         html = sub_once(html, "<title>700 Islands Intake", "<title>TEST · OLD v39 · 700 Islands Intake", "title")
         html = sub_once(html, 'name="theme-color" content="#15191B"', 'name="theme-color" content="#8A1C17"', "theme colour")
