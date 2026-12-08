@@ -40,7 +40,8 @@ const NAME = 'v40_loop_refusal_unseen';
     if (claim.length !== 1 || s.state !== 'gone' || sh.id(to)) throw new Error('setup: the claim was not refused: ' + JSON.stringify({ claims: claim.length, state: s.state, code: sh.id(to) }));
     const v = await t.page.evaluate(() => {
       const top = document.querySelector('.top').getBoundingClientRect().bottom, bottom = document.querySelector('.bar').getBoundingClientRect().top;
-      const say = 'changed in the sheet since it was shown', seen = [...document.querySelectorAll('body *')].filter(e => !e.children.length || e.id === 'notice').filter(e => e.textContent.includes(say)).some(e => { const b = e.getBoundingClientRect(); return b.height > 0 && b.top >= top - 0.5 && b.bottom <= bottom + 0.5; });
+      // (the flag rides in the sticky header since Dec 8 2026 (owner): in it, the screen counts from its top)
+      const say = 'changed in the sheet since it was shown', seen = [...document.querySelectorAll('body *')].filter(e => !e.children.length || e.id === 'notice').filter(e => e.textContent.includes(say)).some(e => { const b = e.getBoundingClientRect(); return b.height > 0 && b.top >= (e.closest('.top') ? 0 : top) - 0.5 && b.bottom <= bottom + 0.5; });
       const n = document.querySelector('#notice').getBoundingClientRect();
       return { seen, text: document.querySelector('#notice').textContent.replace(/Dismiss$/, ''), y: Math.round(n.top), top: Math.round(top), bottom: Math.round(bottom), scrollY: Math.round(scrollY) };
     });

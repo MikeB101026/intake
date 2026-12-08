@@ -48,10 +48,21 @@ button{cursor:pointer}
 .pace-1 span{white-space:nowrap}
 .pace-1 b{font:700 23px/1 var(--f-display);letter-spacing:.01em;color:var(--ink);margin-right:1px}
 .pace-2{display:block;margin-top:2px;font-size:12px;line-height:1.2;color:var(--muted)}
-.notice{margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--info-bg);color:var(--info-ink);font-size:15px}
+.notice{padding:10px 12px;border-radius:8px;background:var(--info-bg);color:var(--info-ink);font-size:15px;overflow-wrap:anywhere}
 .notice.bad{background:var(--bad-bg);color:var(--bad-ink)}
-.notice.action-notice{position:fixed;z-index:7;left:16px;right:16px;bottom:calc(var(--bar-gap,0px) + 8px);max-width:728px;max-height:max(64px,calc(100dvh - var(--bar-gap,0px) - 160px));margin:0 auto;overflow:auto}
 .notice button{margin-left:8px;border:0;background:none;text-decoration:underline;color:inherit;padding:0}
+/* The flag (owner, Dec 8 2026): the messages ride in the sticky header, so they follow the worker down the list. At most
+   about a third of the screen (it scrolls inside); its head strip stays at its top. */
+.flag{flex:0 0 100%;min-width:0;max-height:35vh;max-height:35dvh;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:4px}
+.flag-head{position:sticky;top:0;z-index:1;display:flex;gap:6px;background:var(--bg)}
+#flagToggle{flex:1;min-width:0;min-height:44px;display:flex;justify-content:space-between;align-items:center;gap:8px;border:0;border-radius:8px;background:var(--bad-ink);color:var(--bad-bg);padding:6px 12px;font:700 16px/1.1 var(--f-display);letter-spacing:.05em;text-transform:uppercase;text-align:left}
+#flagToggle span{flex:none;font-size:14px}
+#flagClear{flex:none;min-height:44px;border:1px solid var(--bad-ink);border-radius:8px;background:var(--bad-bg);color:var(--bad-ink);padding:6px 10px;font-size:14px;font-weight:600}
+.flag-old{display:flex;flex-direction:column;gap:4px}
+.flag-row{display:flex;align-items:flex-start;gap:6px;padding:8px 0 8px 12px;border-radius:8px;background:var(--bad-bg);color:var(--bad-ink);font-size:14px}
+.flag-row span{flex:1;min-width:0;overflow-wrap:anywhere;align-self:center}
+.flag-row button{flex:none;min-width:44px;min-height:44px;margin:-8px 0;border:0;background:none;color:inherit;font-size:18px;font-weight:700}
+.flag.shut #notice.bad,.flag.shut #flagOld,.flag.shut #flagClear{display:none}   /* folded: the head strip only (an info message stays) */
 .link-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding:12px;border-radius:8px;background:var(--bad-bg);color:var(--bad-ink);font-size:16px;font-weight:600}
 .link-bar[hidden]{display:none}
 .start{margin-top:14px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
@@ -296,8 +307,12 @@ button{cursor:pointer}
     <div class="today" id="todayChip">—</div>
     <button class="gear" id="gearBtn" type="button" aria-label="Settings">Settings</button>
     <button class="pace" id="paceBtn" type="button" aria-haspopup="dialog" aria-label="My work today"><span class="pace-1" id="paceL1"><span><b>—</b> ENTRIES</span></span><span class="pace-2" id="paceL2">today · this device</span></button>
+    <div class="flag" id="flag" hidden>
+      <div class="flag-head" id="flagHead" hidden><button type="button" id="flagToggle" aria-expanded="true" aria-controls="notice flagOld"></button><button type="button" id="flagClear">Clear all</button></div>
+      <div id="notice" class="notice" hidden></div>
+      <div id="flagOld" class="flag-old"></div>
+    </div>
   </header>
-  <div id="notice" class="notice" hidden></div>
   <div class="link-bar" id="linkBar" hidden><span id="linkBarMsg"></span><button class="btn primary" id="linkBarBtn" type="button">Link this device</button></div>
 
   <section class="start">
@@ -2425,7 +2440,7 @@ async function loadWatchNow() {
   S.watch = parseWatch(j.names);
   ls.set(watchKey(), JSON.stringify(j.names || [])); keptFor = null;   // kept for when it can't load (keptWatch)
   S.watchFailed = false;
-  if ($('#notice').textContent.startsWith('Watch list not loaded.')) notice(null);
+  unnotice('Watch list not loaded.');
   render(); autoSend(); return true;
   } catch (e) { S.watch = null; S.watchFailed = true; watchWait(); render(); return false; }
 }
@@ -3853,13 +3868,48 @@ async function undoUpdate(id) {
 }
 
 /* ================= rendering ================= */
+/* The flag (owner, Dec 8 2026: "instead of messages in red at the top… a flag that follows the user… also make it
+   collapsible"): #notice and the red messages kept under it sit in the sticky header, so they stay on screen down the
+   list. A red one is kept (newest first; the same words again only move it up) until its Dismiss / ✕ or Clear all.
+   #notice shows the newest: an info or ✓ message while one is up (a new one replaces it, as before), else the newest
+   red one; the other red ones are the rows below it. Hide ▲ folds the red ones into the head strip (#notice stays
+   unhidden), and a new red one opens it again. notice(null) / Dismiss: what #notice shows goes (a red one leaves the
+   list), and the next red one shows. action (an answer to a tap): shown there too — the flag is on screen already. */
+const FLAG = { errs: [], info: null, shut: false };
 function notice(msg, bad, action) {
-  const n = $('#notice');
-  if (!msg) { n.hidden = true; return; }
-  n.className = 'notice' + (bad ? ' bad' : '') + (action ? ' action-notice' : ''); n.textContent = msg;
-  const x = document.createElement('button'); x.type = 'button'; x.textContent = 'Dismiss'; x.onclick = () => notice(null); n.append(x);
-  n.hidden = false;
+  if (!msg) { if (FLAG.info) FLAG.info = null; else FLAG.errs.shift(); }
+  else if (!bad) FLAG.info = { msg, action };
+  else { FLAG.info = null; FLAG.errs = [{ msg, action }, ...FLAG.errs.filter(e => e.msg !== msg)].slice(0, 20); FLAG.shut = false; }
+  drawFlag();
+  if (msg) $('#flag').scrollTop = 0;                  // the newest is at its top
 }
+// A kept message goes by its first words, wherever it is in the list (e.g. "Watch list not loaded." once it loads).
+function unnotice(start) {
+  FLAG.errs = FLAG.errs.filter(e => !e.msg.startsWith(start));
+  if (FLAG.info && FLAG.info.msg.startsWith(start)) FLAG.info = null;
+  drawFlag();
+}
+function drawFlag() {
+  const n = $('#notice'), E = FLAG.errs, top = FLAG.info || E[0], old = FLAG.info ? E : E.slice(1), k = E.length, shut = FLAG.shut && k > 0;
+  if (top) {
+    n.className = 'notice' + (FLAG.info ? '' : ' bad') + (top.action ? ' action-notice' : ''); n.textContent = top.msg;
+    const x = document.createElement('button'); x.type = 'button'; x.textContent = 'Dismiss'; x.onclick = () => notice(null); n.append(x);
+  }
+  n.hidden = !top;
+  $('#flagOld').replaceChildren(...old.map(e => {
+    const r = document.createElement('div'), s = document.createElement('span'), x = document.createElement('button');
+    r.className = 'flag-row'; s.textContent = e.msg; x.type = 'button'; x.textContent = '✕'; x.setAttribute('aria-label', 'Remove this message');
+    x.onclick = () => { FLAG.errs = FLAG.errs.filter(o => o !== e); drawFlag(); };
+    r.append(s, x); return r;
+  }));
+  $('#flagOld').hidden = !old.length;
+  const t = $('#flagToggle');
+  t.innerHTML = `<b>⚠ ${k} ERROR${k === 1 ? '' : 'S'}${shut ? ' — tap to see' : ''}</b><span>${shut ? 'Show ▼' : 'Hide ▲'}</span>`;
+  t.setAttribute('aria-expanded', String(!shut));
+  $('#flagHead').hidden = !k; $('#flag').classList.toggle('shut', shut); $('#flag').hidden = !top;
+}
+$('#flagToggle').onclick = () => { FLAG.shut = !FLAG.shut; drawFlag(); };
+$('#flagClear').onclick = () => { FLAG.errs = []; drawFlag(); };
 function revealControl(selector) {
   requestAnimationFrame(() => {
     const el = $(selector); if (!el) return;
