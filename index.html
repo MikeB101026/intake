@@ -5025,7 +5025,7 @@ $('#apMinus').addEventListener('click', () => apSet(S.autoPrintN - 1));
 $('#apPlus').addEventListener('click', () => apSet(S.autoPrintN + 1));
 // Error flag off (Settings → FEATURES): the message box as before it — the newest message only, a new one takes its
 // place, Dismiss leaves none; under the header, not following down the list (flagFeature). Around notice, not in it.
-{ const flagNotice = notice; notice = (msg, bad, action) => { if (!S.errFlag) { FLAG.errs = []; FLAG.info = null; FLAG.shut = false; } return flagNotice(msg, bad, action); }; }
+{ const flagNotice = notice; notice = (msg, bad, action, o) => { if (!S.errFlag) { FLAG.errs = []; FLAG.info = null; FLAG.shut = false; } return flagNotice(msg, bad, action, o); }; }
 function flagFeature() {
   document.body.classList.toggle('flag-off', !S.errFlag);
   if (S.errFlag) $('#paceBtn').after($('#flag')); else $('.top').after($('#flag'));
