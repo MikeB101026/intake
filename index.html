@@ -4218,7 +4218,8 @@ function renderList() {
 }
 /* This phone's boxes with photos that aren't in the sheet, on days other than the one on screen (not the one still being
    shot), and cards of those days changed but not updated in the sheet (the day moved on at midnight before Update):
-   the latest such day, how many boxes (n) and changed cards (c) it has. */
+   the latest such day, how many boxes (n), changed cards (c), boxes to check (checks) and holds not in the sheet (holds)
+   it has. */
 function leftElsewhere() {
   const by = new Map(), add = (d, k) => { const x = by.get(d) || { n: 0, c: 0, checks: 0, holds: 0 }; x[k]++; by.set(d, x); };
   const hw = new Set(holdsWaiting().map(b => b.id));    // (holds not in the sheet: counted when nothing above counts the box)
@@ -4232,7 +4233,11 @@ function leftElsewhere() {
     else if (hw.has(b.id)) add(b.day, 'holds');
   }
   const day = [...by.keys()].sort().pop();
-  return day ? Object.assign({ day }, by.get(day)) : null;
+  if (!day) return null;
+  // Holds not in the sheet on earlier days than that one are named too: a held row that isn't red in the sheet is never
+  // hidden behind a newer day (oldHolds, the latest of their days).
+  const old = allBoxes().filter(b => hw.has(b.id) && b.day !== S.day && b.day !== day && b.id !== S.current), oldDays = [...new Set(old.map(b => b.day))].sort();
+  return Object.assign({ day, oldHolds: old.length, oldDay: oldDays.length === 1 ? oldDays[0] : '' }, by.get(day));
 }
 function renderBar() {
   const n = sendable().length, d = dirtyBoxes().length, u = unlinked().length, c = allBoxes().filter(b => b.day === S.day && needsCheck(b)).length, btn = $('#sendBtn');
@@ -4248,12 +4253,13 @@ function renderBar() {
   const away = S.busy || n || d || c || hn ? null : leftElsewhere();
   const mode = S.busy ? '' : (n ? 'send' : (d ? 'update' : (c ? 'check' : (hn ? 'holds' : (away ? '' : (u ? 'photos' : ''))))));
   const waitV11 = !mode && !away && !S.busy && !idMode() && !!S.cfg.url && allBoxes().some(b => b.day === S.day && b.sheetRow && waits(b));   // WAIT: nothing to tap
-  const when = away && (away.day.slice(0, 4) === TODAY().slice(0, 4) ? capsDate(away.day).slice(0, -5) : capsDate(away.day));
+  const whenOf = x => x.slice(0, 4) === TODAY().slice(0, 4) ? capsDate(x).slice(0, -5) : capsDate(x), when = away && whenOf(away.day);
   const other = away && (away.n ? `${away.n} box${away.n === 1 ? '' : 'es'} of ${when} not in the sheet${away.c ? `, ${away.c} changed` : ''}` : away.c ? `${away.c} changed row${away.c === 1 ? '' : 's'} of ${when} not updated` : '');
   const otherChecks = away && away.checks ? `${other ? `, ${away.checks} more` : `${away.checks} box${away.checks === 1 ? '' : 'es'} of ${when}`} need${away.checks === 1 ? 's' : ''} checking` : '';
   const otherHolds = away && away.holds ? `${other || otherChecks ? ', ' : ''}${away.holds} hold${away.holds === 1 ? '' : 's'}${other || otherChecks ? '' : ` of ${when}`} not in the sheet yet` : '';
+  const oh = away && away.oldHolds, oldHolds = oh ? `, ${oh} hold${oh === 1 ? '' : 's'} of ${away.oldDay ? whenOf(away.oldDay) : 'earlier days'} not in the sheet yet` : '';
   btn.textContent = S.busy ? `Sending ${S.sending.size || ''}…`.replace('  ', ' ')
-    : away ? `${other}${otherChecks}${otherHolds}`
+    : away ? `${other}${otherChecks}${otherHolds}${oldHolds}`
     : ({ send: `Send ${n} to sheet`, update: `Update ${d} changed row${d === 1 ? '' : 's'}`, check: `${c} box${c === 1 ? '' : 'es'} need${c === 1 ? 's' : ''} checking — tap to see them`,
       holds: `${hn} hold${hn === 1 ? '' : 's'} not in the sheet yet — tap to see`, photos: `Save photos for ${u} row${u === 1 ? '' : 's'}` }[mode]
       || (waitV11 ? WAIT_TEXT : sentToday ? '✓ All sent' : 'Nothing ready to send'));
