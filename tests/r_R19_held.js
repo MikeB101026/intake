@@ -43,9 +43,10 @@ const appendsSince = (t, n) => t.calls.slice(n).filter(c => c.op === 'append').l
     if (G.rowsWith(ctl, 'TBA555555555555').length !== 1) fail('box 2 with its fixed tracking not sent by itself');
     if (appendsSince(t, c1) !== 1) fail(`${appendsSince(t, c1)} sends after the fix (box 1 checked again?)`);
     if (G.rowsWith(ctl, 'TBA111111111111').length !== 1) fail('box 1 written');
-    // the operator opens 25 NOV and taps Send on box 1: it is checked again (the repeat bar), and the hold is lifted
-    await t.page.click('#sendBtn'); await L.waitIdle(t, 20000);
-    if (await t.ev('S.day') !== '2026-11-25') fail('the bottom button didn\'t open 25 NOV');
+    // the operator opens 25 NOV (day list: the bar's note can't be tapped since Dec 8 2026) and taps Send on box 1: it is
+    // checked again (the repeat bar), and the hold is lifted
+    await t.page.selectOption('#daySel', '2026-11-25'); await L.waitIdle(t, 20000);
+    if (await t.ev('S.day') !== '2026-11-25') fail('the day list didn\'t open 25 NOV');
     await t.page.click('#sendBtn'); await t.page.waitForTimeout(300); await L.waitIdle(t, 20000);
     const bar = await t.ev('document.querySelector("#plan").hidden ? "" : document.querySelector("#plan").textContent');
     if (!/row 99/.test(bar)) fail('no repeat bar after the tap: ' + bar + ' / ' + await G.noticeText(t));
