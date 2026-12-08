@@ -251,8 +251,9 @@ button{cursor:pointer}
 .pp-range{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:500}
 .pp-range[hidden]{display:none}
 .pp-range input{font:700 22px/1 var(--f-mono);width:3ch;text-align:center;border:1px solid var(--line);border-radius:8px;padding:6px 2px;background:var(--bg);color:var(--ink);-moz-appearance:textfield;appearance:textfield}
-.pp .check{display:flex;flex-direction:row;align-items:center;gap:8px;font-weight:500}
+.pp .check,.pp .pp-set{display:flex;flex-direction:row;align-items:center;gap:8px;font-weight:500}
 .pp .row-actions .btn{flex:1}
+#ppGo{flex:2}   /* "Print 1 / 12 … 12 / 12 · 3 of each (36 labels)" fits a phone in two lines */
 .pace-in{max-height:85vh}
 .pw{display:flex;flex-direction:column;gap:8px;font-size:16px;line-height:1.35;overflow:auto;min-height:0}
 .pw-n{font:700 22px/1 var(--f-display);letter-spacing:.03em;text-transform:uppercase}
@@ -420,6 +421,7 @@ button{cursor:pointer}
     <div class="muted" id="ppName"></div>
     <div class="pp-count"><button type="button" class="btn pp-step" id="ppMinus" aria-label="One label fewer">−</button><input id="ppN" type="number" inputmode="numeric" min="1" max="99" value="1" aria-label="How many labels (tap to type)"><button type="button" class="btn pp-step" id="ppPlus" aria-label="One label more">+</button></div>
     <label class="check"><input type="checkbox" id="ppNumber"> Number them (1 / 3, 2 / 3, 3 / 3) instead of printing the same label</label>
+    <div class="pp-set" id="ppEachRow" hidden><span>Labels of each number</span><button type="button" class="btn small pp-step-s" id="ppEachMinus" aria-label="One label fewer of each number">−</button><b id="ppEach">1</b><button type="button" class="btn small pp-step-s" id="ppEachPlus" aria-label="One label more of each number">+</button></div>
     <div class="pp-range" id="ppRange" hidden>Print only <input id="ppFrom" type="number" inputmode="numeric" min="1" aria-label="First label"> to <input id="ppTo" type="number" inputmode="numeric" min="1" aria-label="Last label"> <span id="ppOf"></span></div>
     <div class="row-actions"><button type="button" class="btn primary" id="ppGo">Print 1 label</button><button type="button" class="btn" id="ppCancel">Cancel</button></div>
   </div>
@@ -3306,11 +3308,13 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.holdFor)
 /* Every box's label says 1 / 1 (operator's rule: one box = one piece). A "2 OF 2" printed on the carrier's
    label does NOT carry over; numbered labels (1 / N … N / N) only come from "Number them" in the print pop-up. */
 function pieceOf() { return '1 / 1'; }
-const PRINT_MAX = 99;
+const PRINT_MAX = 99, PRINT_EACH = 5;           // (5: the most copies the backend takes in one job)
 /* n labels → backend jobs: the same label in batches of up to 5 copies, or one job per numbered label
-   (from / n … to / n; normally 1 / n … n / n, or just some of them, e.g. 13 / 28 … 28 / 28 or only 7 / 28). */
-function printJobs(b, n, numbered, from = 1, to = n) {
-  if (numbered && n > 1) return Array.from({ length: to - from + 1 }, (_, i) => ({ piece: `${from + i} / ${n}`, copies: 1 }));
+   (from / n … to / n; normally 1 / n … n / n, or just some of them, e.g. 13 / 28 … 28 / 28 or only 7 / 28).
+   each: labels of each number (owner, Dec 8 2026: a box that needs 2, 3… labels gets 1 / 12 ×3, 2 / 12 ×3 …) — the
+   copies of that number's job, so the helper prints them together and the set stays in order. */
+function printJobs(b, n, numbered, from = 1, to = n, each = 1) {
+  if (numbered && n > 1) return Array.from({ length: to - from + 1 }, (_, i) => ({ piece: `${from + i} / ${n}`, copies: each }));
   const piece = pieceOf(b), jobs = [];
   for (let left = n; left > 0; left -= 5) jobs.push({ piece, copies: Math.min(5, left) });
   return jobs;
@@ -3321,20 +3325,22 @@ const PRINT_LEFT = new Map();
 const pieceList = js => { const ns = js.map(x => parseInt(x.piece, 10)).sort((a, c) => a - c), out = [];
   for (const x of ns) { const last = out[out.length - 1]; if (last && x === last[1] + 1) last[1] = x; else out.push([x, x]); }
   return out.map(([a, c]) => a === c ? String(a) : `${a}–${c}`).join(', '); };
-async function printLabel(b, auto, n, numbered, from, to) {
+const labelsIn = js => js.reduce((s, x) => s + x.copies, 0);
+async function printLabel(b, auto, n, numbered, from, to, each) {
   const name = caps(b.row.customer);
   n = Math.min(PRINT_MAX, Math.max(1, parseInt(n, 10) || 1));
   from = Math.min(n, Math.max(1, parseInt(from, 10) || 1));
   to = Math.min(n, Math.max(from, parseInt(to, 10) || n));
+  each = numbered && n > 1 ? Math.min(PRINT_EACH, Math.max(1, parseInt(each, 10) || 1)) : 1;
   if (!name || S.printing.has(b.id)) return;
   S.printing.add(b.id); render();
-  const key = [name, n, !!(numbered && n > 1), from, to].join('|'), left = PRINT_LEFT.get(b.id);
-  const all = printJobs(b, n, numbered, from, to), again = !!left && left.key === key && Date.now() - left.at < 6 * 3600000;
+  const key = [name, n, !!(numbered && n > 1), from, to, each].join('|'), left = PRINT_LEFT.get(b.id);
+  const all = printJobs(b, n, numbered, from, to, each), again = !!left && left.key === key && Date.now() - left.at < 6 * 3600000;
   const jobs = again ? left.jobs : all, went = [];
   PRINT_LEFT.delete(b.id);
   try {
     let j = null, k = 0, next = 0, stop = null, dropped = false;
-    if (again) notice(`Sending the ${jobs.reduce((s, x) => s + x.copies, 0)} label${jobs.length === 1 && jobs[0].copies === 1 ? '' : 's'} that didn’t go before…`);
+    if (again) notice(`Sending the ${labelsIn(jobs)} label${jobs.length === 1 && jobs[0].copies === 1 ? '' : 's'} that didn’t go before…`);
     /* 4 at a time (one by one took ~1.5 s per label); the laptop helper puts them back in order and prints
        the whole set as one job. The first failure stops the others from taking more, and the print counts as done only
        when every request on its way has answered (until then the Print buttons stay off). */
@@ -3346,7 +3352,7 @@ async function printLabel(b, auto, n, numbered, from, to) {
           if (r.error || !r.ok) throw new Error(r.error || 'The backend didn’t take the label.');
           j = r; went.push(job);
           if (r.waiting > (r.max || 100)) dropped = true;        // backend v10: past 100 the oldest waiting labels are cut
-          if (jobs.length > 3 && !stop) notice(`Sending labels to the printer… ${++k} of ${jobs.length}`);
+          if (jobs.length > 3 && !stop) notice(`Sending labels to the printer… ${k += each > 1 ? job.copies : 1} of ${each > 1 ? labelsIn(jobs) : jobs.length}`);
         } catch (e) { stop = stop || e; }
       }
     };
@@ -3356,18 +3362,20 @@ async function printLabel(b, auto, n, numbered, from, to) {
       if (went.length || again) PRINT_LEFT.set(b.id, { key, jobs: miss, at: Date.now() });
       throw Object.assign(stop, { went, miss });
     }
-    const part = numbered && n > 1 && (from > 1 || to < n);
-    const what = again ? `The rest of the labels for ${name}` : part ? (from === to ? `Label ${from} / ${n} for ${name}` : `Labels ${from} – ${to} of ${n} for ${name}`)
+    const part = numbered && n > 1 && (from > 1 || to < n), of = each > 1 ? ` (${each} of each)` : '';
+    const what = again ? `The rest of the labels for ${name}${of}`
+      : each > 1 ? `${labelsIn(jobs)} labels for ${name} (${from === to ? `${from} / ${n}` : `${from} / ${n} … ${to} / ${n}, ${each} of each`})`
+      : part ? (from === to ? `Label ${from} / ${n} for ${name}` : `Labels ${from} – ${to} of ${n} for ${name}`)
       : n === 1 ? `Label for ${name}` : `${n} labels for ${name}`;
-    n = jobs.reduce((s, x) => s + x.copies, 0);
+    n = labelsIn(jobs);
     if (dropped) notice(`${what}: the backend’s label queue is full (over 100 waiting), so the OLDEST waiting labels were dropped. Start the label printer on the laptop, then print again any label that doesn’t come out.`, true);
     else if (!j.printerOnline) notice(`${what} ${n === 1 ? 'is' : 'are'} waiting — the label printer on the laptop isn’t running. ${n === 1 ? 'It prints' : 'They print'} as soon as it starts.`, true);
     else if (!auto) notice(`${what} sent to the printer.`);              // automatic prints stay quiet when all is well
   } catch (e) {
     const why = /Unknown request/.test(e.message) ? 'The backend needs the printing update (v5) first.' : e.message;
     if (e.went && e.went.length) {
-      const num = numbered && n > 1, cnt = js => js.reduce((s, x) => s + x.copies, 0);
-      notice(`Only some labels for ${name} went to the printer (${num ? pieceList(e.went) + ' of ' + n : cnt(e.went) + ' of ' + cnt(jobs)}). ${num ? 'Not sent: ' + pieceList(e.miss) : cnt(e.miss) + ' not sent'} — ${why} Tap the same Print again to send only ${cnt(e.miss) === 1 ? 'that one' : 'those'}.`, true);
+      const num = numbered && n > 1, cnt = labelsIn;
+      notice(`Only some labels for ${name} went to the printer (${num ? pieceList(e.went) + ' of ' + n + (each > 1 ? `, ${each} of each` : '') : cnt(e.went) + ' of ' + cnt(jobs)}). ${num ? 'Not sent: ' + pieceList(e.miss) : cnt(e.miss) + ' not sent'} — ${why} Tap the same Print again to send only ${cnt(e.miss) === 1 ? 'that one' : 'those'}.`, true);
     } else notice(/Unknown request/.test(e.message) ? why : `Label didn’t go to the printer: ${why}`, true);
   } finally { S.printing.delete(b.id); render(); }
 }
@@ -3721,30 +3729,35 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { sy
 function openPrintPrompt(b, numbered) {
   if (!caps(b.row.customer) || S.printing.has(b.id)) return;
   const n = numbered ? Math.min(PRINT_MAX, Math.max(2, +b.lastPrintTotal || 2)) : 1;
-  S.pp = { id: b.id, n, box: b, from: 1, to: n };
+  S.pp = { id: b.id, n, box: b, from: 1, to: n, each: Math.min(PRINT_EACH, Math.max(1, +b.lastPrintEach || 1)) };
   $('#ppName').textContent = numbered ? `${caps(b.row.customer)} · numbered 1 / N … N / N — how many?` : `${caps(b.row.customer)} · ${pieceOf(b)}`;
   $('#ppNumber').checked = !!numbered;
   ppShow(); $('#printPrompt').hidden = false;
   if (numbered) { $('#ppN').focus(); $('#ppN').select(); } else $('#ppPlus').focus();
 }
 /* How many (+ / − or type it, up to 99); "Number them" prints 1 / N … N / N, and "Print only _ to _" picks
-   some of them (a missing or spoiled label: e.g. only 7 / 28). */
+   some of them (a missing or spoiled label: e.g. only 7 / 28). "Labels of each number" (1–5, owner, Dec 8 2026: boxes
+   that need 2, 3… labels each) prints 1 / N ×K, 2 / N ×K …; the box keeps it for its next numbered print. */
 function ppShow(typing) {
   const p = S.pp, n = p.n, numbered = n > 1 && $('#ppNumber').checked;
   if (!typing) $('#ppN').value = String(n);
   $('#ppMinus').disabled = n <= 1; $('#ppPlus').disabled = n >= PRINT_MAX;
   $('#ppNumber').disabled = n <= 1;
-  $('#ppRange').hidden = !numbered;
+  $('#ppRange').hidden = $('#ppEachRow').hidden = !numbered;
+  $('#ppEach').textContent = String(p.each); $('#ppEachMinus').disabled = p.each <= 1; $('#ppEachPlus').disabled = p.each >= PRINT_EACH;
   $('#ppFrom').value = String(p.from); $('#ppTo').value = String(p.to); $('#ppFrom').max = $('#ppTo').max = String(n);
   $('#ppOf').textContent = `of ${n}`;
-  const k = p.to - p.from + 1;
+  const k = p.to - p.from + 1, e = p.each;
   $('#ppGo').textContent = !numbered ? `Print ${n} label${n === 1 ? '' : 's'}`
-    : k === n ? `Print 1 / ${n} … ${n} / ${n}` : k === 1 ? `Print ${p.from} / ${n}` : `Print ${p.from} / ${n} … ${p.to} / ${n}`;
+    : (k === n ? `Print 1 / ${n} … ${n} / ${n}` : k === 1 ? `Print ${p.from} / ${n}` : `Print ${p.from} / ${n} … ${p.to} / ${n}`)
+      + (e === 1 ? '' : k === 1 ? ` · ${e} labels` : ` · ${e} of each (${k * e} labels)`);
 }
 function ppCount(n, typing) { if (!S.pp) return; S.pp.n = Math.min(PRINT_MAX, Math.max(1, n)); S.pp.from = 1; S.pp.to = S.pp.n; ppShow(typing); }
 function ppClose() { $('#printPrompt').hidden = true; S.pp = null; }
 $('#ppMinus').addEventListener('click', () => { if (S.pp) ppCount(S.pp.n - 1); });
 $('#ppPlus').addEventListener('click', () => { if (S.pp) ppCount(S.pp.n + 1); });
+$('#ppEachMinus').addEventListener('click', () => { if (S.pp) { S.pp.each = Math.max(1, S.pp.each - 1); ppShow(); } });
+$('#ppEachPlus').addEventListener('click', () => { if (S.pp) { S.pp.each = Math.min(PRINT_EACH, S.pp.each + 1); ppShow(); } });
 $('#ppN').addEventListener('input', e => { const v = parseInt(e.target.value, 10); if (v >= 1) ppCount(v, v <= PRINT_MAX); });
 $('#ppN').addEventListener('change', () => { if (S.pp) ppShow(); });
 $('#ppN').addEventListener('focus', e => e.target.select());
@@ -3765,9 +3778,9 @@ $('#printPrompt').addEventListener('click', e => { if (e.target === e.currentTar
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.pp) ppClose(); });
 $('#ppGo').addEventListener('click', async () => {
   if (!S.pp) return;
-  const b = S.pp.box, n = S.pp.n, numbered = $('#ppNumber').checked, { from, to } = S.pp;
+  const b = S.pp.box, n = S.pp.n, numbered = $('#ppNumber').checked, { from, to, each } = S.pp;
   ppClose();
-  if (b) { if (numbered && n > 1) await patchBox(b.id, x => { x.lastPrintTotal = n; }); printLabel(b, false, n, numbered, from, to); }
+  if (b) { if (numbered && n > 1) await patchBox(b.id, x => { x.lastPrintTotal = n; x.lastPrintEach = each; }); printLabel(b, false, n, numbered, from, to, each); }
 });
 const unlinked = () => allBoxes().filter(b => b.sheetRow && !b.photosLinked && (b.photos.length || linkEdits(b)) && canWrite(b) && !LINK.q.includes(b.id) && S.linking !== b.id);
 /* Update sheet row (and Undo): by the box's code, never its row number. Its row is located first (exactly one filled
