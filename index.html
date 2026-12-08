@@ -52,15 +52,16 @@ button{cursor:pointer}
 .notice.bad{background:var(--bad-bg);color:var(--bad-ink)}
 .notice button{margin-left:8px;border:0;background:none;text-decoration:underline;color:inherit;padding:0}
 /* The flag (owner, Dec 8 2026): the messages ride in the sticky header, so they follow the worker down the list. At most
-   about a third of the screen (it scrolls inside); its head strip stays at its top. */
-.flag{flex:0 0 100%;min-width:0;max-height:35vh;max-height:35dvh;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:4px}
+   about 30% of the screen (it scrolls inside); its head strip stays at its top. */
+.flag{flex:0 0 100%;min-width:0;max-height:30vh;max-height:30dvh;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:4px}
 .flag-head{position:sticky;top:0;z-index:1;display:flex;gap:6px;background:var(--bg)}
 #flagToggle{flex:1;min-width:0;min-height:44px;display:flex;justify-content:space-between;align-items:center;gap:8px;border:0;border-radius:8px;background:var(--bad-ink);color:var(--bad-bg);padding:6px 12px;font:700 16px/1.1 var(--f-display);letter-spacing:.05em;text-transform:uppercase;text-align:left}
 #flagToggle span{flex:none;font-size:14px}
 #flagClear{flex:none;min-height:44px;border:1px solid var(--bad-ink);border-radius:8px;background:var(--bad-bg);color:var(--bad-ink);padding:6px 10px;font-size:14px;font-weight:600}
 .flag-old{display:flex;flex-direction:column;gap:4px}
 .flag-row{display:flex;align-items:flex-start;gap:6px;padding:8px 0 8px 12px;border-radius:8px;background:var(--bad-bg);color:var(--bad-ink);font-size:14px}
-.flag-row span{flex:1;min-width:0;overflow-wrap:anywhere;align-self:center}
+.flag-row span{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;align-self:center;cursor:pointer}   /* older ones: one line each */
+.flag-row.full span{white-space:normal;overflow-wrap:anywhere}   /* (tapped: all of it) */
 .flag-row button{flex:none;min-width:44px;min-height:44px;margin:-8px 0;border:0;background:none;color:inherit;font-size:18px;font-weight:700}
 .flag.shut #notice.bad,.flag.shut #flagOld,.flag.shut #flagClear{display:none}   /* folded: the head strip only (an info message stays) */
 .link-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding:12px;border-radius:8px;background:var(--bad-bg);color:var(--bad-ink);font-size:16px;font-weight:600}
@@ -421,7 +422,7 @@ button{cursor:pointer}
     <div class="muted" id="ppName"></div>
     <div class="pp-count"><button type="button" class="btn pp-step" id="ppMinus" aria-label="One label fewer">−</button><input id="ppN" type="number" inputmode="numeric" min="1" max="99" value="1" aria-label="How many labels (tap to type)"><button type="button" class="btn pp-step" id="ppPlus" aria-label="One label more">+</button></div>
     <label class="check"><input type="checkbox" id="ppNumber"> Number them (1 / 3, 2 / 3, 3 / 3) instead of printing the same label</label>
-    <div class="pp-set" id="ppEachRow" hidden><span>Labels of each number</span><button type="button" class="btn small pp-step-s" id="ppEachMinus" aria-label="One label fewer of each number">−</button><b id="ppEach">1</b><button type="button" class="btn small pp-step-s" id="ppEachPlus" aria-label="One label more of each number">+</button></div>
+    <div class="pp-set" id="ppEachRow" hidden><span>Labels of each number (up to 5)</span><button type="button" class="btn small pp-step-s" id="ppEachMinus" aria-label="One label fewer of each number">−</button><b id="ppEach">1</b><button type="button" class="btn small pp-step-s" id="ppEachPlus" aria-label="One label more of each number">+</button></div>
     <div class="pp-range" id="ppRange" hidden>Print only <input id="ppFrom" type="number" inputmode="numeric" min="1" aria-label="First label"> to <input id="ppTo" type="number" inputmode="numeric" min="1" aria-label="Last label"> <span id="ppOf"></span></div>
     <div class="row-actions"><button type="button" class="btn primary" id="ppGo">Print 1 label</button><button type="button" class="btn" id="ppCancel">Cancel</button></div>
   </div>
@@ -1005,6 +1006,7 @@ async function api(op, payload, ms) {
 const NOT_LINKED = /^Wrong access code\.|no longer in the Script property LOGS/;
 const TAB_OPS = /^(ping|tabs|devices|dupes|append|update|photos|dayRows|photosId|updateId|claim|locate|hold)$/;
 function relinked() {
+  unnotice('link:');                                  // "Wrong access code.", "This device isn’t connected." (flagKey)
   for (const b of allBoxes().filter(x => !x.sheetRow && x.photos.length && x.id !== S.current && x.status === 'error' && NOT_LINKED.test(x.readError || '')).sort((a, c) => (a.createdAt || 0) - (c.createdAt || 0))) queueRead(b.id);
   // a box in the sheet: the read it is owed (readPending, see pump and readWaiting), refused meanwhile
   for (const b of allBoxes()) if (b.sheetRow && b.readPending && b.photos.length && NOT_LINKED.test(b.readError || '') && !(b.photosPurged && !b.readPending.careful)) queueRead(b.id, Object.assign({}, b.readPending));
@@ -1023,7 +1025,7 @@ async function post(url, body, ms) {
   const late = () => ac && ac.signal.aborted ? new Error('The backend took too long to answer. Try again.') : null;
   try {
     r = await fetch(url, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), signal: ac ? ac.signal : undefined });
-    netDown = false;
+    netDown = false; unnotice('net:');                // an answer: "No connection…" is over (flagKey)
   } catch (e) { clearTimeout(tm); if (!late()) netDown = true; throw late() || new Error('No connection to the backend. Check your signal and try again.'); }
   let j;
   try { j = await r.json(); } catch (e) { throw late() || new Error('The backend address doesn’t look right (Settings).'); }
@@ -1401,7 +1403,7 @@ function retireOld() {
   saveCurNote(); flushSort(b.id); queueRead(b.id);   // as "Finish this box", but nobody waits on this read: normal speed
   S.current = null; ls.set('curBox', ''); render(); camBoxLabel();
   const day = capsDate(b.day);
-  notice(`Box #${b.seq} of ${day} was left in progress. ${S.cfg.url && S.cfg.token ? 'It is being read now' : 'It is read once this device is linked'} — open ${day} in the day list, check it, then tap “Looks good” and Send. It goes in with that date.`, true);
+  notice(`Box #${b.seq} of ${day} was left in progress. ${S.cfg.url && S.cfg.token ? 'It is being read now' : 'It is read once this device is linked'} — open ${day} in the day list, check it, then tap “Looks good” and Send. It goes in with that date.`, true, false, { ids: [b.id] });
 }
 /* The day on screen follows the clock: past midnight an operator who was looking at today gets the new today (one who
    picked another day in the list stays there), never while typing on a card. Runs every minute, when the app comes back
@@ -1992,7 +1994,7 @@ function pump() {
         const nb = S.boxes.get(job.id), v = nb && viewStatus(nb);
         if (!nb || nb.sheetRow || v === 'check' || v === 'error') {
           S.sendAfter.delete(job.id);
-          if (nb && !nb.sheetRow) notice(`Box #${nb.seq} needs a check before it can go in.`, true);
+          if (nb && !nb.sheetRow) notice(`Box #${nb.seq} needs a check before it can go in.`, true, false, { ids: [nb.id] });
         }
       }
       render(); readProg(); pump(); autoSend();
@@ -2513,7 +2515,7 @@ async function planSend(only, auto) {
       }
       S.sending.delete(b.id); list = list.filter(x => x.id !== b.id);
       await patchBox(b.id, x => { x.mayBeIn = where; if (auto) x.heldTrk = alnum(x.row.tracking); });   // its card offers "Already in the sheet: attach…"
-      if (auto) { S.held.add(b.id); notice(`Box #${b.seq} may already be in the sheet. ${where} Then tap Send.`, true); }
+      if (auto) { S.held.add(b.id); notice(`Box #${b.seq} may already be in the sheet. ${where} Then tap Send.`, true, false, { ids: [b.id] }); }
     }
     if (!list.length) { S.busy = false; barMsg(''); render(); autoSend(); return; }
     let hits, dupeInfo = null, responseTab = null;
@@ -2535,7 +2537,7 @@ async function planSend(only, auto) {
     for (const d of dupes) { S.sending.delete(d.b.id); HOLD_SEND.delete(d.b.id); }   // (held: a repeat is the operator's, never sent again by itself)
     if (auto) {                                       // automatic sending never decides about repeats: hold it for the operator
       // The hold is kept on the box while its tracking stays the same, so a later start doesn't check it again (autoSend).
-      for (const d of dupes) { S.held.add(d.b.id); await patchBox(d.b.id, x => { x.heldTrk = alnum(x.row.tracking); }); notice(`Box #${d.b.seq}: tracking ${d.b.row.tracking} is already in the sheet at row ${d.row}. Check it, then tap Send.`, true); }
+      for (const d of dupes) { S.held.add(d.b.id); await patchBox(d.b.id, x => { x.heldTrk = alnum(x.row.tracking); }); notice(`Box #${d.b.seq}: tracking ${d.b.row.tracking} is already in the sheet at row ${d.row}. Check it, then tap Send.`, true, false, { ids: [d.b.id] }); }
       const rest = list.filter(b => !hits[b.row.tracking]);
       if (rest.length) return await executeSend(rest, auto, retry);
       S.busy = false; barMsg(''); render(); autoSend(); return;
@@ -2645,13 +2647,13 @@ async function sendFailed(list, e, automatic) {
   // doesn't count towards the pause; it goes again when the phone is back online or the next sheet check gets an answer.
   if (automatic && !e.backend) {
     for (const b of list) S.sending.delete(b.id);
-    S.busy = false; S.sendOffline = true; barMsg(''); notice(e.message, true); render();
+    S.busy = false; S.sendOffline = true; barMsg(''); notice(e.message, true, false, { ids: list.map(b => b.id) }); render();
     return;
   }
   const saves = [];
   for (const b of list) { S.sending.delete(b.id); if (automatic) { S.held.add(b.id); saves.push(patchBox(b.id, x => { x.status = 'read'; x.sendError = e.message || 'Automatic send failed.'; })); } }
   await Promise.all(saves);
-  S.busy = false; barMsg(''); notice(e.message, true);
+  S.busy = false; barMsg(''); notice(e.message, true, false, { ids: list.map(b => b.id) });   // (gone once they are in the sheet)
   if (automatic) S.autoSendFails = (S.autoSendFails || 0) + 1;
   if (automatic && S.autoSendFails >= 3) { S.autoSendPaused = true; notice('Auto-send paused after three failures. Reopen the app after checking the failing box.', true); }
   render();
@@ -2668,7 +2670,7 @@ function autoSend() {
   for (const x of allBoxes().filter(x => S.sendAfter.has(x.id) && !x.sheetRow && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && viewStatus(x) === 'ready')) {
     const w = watchHits(x).join(' · '), seen = S.sendAfter.get(x.id);
     S.sendAfter.delete(x.id);
-    if (w && w !== seen) { notice(`Box #${x.seq}: ${w} — check it, then tap Send.`, true); continue; }
+    if (w && w !== seen) { notice(`Box #${x.seq}: ${w} — check it, then tap Send.`, true, false, { ids: [x.id] }); continue; }
     planSend([x]); return;
   }
   // A box held before it was in the sheet goes in once it is Ready, as a tap on Send (whatever the auto-send setting), and
@@ -2678,7 +2680,7 @@ function autoSend() {
     const w = watchHits(x).join(' · '), seen = x.onHold.send;
     delete x.onHold.send; HOLD_SEND.set(x.id, seen);        // (cleared before it goes: a refusal or a repeat is the operator's)
     patchBox(x.id, y => { if (y.onHold) delete y.onHold.send; });
-    if (w && w !== seen) { HOLD_SEND.delete(x.id); notice(`Box #${x.seq}: ${w} — check it, then tap Send.`, true); continue; }
+    if (w && w !== seen) { HOLD_SEND.delete(x.id); notice(`Box #${x.seq}: ${w} — check it, then tap Send.`, true, false, { ids: [x.id] }); continue; }
     planSend([x]); return;
   }
   const b = autoNext(); if (!b) return;
@@ -2823,8 +2825,7 @@ async function finishSend(list, r, rows) {
   barMsg(rs.length ? `✓ Sent ${seqs} → ${where}` : '');
   if (lostSave) notice(`${rs.length ? `Sent ${seqs} → ${where}. ` : ''}This phone couldn’t save the send result (${lostSave.message}). Close the app and open it again to check the cards.`, true);
   else if (other.length) notice(`Box ${other.join(', ')} ${other.length === 1 ? 'was' : 'were'} not written again: see ${other.length === 1 ? 'its card' : 'their cards'}.${rs.length ? ` ✓ ${seqs} → ${where}.` : ''}`, true);
-  else if (rs.length) notice(`✓ Box ${seqs} is in the sheet (${where}). Photos are saving in the background.`);
-  setTimeout(() => { if ($('#notice').textContent.startsWith('✓')) notice(null); }, 6000);
+  else if (rs.length) notice(`✓ Box ${seqs} is in the sheet (${where}). Photos are saving in the background.`);   // (gone after 6 s)
   render();
   autoSend();
 }
@@ -2861,10 +2862,11 @@ async function runLinks() {
       }
       LINK.cur = null;
       if (!err && (S.boxes.get(id) || {}).imported && S.boxes.get(id).photosLinked) await patchBox(id, x => { x.picsAt = Date.now(); });
+      if (!err && (S.boxes.get(id) || {}).photosLinked) unnotice(id + ':photos');   // its "photos didn’t save": saved now
       if (err) {
         // (a refusal by box code never gets here: it sets the box's state, see linkRefused — only no answer, or Drive busy)
         await patchBox(id, x => { x.linkError = err.message; x.linkErrAt = Date.now(); x.linkFails = (x.linkFails || 0) + 1; x.linkRefused = !!err.backend; });
-        if (first) notice(`Row ${b.sheetRow} is in the sheet, but its photos didn’t save (${err.message}). The app tries again by itself (or tap “Save photos” at the bottom).`, true);
+        if (first) notice(`Row ${b.sheetRow} is in the sheet, but its photos didn’t save (${err.message}). The app tries again by itself (or tap “Save photos” at the bottom).`, true, false, { key: id + ':photos' });
       }
     }
   } finally { LINK.running = false; LINK.cur = null; render(); }
@@ -3159,7 +3161,8 @@ async function holdOp(id) {
     }
   });
   if (stale) { queueHoldOp(id); return; }
-  if (say) { notice(say); if (say.startsWith('✓')) setTimeout(() => { if ($('#notice').textContent.startsWith(say)) notice(null); }, 6000); }
+  unnotice(id + ':hold');                            // (its "couldn’t turn red yet": done now)
+  if (say) notice(say);
   render();
 }
 /* A hold or release that didn't go. Refused by the backend: nothing was written — the box's state says why (it goes again
@@ -3187,7 +3190,7 @@ async function holdFailed(id, k0, mode0, e, first) {
   const bug = c === 'NO_REASON' || c === 'BAD_KEY';      // (never by itself again; the bar's tap can)
   await patchBox(id, x => { if (!sameTap(x, k0, mode0)) return; const h = x.onHold; h.err = e.message; h.errAt = Date.now(); h.fails = bug ? 99 : (h.fails || 0) + 1; h.refused = !!e.backend; });
   if (bug) notice(e.message, true);
-  else if (first && mode0 === 'hold') notice(`Box #${b.seq} is on hold on this phone, but row ${b.sheetRow} couldn’t turn red yet (${e.message}). It tries again by itself.`, true);
+  else if (first && mode0 === 'hold') notice(`Box #${b.seq} is on hold on this phone, but row ${b.sheetRow} couldn’t turn red yet (${e.message}). It tries again by itself.`, true, false, { key: id + ':hold' });
   render();
 }
 /* Hold box → the reason sheet's Hold box: red here at once. In the sheet: its hold goes now (or when it can). Not in the
@@ -3326,6 +3329,16 @@ const pieceList = js => { const ns = js.map(x => parseInt(x.piece, 10)).sort((a,
   for (const x of ns) { const last = out[out.length - 1]; if (last && x === last[1] + 1) last[1] = x; else out.push([x, x]); }
   return out.map(([a, c]) => a === c ? String(a) : `${a}–${c}`).join(', '); };
 const labelsIn = js => js.reduce((s, x) => s + x.copies, 0);
+/* The label printer on the laptop not running: ONE red message naming whose labels wait (review, Dec 8 2026: one per
+   label filled the flag), said again in place; it goes as soon as any label's answer says the printer is running. */
+const PRINT_OFF = new Set();
+function printerOff(name, auto) {
+  if (!name) { PRINT_OFF.clear(); unnotice('printer:'); return; }
+  PRINT_OFF.add(name);
+  notice(`Label printer on the laptop isn’t running: labels for ${[...PRINT_OFF].join(', ')} are waiting — they print as soon as it starts.`, true, !auto, { key: 'printer:', quiet: auto });
+}
+/* Its notices: an automatic print never opens a folded flag (quiet); a print's red message goes once that box's print
+   fully goes (key <id>:print); the progress line goes when the print ends. */
 async function printLabel(b, auto, n, numbered, from, to, each) {
   const name = caps(b.row.customer);
   n = Math.min(PRINT_MAX, Math.max(1, parseInt(n, 10) || 1));
@@ -3337,10 +3350,11 @@ async function printLabel(b, auto, n, numbered, from, to, each) {
   const key = [name, n, !!(numbered && n > 1), from, to, each].join('|'), left = PRINT_LEFT.get(b.id);
   const all = printJobs(b, n, numbered, from, to, each), again = !!left && left.key === key && Date.now() - left.at < 6 * 3600000;
   const jobs = again ? left.jobs : all, went = [];
+  let prog = null;                                      // its "Sending labels…" line
   PRINT_LEFT.delete(b.id);
   try {
     let j = null, k = 0, next = 0, stop = null, dropped = false;
-    if (again) notice(`Sending the ${labelsIn(jobs)} label${jobs.length === 1 && jobs[0].copies === 1 ? '' : 's'} that didn’t go before…`);
+    if (again) prog = notice(`Sending the ${labelsIn(jobs)} label${jobs.length === 1 && jobs[0].copies === 1 ? '' : 's'} that didn’t go before…`, false, false, { quiet: auto });
     /* 4 at a time (one by one took ~1.5 s per label); the laptop helper puts them back in order and prints
        the whole set as one job. The first failure stops the others from taking more, and the print counts as done only
        when every request on its way has answered (until then the Print buttons stay off). */
@@ -3351,8 +3365,9 @@ async function printLabel(b, auto, n, numbered, from, to, each) {
           const r = await api('printAdd', { name, piece: job.piece, copies: job.copies });
           if (r.error || !r.ok) throw new Error(r.error || 'The backend didn’t take the label.');
           j = r; went.push(job);
+          if (r.printerOnline) printerOff();                     // running: its "isn’t running" goes
           if (r.waiting > (r.max || 100)) dropped = true;        // backend v10: past 100 the oldest waiting labels are cut
-          if (jobs.length > 3 && !stop) notice(`Sending labels to the printer… ${k += each > 1 ? job.copies : 1} of ${each > 1 ? labelsIn(jobs) : jobs.length}`);
+          if (jobs.length > 3 && !stop) prog = notice(`Sending labels to the printer… ${k += each > 1 ? job.copies : 1} of ${each > 1 ? labelsIn(jobs) : jobs.length}`, false, false, { quiet: auto });
         } catch (e) { stop = stop || e; }
       }
     };
@@ -3367,17 +3382,18 @@ async function printLabel(b, auto, n, numbered, from, to, each) {
       : each > 1 ? `${labelsIn(jobs)} labels for ${name} (${from === to ? `${from} / ${n}` : `${from} / ${n} … ${to} / ${n}, ${each} of each`})`
       : part ? (from === to ? `Label ${from} / ${n} for ${name}` : `Labels ${from} – ${to} of ${n} for ${name}`)
       : n === 1 ? `Label for ${name}` : `${n} labels for ${name}`;
-    n = labelsIn(jobs);
-    if (dropped) notice(`${what}: the backend’s label queue is full (over 100 waiting), so the OLDEST waiting labels were dropped. Start the label printer on the laptop, then print again any label that doesn’t come out.`, true);
-    else if (!j.printerOnline) notice(`${what} ${n === 1 ? 'is' : 'are'} waiting — the label printer on the laptop isn’t running. ${n === 1 ? 'It prints' : 'They print'} as soon as it starts.`, true);
+    unnotice(b.id + ':print');                           // all of it went: its earlier "Only some labels…" goes
+    if (dropped) notice(`${what}: the backend’s label queue is full (over 100 waiting), so the OLDEST waiting labels were dropped. Start the label printer on the laptop, then print again any label that doesn’t come out.`, true, !auto, { quiet: auto });
+    else if (!j.printerOnline) printerOff(name, auto);
     else if (!auto) notice(`${what} sent to the printer.`);              // automatic prints stay quiet when all is well
   } catch (e) {
     const why = /Unknown request/.test(e.message) ? 'The backend needs the printing update (v5) first.' : e.message;
     if (e.went && e.went.length) {
       const num = numbered && n > 1, cnt = labelsIn;
-      notice(`Only some labels for ${name} went to the printer (${num ? pieceList(e.went) + ' of ' + n + (each > 1 ? `, ${each} of each` : '') : cnt(e.went) + ' of ' + cnt(jobs)}). ${num ? 'Not sent: ' + pieceList(e.miss) : cnt(e.miss) + ' not sent'} — ${why} Tap the same Print again to send only ${cnt(e.miss) === 1 ? 'that one' : 'those'}.`, true);
-    } else notice(/Unknown request/.test(e.message) ? why : `Label didn’t go to the printer: ${why}`, true);
-  } finally { S.printing.delete(b.id); render(); }
+      notice(`Only some labels for ${name} went to the printer (${num ? pieceList(e.went) + ' of ' + n + (each > 1 ? `, ${each} of each` : '') : cnt(e.went) + ' of ' + cnt(jobs)}). ${num ? 'Not sent: ' + pieceList(e.miss) : cnt(e.miss) + ' not sent'} — ${why} Tap the same Print again to send only ${cnt(e.miss) === 1 ? 'that one' : 'those'}.`, true, !auto, { key: b.id + ':print', quiet: auto });
+    } else if (/Unknown request/.test(e.message)) notice(why, true, !auto, { key: 'printer:v5', quiet: auto });   // (goes with the printer's: an answer)
+    else notice(`Label${labelsIn(jobs) === 1 ? '' : 's'} for ${name} didn’t go to the printer: ${why}`, true, !auto, { key: b.id + ':print', quiet: auto });
+  } finally { if (prog && FLAG.info === prog) notice(null); S.printing.delete(b.id); render(); }
 }
 /* ================= same boxes on every device ==========   The sheet has every box from every device. Each device turns the day's rows it doesn't have into real
    boxes (same card, same edits, same Update sheet row), and takes over edits made elsewhere unless it has
@@ -3883,27 +3899,50 @@ async function undoUpdate(id) {
 /* ================= rendering ================= */
 /* The flag (owner, Dec 8 2026: "instead of messages in red at the top… a flag that follows the user… also make it
    collapsible"): #notice and the red messages kept under it sit in the sticky header, so they stay on screen down the
-   list. A red one is kept (newest first; the same words again only move it up) until its Dismiss / ✕ or Clear all.
-   #notice shows the newest: an info or ✓ message while one is up (a new one replaces it, as before), else the newest
-   red one; the other red ones are the rows below it. Hide ▲ folds the red ones into the head strip (#notice stays
-   unhidden), and a new red one opens it again. notice(null) / Dismiss: what #notice shows goes (a red one leaves the
-   list), and the next red one shows. action (an answer to a tap): shown there too — the flag is on screen already. */
+   list. A red one is kept (newest first; the same words again only move it up) until its Dismiss / ✕ or Clear all — or
+   until what it says is fixed (below). #notice shows the newest, in full: an info or ✓ message while one is up (a new one
+   replaces it; it goes by itself, ✓ after 6 s, others after 8 s), else the newest red one; the other red ones are the rows
+   below it, one line each (a tap shows all of it). Hide ▲ folds the red ones into the head strip (#notice stays unhidden).
+   Only a red message not kept yet, or an answer to a tap (action), opens it again and scrolls it to its top; the same one
+   again (the watch list every 30 s) only moves up. notice(null) / Dismiss: what #notice shows goes (a red one leaves the
+   list), and the next red one shows.
+   Fixed by itself (review, Dec 8 2026: kept red messages must not go stale): o.key is one message of its kind, said again
+   in place and taken off by unnotice(key) when fixed — a box's photos "<id>:photos", its hold "<id>:hold", its print
+   "<id>:print", the label printer "printer:"; no connection "net:" and not linked "link:" go by their words (flagKey).
+   o.ids: about boxes not in the sheet yet — it goes once each is in the sheet, or its card is gone (flagSweep).
+   o.quiet: never opens a folded flag nor scrolls it (an automatic print). → the info message shown (printLabel). */
 const FLAG = { errs: [], info: null, shut: false };
-function notice(msg, bad, action) {
-  if (!msg) { if (FLAG.info) FLAG.info = null; else FLAG.errs.shift(); }
-  else if (!bad) FLAG.info = { msg, action };
-  else { FLAG.info = null; FLAG.errs = [{ msg, action }, ...FLAG.errs.filter(e => e.msg !== msg)].slice(0, 20); FLAG.shut = false; }
+const NET_MSG = /^(No connection to the backend|The backend took too long|Couldn’t check the backend version)/;
+const flagKey = m => NET_MSG.test(m) ? 'net:' : NOT_LINKED.test(m) || m.startsWith('This device isn’t connected.') ? 'link:' : m;
+const waitsFor = id => { const b = S.boxes.get(id); return !!b && !b.sheetRow; };
+function notice(msg, bad, action, o = {}) {
+  let open = !o.quiet;
+  if (!msg) { if (FLAG.info) FLAG.info = null; else FLAG.errs.shift(); open = false; }
+  else if (!bad) {
+    const i = FLAG.info = { msg, action };
+    setTimeout(() => { if (FLAG.info === i) { FLAG.info = null; drawFlag(); } }, msg.startsWith('✓') ? 6000 : 8000);   // (this one, not a newer one)
+  } else {
+    const key = o.key || flagKey(msg), old = FLAG.errs.find(e => e.key === key), mine = (o.ids || []).filter(waitsFor);
+    const ids = mine.length && (!old || old.ids) ? [...new Set([...(old ? old.ids : []), ...mine])] : null;   // (kept for good: stays so)
+    FLAG.info = null; FLAG.errs = [{ msg, action, key, ids, full: !!old && old.full }, ...FLAG.errs.filter(e => e !== old)].slice(0, 20);
+    open = open && (!old || !!action);
+    if (open) FLAG.shut = false;
+  }
   drawFlag();
-  if (msg) $('#flag').scrollTop = 0;                  // the newest is at its top
+  if (open) $('#flag').scrollTop = 0;                 // the newest is at its top
+  return FLAG.info;
 }
-// A kept message goes by its first words, wherever it is in the list (e.g. "Watch list not loaded." once it loads).
+// A kept message goes by its key or first words, wherever it is in the list (e.g. "Watch list not loaded." once it loads).
 function unnotice(start) {
-  FLAG.errs = FLAG.errs.filter(e => !e.msg.startsWith(start));
-  if (FLAG.info && FLAG.info.msg.startsWith(start)) FLAG.info = null;
+  const hit = e => e.key.startsWith(start) || e.msg.startsWith(start), info = !!FLAG.info && FLAG.info.msg.startsWith(start);
+  if (!info && !FLAG.errs.some(hit)) return;
+  FLAG.errs = FLAG.errs.filter(e => !hit(e)); if (info) FLAG.info = null;
   drawFlag();
 }
+// (render) A message about boxes goes once each of them is in the sheet, or its card is gone.
+function flagSweep() { const keep = FLAG.errs.filter(e => !e.ids || e.ids.some(waitsFor)); if (keep.length < FLAG.errs.length) { FLAG.errs = keep; drawFlag(); } }
 function drawFlag() {
-  const n = $('#notice'), E = FLAG.errs, top = FLAG.info || E[0], old = FLAG.info ? E : E.slice(1), k = E.length, shut = FLAG.shut && k > 0;
+  const n = $('#notice'), E = FLAG.errs, top = FLAG.info || E[0], old = FLAG.info ? E : E.slice(1), k = E.length, shut = FLAG.shut = FLAG.shut && k > 0;   // (an empty flag isn't folded)
   if (top) {
     n.className = 'notice' + (FLAG.info ? '' : ' bad') + (top.action ? ' action-notice' : ''); n.textContent = top.msg;
     const x = document.createElement('button'); x.type = 'button'; x.textContent = 'Dismiss'; x.onclick = () => notice(null); n.append(x);
@@ -3911,7 +3950,8 @@ function drawFlag() {
   n.hidden = !top;
   $('#flagOld').replaceChildren(...old.map(e => {
     const r = document.createElement('div'), s = document.createElement('span'), x = document.createElement('button');
-    r.className = 'flag-row'; s.textContent = e.msg; x.type = 'button'; x.textContent = '✕'; x.setAttribute('aria-label', 'Remove this message');
+    r.className = 'flag-row' + (e.full ? ' full' : ''); s.textContent = e.msg; s.onclick = () => { e.full = !e.full; drawFlag(); };   // one line; a tap: all of it
+    x.type = 'button'; x.textContent = '✕'; x.setAttribute('aria-label', 'Remove this message');
     x.onclick = () => { FLAG.errs = FLAG.errs.filter(o => o !== e); drawFlag(); };
     r.append(s, x); return r;
   }));
@@ -3923,11 +3963,13 @@ function drawFlag() {
 }
 $('#flagToggle').onclick = () => { FLAG.shut = !FLAG.shut; drawFlag(); };
 $('#flagClear').onclick = () => { FLAG.errs = []; drawFlag(); };
+/* A control the worker must see now: in the strip between the sticky header (the flag makes it taller) and the bar —
+   centred there, or its top just under the header when it is taller than the strip. */
 function revealControl(selector) {
   requestAnimationFrame(() => {
     const el = $(selector); if (!el) return;
-    const r = el.getBoundingClientRect();
-    if (r.top < $('.top').getBoundingClientRect().bottom || r.bottom > $('.bar').getBoundingClientRect().top) el.scrollIntoView({ block: 'center' });
+    const r = el.getBoundingClientRect(), top = $('.top').getBoundingClientRect().bottom, bot = $('.bar').getBoundingClientRect().top;
+    if (r.top < top || r.bottom > bot) window.scrollBy(0, r.height > bot - top ? r.top - top : r.top + r.height / 2 - (top + bot) / 2);
   });
 }
 function showProg(t) { const p = $('#prog'); p.textContent = t || ''; p.hidden = !t; }
@@ -4374,7 +4416,7 @@ function renderPlan() {
     const P0 = S.plan, d = P0 && P0.dupes[+btn.dataset.adopt]; if (!d || d.busy) return;
     d.busy = true; btn.disabled = true;
     let ok = false;
-    try { ok = await markSent(d, P0.tab); } catch (e) { notice(e.message || 'Could not mark this repeat as sent.', true, true); }
+    try { ok = await markSent(d, P0.tab); } catch (e) { notice(e.message || 'Could not mark this repeat as sent.', true, true, { ids: [d.b.id] }); }
     d.busy = false;
     const P = S.plan;                                   // (as it is now: another tap may have changed it meanwhile)
     if (!P) { render(); return; }
@@ -4426,14 +4468,14 @@ async function markSent(d, tab) {
   } else if (idMode()) {
     let res;
     try { res = await api('claim', { mode: 'attach', tab, boxId: b.id, day: b.day, expectCells: c7 }); }
-    catch (e) { if (e.backend && e.code) { notice(claimText(e, d.row, b), true, true); return false; } throw e; }
+    catch (e) { if (e.backend && e.code) { notice(claimText(e, d.row, b), true, true, { ids: [b.id] }); return false; } throw e; }
     if (!(await claimGate(b, res, c7, tab, b.day))) return true;   // (its code on a row that holds something else: its card asks)
     await bindTo(b, { rid: res.stamp, row: res.row, cells: (res.cells || c7).slice(0, 7), tab, day: b.day });
   } else {
     // Old dayRows supplies the cells missing from the repeat answer. An edit on this card remains a change.
     const j = await api('dayRows', { day: b.day });
     const match = (j.rows || []).find(r => +r.row === +d.row && repKey(r.cells[1]) === repKey(d.trk));
-    if (j.tab !== tab || !match) { notice(`Row ${d.row} changed since it was shown. Check the repeat again before marking it as sent.`, true, true); return false; }
+    if (j.tab !== tab || !match) { notice(`Row ${d.row} changed since it was shown. Check the repeat again before marking it as sent.`, true, true, { ids: [b.id] }); return false; }
     await bindTo(b, { rid: null, row: d.row, cells: s7(match.cells), tab, day: b.day });
   }
   notice(`✓ Box #${b.seq} was already in the sheet at row ${d.row} — marked as sent, nothing written twice.`);
@@ -4474,7 +4516,7 @@ function renderLink() {
   else if (S.notLinked) $('#linkBarMsg').textContent = /LOGS/.test(S.notLinked) ? `${deviceName()} logs into a tab that was taken out of the backend’s LOGS, so nothing goes to the sheet. Photos are safe here: add the tab back, or link this device again.`
     : `${deviceName()} is no longer linked (it was unlinked, or its access code changed). Photos are safe here and go once it is linked again.`;
 }
-function render() { if (S.holdFor && !S.boxes.has(S.holdFor)) hpClose(); $('#todayChip').textContent = capsDate(TODAY()); renderLink(); renderCurrent(); renderPending(); renderList(); renderBar(); tickReading(); }
+function render() { if (S.holdFor && !S.boxes.has(S.holdFor)) hpClose(); $('#todayChip').textContent = capsDate(TODAY()); renderLink(); renderCurrent(); renderPending(); renderList(); renderBar(); tickReading(); flagSweep(); }
 
 /* ================= events ================= */
 $('#pendSort').addEventListener('click', sortPending);
@@ -5318,6 +5360,7 @@ async function keepRow(id, row) {
 let idModeBusy = false;
 async function onIdMode() {
   if (idModeBusy || !idMode()) return;
+  unnotice(WAIT_TEXT);                                // (Attach… tapped while it waited)
   idModeBusy = true;
   try {
     for (const b0 of allBoxes().filter(x => !x.imported && x.rowState === 'legacy' && x.sheetRow && Array.isArray(x.wrote) && strongTrk(x.wrote[1]) && !x.claimTried && ownTab(x))) {

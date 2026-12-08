@@ -2,6 +2,7 @@
 // says "Watch list not loaded. Auto-send is paused until it loads." Another red message comes after it (newest, on top):
 // the watch one is still kept below it. Then the list loads: the watch message leaves the flag although it isn't the
 // newest one, and the other red message stays.
+// Review, Dec 8 2026: the watch message is said again at each failed try (every 30 s). Folded, the flag stays folded.
 // Before: the newer message replaced it, and the watch message's clear only looked at the one message on screen.
 const { G, L, begin5 } = require('./lib_g5.js');
 const NAME = 'v40_ui_flag_watch';
@@ -22,6 +23,16 @@ const NAME = 'v40_ui_flag_watch';
     await t.page.waitForTimeout(300);
     let v = await flag();
     if (!/^Watch list not loaded\./.test(v.shown)) throw new Error('setup: the flag says ' + JSON.stringify(v));
+    // (0) folded: the next failed try says it again, and the flag stays folded
+    await t.page.click('#flagToggle');
+    const calls = ctl.watchCalls;
+    await t.ev('loadWatch(), 1');
+    await L.waitFor(t, '!watchP', 10000).catch(() => {});
+    await t.page.waitForTimeout(300);
+    if (ctl.watchCalls <= calls || !(await t.ev('S.watchFailed'))) throw new Error('setup: no second try that failed');
+    if (await t.ev(`document.querySelector('#flagToggle').getAttribute('aria-expanded')`) !== 'false') fail('(0) the watch message said again opened the folded flag;');
+    if (!/^Watch list not loaded\./.test(await t.ev('FLAG.errs[0] && FLAG.errs[0].msg'))) fail('(0) the watch message is gone;');
+    await t.page.click('#flagToggle');                                      // (open again)
     await t.ev(`(notice(${JSON.stringify(OTHER)}, true), 1)`);              // a newer red message, on top
     await t.ev('loadWatch(), 1');                                            // its next try fails too (never over the other one)
     await L.waitFor(t, '!watchP', 10000).catch(() => {});

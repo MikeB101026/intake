@@ -1,7 +1,8 @@
 // Owner, Dec 8 2026: the red messages are "a flag that follows the user". A long day (25 cards), a red message, and the
 // worker scrolls far down the list: the message is still on the screen (inside the sticky header, above the bottom bar,
-// not covered), at 360 and 412 px. The flag never takes over the screen: 25 red messages keep it to about a third of
-// the screen's height (it scrolls inside), and the page never scrolls sideways.
+// not covered), at 360 and 412 px. The flag never takes over the screen: 25 red messages keep it to about 30% of the
+// screen's height (it scrolls inside; review, Dec 8 2026: a third was too much on a phone), and the page never scrolls
+// sideways.
 // Before: the notice was a box at the top of the page and scrolled away with it.
 const G = require('./lib_g4.js'), L = G.L;
 const NAME = 'v40_ui_flag_follows';
@@ -32,10 +33,10 @@ const NAME = 'v40_ui_flag_follows';
       if (!(v.h > 0 && v.top >= 0 && v.bottom <= v.bar)) fail(`(${w}) ${v.scrollY} px down the list the red message is at y ${v.top}–${v.bottom}, off the screen (it shows 0–${v.bar} above the bar);`);
       else if (v.covered) fail(`(${w}) the red message is covered at y ${v.top};`);
       if (!(await t.ev(`!!document.querySelector('#flag')`))) { fail(`(${w}) no flag;`); continue; }
-      // 25 red messages: the flag keeps to about a third of the screen and scrolls inside; nothing sideways
+      // 25 red messages: the flag keeps to about 30% of the screen and scrolls inside; nothing sideways
       await t.ev(`(Array.from({ length: 25 }, (_, i) => notice('Row ' + (100 + i) + ' changed in the sheet since it was shown. Nothing was changed — check the rows again.', true)), 1)`);
       const m = await t.page.evaluate(() => ({ flag: Math.round(document.querySelector('#flag').getBoundingClientRect().height), inner: document.querySelector('#flag').scrollHeight, top: Math.round(document.querySelector('.top').getBoundingClientRect().bottom), vh: innerHeight, wide: document.scrollingElement.scrollWidth - innerWidth }));
-      if (m.flag > m.vh * 0.36 || m.inner <= m.flag) fail(`(${w}) with 25 red messages the flag is ${m.flag} px of ${m.vh} (inside ${m.inner});`);
+      if (m.flag > m.vh * 0.31 || m.inner <= m.flag) fail(`(${w}) with 25 red messages the flag is ${m.flag} px of ${m.vh} (inside ${m.inner});`);
       if (m.wide > 0) fail(`(${w}) the page scrolls sideways by ${m.wide} px;`);
       const tog = await t.page.evaluate(() => { const r = document.querySelector('#flagToggle').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; });
       if (!tog) fail(`(${w}) the flag's head strip is off the screen;`);

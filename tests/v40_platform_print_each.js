@@ -4,6 +4,7 @@
 // the set comes out 1 / 12 ×3, 2 / 12 ×3 …). Checks the jobs sent (12 numbers, copies 3, all of them), the Print button's
 // words, a range with K, a failure part way and its retry (only the numbers that didn't go, each still K), K kept with the
 // box, K = 1 and plain / automatic prints as before, the pop-up at 360 px, and Code.gs keeping copies 3 on a numbered piece.
+// Review, Dec 8 2026: the row says its limit, "Labels of each number (up to 5)".
 const { start } = require('./h.js');
 const L = require('./lib_g1.js');
 const G = require('./lib_g6.js');
@@ -69,6 +70,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await page.locator('#ppNumber').check();
     if (!await shown('#ppEachRow')) fail('"Labels of each number" does not show once "Number them" is on');
     if (await text('#ppEach') !== '1') fail('labels of each number does not start at 1: ' + await text('#ppEach'));
+    if (await text('#ppEachRow span') !== 'Labels of each number (up to 5)') fail('the row does not say its limit: ' + await text('#ppEachRow span'));
     if (await text('#ppGo') !== 'Print 1 / 12 … 12 / 12') fail('K = 1 button changed: ' + await text('#ppGo'));
     for (let i = 0; i < 6; i++) if (!await page.locator('#ppEachPlus').isDisabled()) await page.locator('#ppEachPlus').click();
     if (await text('#ppEach') !== '5' || !await page.locator('#ppEachPlus').isDisabled()) fail('labels of each number not held at 5: ' + await text('#ppEach'));
