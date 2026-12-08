@@ -366,15 +366,17 @@ const localStorage = (() => {
   };
 })();
 /* Back to the new version (owner, Dec 8 2026): never while a box is sent, read or its photos saved (it would be cut off).
-   Boxes not (all) in the sheet stay here, and the new version can't see them: the first tap names them. */
+   Boxes not (all) in the sheet stay here, and the new version can't see them: the first tap names them, and a second
+   tap goes back only while that message shows (10 s) and names the same boxes; else they are named again. */
+let oldBackT = 0;
 document.getElementById('oldBack').addEventListener('click', () => {
-  const m = document.getElementById('oldBackMsg'), say = t => { m.textContent = t; m.hidden = !t; };
+  const m = document.getElementById('oldBackMsg'), say = t => { m.textContent = t; m.hidden = !t; clearTimeout(oldBackT); if (t) oldBackT = setTimeout(() => { say(''); delete m.dataset.sure; }, 10000); };
   try {
     if (S.busy || S.sending.size || S.printing.size || LINK.running || S.linking || S.active.size || S.readQ.length || S.sortP.size || sorting)
       return say('Still sending, reading or saving photos: go back when that is done.');
-    const n = allBoxes().filter(b => (b.photos.length && (!b.sheetRow || !b.photosLinked)) || isDirty(b)).length + (pendingPhotos().length ? 1 : 0);
-    if (n && m.dataset.sure !== String(n)) {
-      m.dataset.sure = String(n);
+    const ids = allBoxes().filter(b => (b.photos.length && (!b.sheetRow || !b.photosLinked)) || isDirty(b)).map(b => b.id).concat(pendingPhotos().length ? ['(photos in no box)'] : []), n = ids.length, key = ids.sort().join(' ');
+    if (n && m.dataset.sure !== key) {
+      m.dataset.sure = key;
       return say(`${n} box${n === 1 ? ' in the old version isn’t' : 'es in the old version aren’t'} in the sheet yet. ${n === 1 ? 'It stays' : 'They stay'} here; the new version can’t see ${n === 1 ? 'it' : 'them'}. Tap again to go back anyway.`);
     }
   } catch (e) { /* the old app didn't start: nothing of it runs, so nothing is cut off */ }
@@ -1593,11 +1595,11 @@ async function planSend(only, auto) {
     // Remember that this box was sent and how far the sheet went before it: if the backend writes the row but its
     // answer never reaches the phone (slow Google), the next try finds the row and knows it's this box's own.
     await Promise.all(list.map(b => { if (!b.sendTry) b.sendTry = { at: Date.now(), from: S.nextRowSeen || 0 }; return putBox(b); }));   // the FIRST try counts
-    let hits;
+    let hits, dupeInfo = {};
     if (await backendV() >= 3) {                      // v3+ backend: repeat check + write in one round trip (an early v2 ignored checkDupes)
       const rows = rowsOf(list), r = await api('append', { rows, checkDupes: true });
       if (!r.dupes) return await finishSend(list, r.placed, r.nextRow, rows);
-      hits = r.dupes;
+      hits = r.dupes; dupeInfo = r.dupeInfo || {};
     } else hits = (await api('dupes', { trackings: list.map(b => b.row.tracking) })).hits;
     hits = Object.fromEntries(Object.entries(hits || {}).filter(([t]) => trkId(t)));   // a vendor name with no number is not a repeat
     let dupes = list.filter(b => hits[b.row.tracking]).map(b => ({ b, row: hits[b.row.tracking] }));
@@ -1607,6 +1609,7 @@ async function planSend(only, auto) {
       try { dayRowSet.set(day, new Map(((await api('dayRows', { day })).rows || []).map(r => [+r.row, String(r.bid || '').split('.')[0]]))); } catch (e) { dayRowSet.set(day, new Map()); }   // (copy: row -> its code's box, '' none)
     }
     const own = dupes.filter(d => isOwnLostRow(d.b, d.row) && dayRowSet.get(d.b.day).has(+d.row) && ['', d.b.id].includes(dayRowSet.get(d.b.day).get(+d.row)));
+    for (const d of dupes) { const c = String((dupeInfo[d.b.row.tracking] || {}).bid || '').split('.')[0] || dayRowSet.get(d.b.day).get(+d.row); if (c && c !== d.b.id) d.foreign = true; }   // (copy: another box's row)
     if (own.length) {
       await adoptRows(own);
       dupes = dupes.filter(d => !own.includes(d));
@@ -2064,13 +2067,14 @@ function renderPlan() {
   if (!S.plan) { el.hidden = true; el.innerHTML = ''; return; }
   const { list, dupes } = S.plan;
   el.innerHTML = `<b>${dupes.length} of these ${dupes.length === 1 ? 'is' : 'are'} already in the sheet:</b> ` + dupes.map(d => `#${d.b.seq} ${esc(d.b.row.customer)} (row ${d.row})`).join(', ') +
-    `<div class="muted" style="margin-top:6px">Sent before and the app just didn’t hear back? Tap “Mark as sent” — nothing is written again.</div>` +
+    (dupes.some(d => !d.foreign) ? `<div class="muted" style="margin-top:6px">Sent before and the app just didn’t hear back? Tap “Mark as sent” — nothing is written again.</div>` : '') +
+    dupes.filter(d => d.foreign).map(d => `<div style="margin-top:6px">Row ${d.row} carries another box’s code (sent from the new version?): #${d.b.seq} can’t be marked as sent.</div>`).join('') +
     `<div class="row-actions" style="margin-top:8px">` +
-    dupes.map((d, i) => `<button type="button" class="btn small primary" data-adopt="${i}">#${d.b.seq} is row ${d.row} — mark as sent</button>`).join('') +
+    dupes.map((d, i) => d.foreign ? '' : `<button type="button" class="btn small primary" data-adopt="${i}">#${d.b.seq} is row ${d.row} — mark as sent</button>`).join('') +
     `<button type="button" class="btn small" id="planSkip">Skip ${dupes.length === 1 ? 'it' : 'those'}</button><button type="button" class="btn small" id="planAll">Send all anyway</button><button type="button" class="btn small" id="planCancel">Cancel</button></div>`;
   el.hidden = false;
   el.querySelectorAll('[data-adopt]').forEach(btn => btn.onclick = async () => {
-    const d = dupes[+btn.dataset.adopt]; if (!d) return;
+    const d = dupes[+btn.dataset.adopt]; if (!d || d.foreign) return;
     await adoptRows([d]);
     S.plan.dupes = dupes.filter(x => x !== d); S.plan.list = list.filter(b => b.id !== d.b.id);
     if (!S.plan.dupes.length) { const rest = S.plan.list; S.plan = null; renderPlan(); if (rest.length) executeSend(rest); else render(); }
