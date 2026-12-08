@@ -6,11 +6,17 @@ current app and the TEST app, so the build keeps everything that origin shares a
 "intake-v39"):
   - its IndexedDB database (boxes and photos) is ID, not "intake": its box list is its own, and the old code never reads
     or changes the current app's boxes
-  - localStorage keys get the prefix "ID:"; only the backend address and the access code are read from the current
-    app's when the copy has none of its own, so a phone that is set up opens the old version set up
+  - localStorage keys get the prefix "ID:"; the backend address, the access code and the settings that mean the same in
+    both apps (SHARED) are read from the current app's until the copy saves its own, so a phone that is set up opens
+    the old version set up, with the worker's settings (auto-send, auto-print…); every write stays the copy's
   - its offline cache is "ID-copy-1" and its service worker clears only its own old caches (v39's cleared every other
-    cache of the origin, the current app's and the TEST app's too); the current app's clears only "intake-v<n>" ones
-  - a bar on top says it is the old version, with a link back to the current app (../)
+    cache of the origin, the current app's and the TEST app's too) and opens offline from its own cache only; the
+    current app's clears only "intake-v<n>" ones and leaves the copy's address to the copy's worker
+  - a bar in its sticky header says it is the old version, with "Back to the new version" (../): never while a box is
+    sent, read or its photos saved, and a first tap names the boxes that stay behind (the new version can't see them)
+  - installing it from the browser installs the current app (its manifest link is the current app's)
+  - it shares the phone's access code with the current app, so the backend sees one device: it never takes over a row
+    that carries another box's code (its two ways of finding a lost send's row: syncDay, planSend)
 The built-in backend is the current app's (the copy's is checked to be the same), or with --test the TEST backend:
 --test builds the TEST app's copy (ID "intake-test-v39", the TEST app's address and code, a red TEST bar).
 
@@ -28,12 +34,18 @@ SHARED_FIXED_RE = re.compile(r"""(?:indexedDB\.(?:open|deleteDatabase)|locks\.re
                              r"""|(?:window|self|globalThis)\.(?:localStorage|sessionStorage)""")
 
 
+# Settings that mean the same in both apps (checked in both: S = {...} and Settings): read from the current app's until
+# the copy saves its own.
+SHARED = ['backendUrl', 'backendToken', 'autoSend', 'autoPrint', 'autoPrintN', 'autoSort', 'sharp2', 'alwaysHigh', 'noTotals']
+
+
 def shim(own, parent):
     return """'use strict';
 /* OLD VERSION COPY (tools/make_v39_copy.py): this copy shares its web address with the current app, so every saved
-   setting is kept under its own prefix; the backend address and access code are the current app's until it has its own. */
+   setting is kept under its own prefix; the backend address, access code and settings are the current app's until it
+   saves its own. */
 const localStorage = (() => {
-  const P = '""" + own + """:', PARENT = '""" + parent + """', SHARED = ['backendUrl', 'backendToken'];
+  const P = '""" + own + """:', PARENT = '""" + parent + """', SHARED = [""" + ", ".join(f"'{k}'" for k in SHARED) + """];
   const S = () => window.localStorage;
   const keys = () => { const out = []; const s = S(); for (let j = 0; j < s.length; j++) { const k = s.key(j); if (k && k.startsWith(P)) out.push(k.slice(P.length)); } return out; };
   return {
@@ -41,13 +53,33 @@ const localStorage = (() => {
     setItem: (k, v) => S().setItem(P + k, v), removeItem: k => S().removeItem(P + k),
     key: i => keys()[i] ?? null, get length() { return keys().length; },
   };
-})();"""
+})();
+/* Back to the new version (owner, Dec 8 2026): never while a box is sent, read or its photos saved (it would be cut off).
+   Boxes not (all) in the sheet stay here, and the new version can't see them: the first tap names them. */
+document.getElementById('oldBack').addEventListener('click', () => {
+  const m = document.getElementById('oldBackMsg'), say = t => { m.textContent = t; m.hidden = !t; };
+  try {
+    if (S.busy || S.sending.size || S.printing.size || LINK.running || S.linking || S.active.size || S.readQ.length || S.sortP.size || sorting)
+      return say('Still sending, reading or saving photos: go back when that is done.');
+    const n = allBoxes().filter(b => (b.photos.length && (!b.sheetRow || !b.photosLinked)) || isDirty(b)).length + (pendingPhotos().length ? 1 : 0);
+    if (n && m.dataset.sure !== String(n)) {
+      m.dataset.sure = String(n);
+      return say(`${n} box${n === 1 ? ' in the old version isn’t' : 'es in the old version aren’t'} in the sheet yet. ${n === 1 ? 'It stays' : 'They stay'} here; the new version can’t see ${n === 1 ? 'it' : 'them'}. Tap again to go back anyway.`);
+    }
+  } catch (e) { /* the old app didn't start: nothing of it runs, so nothing is cut off */ }
+  location.replace('../');                                   // no step back into the old version: Back doesn't bounce
+});"""
 
 
 def bar(colour, text):
-    return ('<div class="wrap">\n  <div id="oldVersionBar" style="margin:8px 0 0;padding:8px 12px;border-radius:8px;background:'
-            + colour + ';color:#fff;font:600 15px/1.35 var(--f-body);display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center">'
-            '<span>' + text + '</span><a href="../" style="color:#fff;font-weight:700;padding:4px 0">← Back to the new version</a></div>')
+    # the first row of v39's sticky header (it stays on screen), compact
+    return ('<header class="top">\n    <div id="oldVersionBar" style="order:-1;flex:0 0 100%;min-width:0;padding:3px 3px 3px 10px;border-radius:6px;'
+            'background:' + colour + ';color:#fff;font:600 13px/1.3 var(--f-body);display:flex;flex-wrap:wrap;gap:3px 8px;align-items:center">'
+            '<span style="flex:1;min-width:0">' + text + '</span>'
+            '<button type="button" id="oldBack" style="min-height:32px;border:1px solid rgba(255,255,255,.75);border-radius:5px;background:none;'
+            'color:#fff;font:700 13px/1.2 var(--f-body);padding:4px 8px">← Back to the new version</button>'
+            '<span id="oldBackMsg" aria-live="polite" style="flex:0 0 calc(100% - 7px);margin-bottom:3px;padding:6px 8px;border-radius:5px;'
+            'background:var(--bad-bg);color:var(--bad-ink)" hidden></span></div>')
 
 
 def sub_once(text, old, new, what):
@@ -87,21 +119,34 @@ def main():
     cur = BACKEND_RE.search((SRC / "index.html").read_text(encoding="utf-8"))
     if not old or not cur:
         sys.exit("make_v39_copy: could not find DEFAULT_BACKEND in the old app or the current one")
-    if a.test and a.backend in old.group(0):
-        sys.exit("make_v39_copy: the TEST address equals the live one")
+    if a.test and (a.backend in old.group(0) or a.backend in cur.group(0)):
+        sys.exit("make_v39_copy: the TEST address equals the live one (the old app's or the current app's)")
     if not a.test and old.group(0) != cur.group(0):
         sys.exit("make_v39_copy: the old app's built-in backend is not the current app's; check which one the copy should use")
     html = sub_once(html, "(function () {\n'use strict';", "(function () {\n" + shim(own, parent), "script start")
     html = sub_once(html, "indexedDB.open('intake', 1)", f"indexedDB.open('{own}', 1)", "IndexedDB name")
+    html = sub_once(html, '<link rel="manifest" href="manifest.webmanifest">', '<link rel="manifest" href="../manifest.webmanifest">',
+                    "manifest link (installing it installs the current app)")
+    # One access code with the current app: the backend can't tell their rows apart, so a row's box code decides (backend
+    # v11's dayRows gives every app each row's code, bid "<box id>.<device>", '' for none; no bid without box codes).
+    html = sub_once(html, "const own = t && allBoxes().find(b => !b.sheetRow && b.day === day && b.sendTry && trkId(b.row.tracking) === t);",
+                    "const own = t && allBoxes().find(b => !b.sheetRow && b.day === day && b.sendTry && trkId(b.row.tracking) === t && (!r.bid || String(r.bid).split('.')[0] === b.id));   // (copy: a row with another box's code is that box's)",
+                    "syncDay's own row of a lost send")
+    html = sub_once(html, "try { dayRowSet.set(day, new Set(((await api('dayRows', { day })).rows || []).map(r => +r.row))); } catch (e) { dayRowSet.set(day, new Set()); }",
+                    "try { dayRowSet.set(day, new Map(((await api('dayRows', { day })).rows || []).map(r => [+r.row, String(r.bid || '').split('.')[0]]))); } catch (e) { dayRowSet.set(day, new Map()); }   // (copy: row -> its code's box, '' none)",
+                    "planSend's rows of the day")
+    html = sub_once(html, "const own = dupes.filter(d => isOwnLostRow(d.b, d.row) && dayRowSet.get(d.b.day).has(+d.row));",
+                    "const own = dupes.filter(d => isOwnLostRow(d.b, d.row) && dayRowSet.get(d.b.day).has(+d.row) && ['', d.b.id].includes(dayRowSet.get(d.b.day).get(+d.row)));",
+                    "planSend's own row of a lost send")
     if a.test:
         html = sub_once(html, "<title>700 Islands Intake", "<title>TEST · OLD v39 · 700 Islands Intake", "title")
         html = sub_once(html, 'name="theme-color" content="#15191B"', 'name="theme-color" content="#8A1C17"', "theme colour")
-        html = sub_once(html, '<div class="wrap">', bar("#8A1C17", "TEST APP · OLD VERSION (v39) · boxes go to the TEST LOG"), "page wrapper")
+        html = sub_once(html, '<header class="top">', bar("#8A1C17", "TEST APP · OLD VERSION (v39) · boxes go to the TEST LOG"), "sticky header")
         html = sub_once(html, old.group(0), f"const DEFAULT_BACKEND = '{a.backend}';   // TEST backend only", "built-in backend")
     else:
         html = sub_once(html, "<title>700 Islands Intake", "<title>OLD v39 · 700 Islands Intake", "title")
         html = sub_once(html, 'name="theme-color" content="#15191B"', 'name="theme-color" content="#6B4A12"', "theme colour")
-        html = sub_once(html, '<div class="wrap">', bar("#6B4A12", "OLD VERSION (v39) · its own box list on this phone"), "page wrapper")
+        html = sub_once(html, '<header class="top">', bar("#6B4A12", "OLD VERSION (v39) · its own box list on this phone"), "sticky header")
     (out / "index.html").write_text(html, encoding="utf-8", newline="\n")
 
     sw = git_show("sw.js").decode("utf-8").replace("\r\n", "\n")
@@ -109,6 +154,9 @@ def main():
     sw = sub_once(sw, "keys.filter(k => k !== CACHE)",
                   "keys.filter(k => k !== CACHE && k.replace(/\\d+$/, '') === CACHE.replace(/\\d+$/, ''))",
                   "cache clean-up (its own old caches only)")
+    sw = sub_once(sw, ".catch(() => caches.match(req).then(r => r || caches.match('./index.html')))",
+                  ".catch(() => caches.open(CACHE).then(c => c.match(req).then(r => r || c.match('./index.html'))))",
+                  "offline copy (from its own cache only)")
     (out / "sw.js").write_text(sw, encoding="utf-8", newline="\n")
 
     man = git_show("manifest.webmanifest").decode("utf-8").replace("\r\n", "\n")

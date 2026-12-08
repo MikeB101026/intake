@@ -1,9 +1,11 @@
 // The old version's copy (owner, Dec 8 2026: Settings → Open old version (v39)), built by tools/make_v39_copy.py.
 //  1) The committed v39/ is exactly what the tool builds now (a hand edit, or a copy of another source, fails here).
-//  2) The live copy: its own IndexedDB name, localStorage prefix, cache and bar, and the current app's built-in backend;
-//     everything else is v39 as it was (git 258f790).
+//  2) The live copy: its own IndexedDB name, localStorage prefix (the current app's settings read through), cache and
+//     bar (in v39's sticky header, a Back button), the current app's built-in backend and manifest, offline from its own
+//     cache only, and no row with another box's code taken over; everything else is v39 as it was (git 258f790).
 //  3) The TEST copy (--test): the TEST app's names and settings, the TEST backend, a red TEST bar, never the live backend.
-//  4) The tool refuses a TEST copy without the TEST backend, a backend on the live copy, and a TEST copy on the live one.
+//  4) The tool refuses a TEST copy without the TEST backend, a backend on the live copy, and a TEST copy on the live one
+//     (the old app's built-in backend, or the current app's when they differ).
 //  5) The caches each service worker clears: the current app's never the copy's, the copy's only its own older ones.
 const fs = require('fs'), path = require('path'), os = require('os'), cp = require('child_process');
 const NAME = 'v40_old_copy_build';
@@ -30,19 +32,25 @@ try {
   const html = read(live, 'index.html'), sw = read(live, 'sw.js'), man = JSON.parse(read(live, 'manifest.webmanifest'));
   const backendOf = s => (s.match(/const DEFAULT_BACKEND = '[^']*';/) || [''])[0];
   if (!html.includes("indexedDB.open('intake-v39', 1)") || html.includes("indexedDB.open('intake', 1)")) fail('live copy: IndexedDB not its own');
-  if (!html.includes("const P = 'intake-v39:', PARENT = '', SHARED = ['backendUrl', 'backendToken'];")) fail('live copy: localStorage prefix');
+  if (!html.includes("const P = 'intake-v39:', PARENT = '', SHARED = ['backendUrl', 'backendToken', 'autoSend', 'autoPrint', 'autoPrintN', 'autoSort', 'sharp2', 'alwaysHigh', 'noTotals'];")) fail('live copy: localStorage prefix and the settings read from the current app');
   if (!backendOf(html) || backendOf(html) !== backendOf(read(REPO, 'index.html'))) fail('live copy: built-in backend is not the current app\'s');
-  if (!/id="oldVersionBar"[^>]*>.*OLD VERSION \(v39\).*href="\.\.\/"/.test(html)) fail('live copy: no OLD VERSION bar with a link back');
+  if (!/<header class="top">\n    <div id="oldVersionBar" style="order:-1;flex:0 0 100%;[^>]*>.*OLD VERSION \(v39\).*<button type="button" id="oldBack"/.test(html) || html.split('<header').length !== 2 || /href="\.\.\/"/.test(html))
+    fail('live copy: no OLD VERSION bar in the sticky header with a Back button');
+  if (!html.includes("location.replace('../');") || !html.includes('<link rel="manifest" href="../manifest.webmanifest">')) fail('live copy: Back is not location.replace, or its manifest is not the current app\'s');
+  if (!sw.includes(".catch(() => caches.open(CACHE).then(c => c.match(req).then(r => r || c.match('./index.html'))))") || /caches\.match\(/.test(sw)) fail('live copy: offline it reads other caches than its own');
+  if (!html.includes("&& (!r.bid || String(r.bid).split('.')[0] === b.id));") || !html.includes("['', d.b.id].includes(dayRowSet.get(d.b.day).get(+d.row))")) fail('live copy: may take over a row with another box\'s code');
   if (!sw.includes("const CACHE = 'intake-v39-copy-1';")) fail('live copy: cache name');
   if (man.name !== '700 Islands Intake (old v39)' || man.short_name !== 'Intake v39' || man.start_url !== './' || man.scope !== './') fail('live copy: manifest ' + JSON.stringify(man));
-  // only the expected lines differ from v39: gone are its theme colour, title and IndexedDB name (page), its cache name
-  // and clean-up (service worker); added are the bar and the storage prefix
+  // only the expected lines differ from v39: gone are its theme colour, title, manifest link, IndexedDB name and its 3 ways
+  // to take over a lost send's row (page), its cache name, clean-up and offline copy (service worker); added are the bar,
+  // the storage prefix and the Back button
   const gone = (a, b) => { const set = new Set(b.split('\n')); return a.split('\n').filter(l => !set.has(l)).map(l => l.trim().slice(0, 40)); };
   const added = (a, b) => gone(b, a).length;
   const gh = gone(git('258f790:index.html'), html), gs = gone(git('258f790:sw.js'), sw);
-  if (JSON.stringify(gh) !== JSON.stringify(['<meta name="theme-color" content="#15191', '<title>700 Islands Intake</title>', "const r = indexedDB.open('intake', 1);"]) || gs.length !== 2)
+  if (JSON.stringify(gh) !== JSON.stringify(['<meta name="theme-color" content="#15191', '<title>700 Islands Intake</title>', '<link rel="manifest" href="manifest.webm', "const r = indexedDB.open('intake', 1);",
+    'try { dayRowSet.set(day, new Set(((await', 'const own = dupes.filter(d => isOwnLostR', 'const own = t && allBoxes().find(b => !b']) || gs.length !== 3)
     fail(`live copy drops other v39 lines: ${JSON.stringify(gh)} ${JSON.stringify(gs)}`);
-  if (added(git('258f790:index.html'), html) > 16) fail(`live copy adds ${added(git('258f790:index.html'), html)} lines to v39's page (want the bar and the storage prefix only)`);
+  if (added(git('258f790:index.html'), html) > 32) fail(`live copy adds ${added(git('258f790:index.html'), html)} lines to v39's page (want the bar, the storage prefix and the Back button only)`);
   // 3) the TEST copy
   r = run([test, '--test', '--backend', TEST_URL]);
   if (r.status) throw new Error('TEST build failed: ' + (r.stderr || r.stdout));
@@ -57,6 +65,16 @@ try {
     const x = run([path.join(tmp, 'refused'), ...args]);
     if (x.status === 0) fail(`the tool built ${what}`);
   }
+  // a current app whose built-in backend is not the old app's (as after a backend move): a TEST copy on it is refused
+  // too (the tool from a folder of its own with that app, v39 from this repo's git)
+  const moved = path.join(tmp, 'moved');
+  fs.mkdirSync(path.join(moved, 'tools'), { recursive: true });
+  fs.copyFileSync(path.join(REPO, 'tools', 'make_v39_copy.py'), path.join(moved, 'tools', 'make_v39_copy.py'));
+  fs.writeFileSync(path.join(moved, 'index.html'), read(REPO, 'index.html').replace(/const DEFAULT_BACKEND = '[^']*';/, `const DEFAULT_BACKEND = '${TEST_URL}';`));
+  const gitDir = cp.execFileSync('git', ['-C', REPO, 'rev-parse', '--absolute-git-dir'], { encoding: 'utf8' }).trim();
+  const y = cp.spawnSync(PY, [path.join(moved, 'tools', 'make_v39_copy.py'), path.join(tmp, 'refused2'), '--test', '--backend', TEST_URL], { cwd: moved, encoding: 'utf8', env: Object.assign({}, process.env, { GIT_DIR: gitDir }) });
+  if (y.status === 0) fail('the tool built a TEST copy on the current app\'s backend');
+  else if (!/TEST address equals/.test(y.stderr + y.stdout)) fail('the TEST copy on the current app\'s backend stopped for another reason: ' + (y.stderr || y.stdout).trim().slice(0, 200));
   // 5) which caches each service worker clears (the predicates as written in each sw.js)
   const names = ['intake-v40', 'intake-v39', 'intake-v38', 'intake-test-v40', 'intake-test-v39', 'intake-v39-copy-1', 'intake-v39-copy-0', 'intake-test-v39-copy-1', 'intake-test-v39-copy-0'];
   const curMine = new Function('CACHE', 'return ' + read(REPO, 'sw.js').match(/const MINE = (k => [^;]*);/)[1])('intake-v40');

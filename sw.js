@@ -4,6 +4,9 @@
 const CACHE = 'intake-v40';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 const PAGE_WAIT = 3000;
+// The old version's copy (v39/, tools/make_v39_copy.py) has its own worker and cache: this one never answers for it (on a
+// first open with weak signal it gave the copy's address the NEW app) and never keeps its files.
+const OLD_COPY = new URL('./v39/', location).pathname;
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -19,6 +22,7 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;                         // backend calls are POSTs: never cached
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;               // fonts etc. go straight to the network
+  if (url.pathname.startsWith(OLD_COPY)) return;            // the old version's copy: its own worker, or the network
   const refresh = fetch(req.mode === 'navigate' ? req.url : req, { cache: 'no-cache' }).then(async res => {   // always ask GitHub: its 10-minute cache hid updates
     if (res.ok) await caches.open(CACHE).then(c => c.put(req, res.clone()));
     return res;

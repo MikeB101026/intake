@@ -4760,28 +4760,64 @@ function openSettings() {
   $('#settingsAdvanced').open = !S.cfg.token;
   if (!S.cfg.token) $('#settingsEveryday').before($('#settingsAdvanced'));
   else $('#linkOther').after($('#settingsAdvanced'));
-  $('#oldMsg').textContent = ''; delete $('#oldMsg').dataset.sure;
+  oldSay(''); oldDisarm();
   $('#settings').hidden = false; storageInfo();
 }
 async function storageInfo() {
-  try { const e = await navigator.storage.estimate(); $('#storeInfo').textContent = `Photos on this phone: ${S.photos.size} · ${Math.round((e.usage || 0) / 1048576)} MB used`; } catch (e) {}
+  try { const e = await navigator.storage.estimate(), old = await oldPhotos().catch(() => 0); $('#storeInfo').textContent = `Photos on this phone: ${S.photos.size}${old ? ` (and ${old} in the old version)` : ''} · ${Math.round((e.usage || 0) / 1048576)} MB used`; } catch (e) {}
   $('#storageWarn').hidden = S.storagePersisted !== false;
   $('#storageWarn').textContent = 'This browser refused storage protection. Add this app to your Home Screen, then keep original photos until the card says they are saved to Drive.';
 }
+/* The old version's copy keeps its own photos on this phone (its database APP_ID-v39; the TEST app's copy has its own):
+   counted only when the copy made it, as opening a missing one would make an empty one the copy then can't use. */
+async function oldPhotos() {
+  const name = APP_ID + '-v39';
+  if (!indexedDB.databases || !(await indexedDB.databases()).some(d => d.name === name)) return 0;
+  const d = await new Promise((res, rej) => { const r = indexedDB.open(name, 1); r.onupgradeneeded = () => r.transaction.abort(); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  try { return await new Promise((res, rej) => { const q = d.transaction('photos').objectStore('photos').count(); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
+  finally { d.close(); }
+}
 $('#gearBtn').addEventListener('click', openSettings);
 // Old version (owner, Dec 8 2026): v39's own copy in v39/ (tools/make_v39_copy.py), with its own box list on this phone.
-// Boxes not (all) in the sheet stay here and wait, so the first tap names them and a second one opens it.
-$('#oldBtn').addEventListener('click', () => {
-  const m = $('#oldMsg');
-  if (S.busy || S.saving > 0 || S.ending > 0) { m.textContent = 'Still sending or saving photos: open it when that is done.'; return; }
-  const hw = new Set(holdsWaiting().map(b => b.id));
-  const n = allBoxes().filter(b => hw.has(b.id) || needsCheck(b) || (!b.imported && !b.sheetRow && b.photos.length) || (b.sheetRow && canWrite(b) && isDirty(b))).length;
+// Boxes with something still to go stay here and wait, so the first tap names them and a second one opens it.
+function oldSay(text, warn) { const m = $('#oldMsg'); m.textContent = text; m.className = warn && text ? 'err' : 'muted'; }
+function oldDisarm() { delete $('#oldMsg').dataset.sure; $('#oldBtn').textContent = 'Open old version (v39)'; }
+// Never while something is on its way (it would be cut off). Photo saves and holds that only wait (no signal: up to an
+// hour) don't stop it: they are counted in the warning.
+const oldBusy = () => S.busy || S.saving > 0 || S.ending > 0 ? 'Still sending or saving photos: open it when that is done.'
+  : S.sending.size || S.linking || LINK.cur || HOLDQ.cur ? 'Still sending a hold or photos: open it when that is done.' : '';
+/* The copy's own worker answers its address (owner, Dec 8 2026): on a first open with weak or no signal this app's worker
+   answered it with the NEW app. So the first time (no worker of the copy yet) the copy's worker is put in and must run,
+   and the copy must come from the network, before the page goes there; later opens work offline from the copy's cache. */
+async function oldCopyReady() {
+  const sw = navigator.serviceWorker, scope = new URL('v39/', location.href).href, wait = ms => new Promise(r => setTimeout(r, ms));
+  if (!sw || !sw.controller) return true;                     // no worker on this page: the address goes to the network
+  try {
+    const had = await sw.getRegistration(scope);
+    if (had && had.scope === scope && had.active) return true;
+    const until = Date.now() + 10000, reg = await Promise.race([sw.register('v39/sw.js', { scope: 'v39/' }), wait(10000)]);
+    while (reg && !reg.active && Date.now() < until) await wait(200);
+    if (!reg || !reg.active) return false;
+    const r = await Promise.race([fetch('v39/', { cache: 'no-cache' }), wait(10000)]);
+    return !!(r && r.ok);
+  } catch (e) { return false; }
+}
+$('#oldBtn').addEventListener('click', async () => {
+  const btn = $('#oldBtn'), m = $('#oldMsg');
+  if (btn.disabled) return;
+  if (oldBusy()) return oldSay(oldBusy(), true);
+  const n = allBoxes().filter(b => (b.onHold && b.onHold.due) || needsCheck(b) || (!b.imported && !b.sheetRow && b.photos.length) || (b.sheetRow && canWrite(b) && isDirty(b))
+    || (b.sheetRow && !b.photosLinked && (b.photos.length || linkEdits(b)))).length;
   if (n && m.dataset.sure !== String(n)) {
-    m.dataset.sure = String(n);
-    m.textContent = `${n} box${n === 1 ? ' on this phone isn’t' : 'es on this phone aren’t'} in the sheet yet${hw.size ? ` (${hw.size} held: ${hw.size === 1 ? 'its red row isn’t' : 'their red rows aren’t'} in the sheet)` : ''}. ${n === 1 ? 'It stays' : 'They stay'} here, and the old version can’t see ${n === 1 ? 'it' : 'them'}. Tap again to open it anyway.`;
-    return;
+    m.dataset.sure = String(n); btn.textContent = 'Tap again to open old version';
+    return oldSay(`${n} box${n === 1 ? ' on this phone still has' : 'es on this phone still have'} something to send, update, check, hold or photos to save. ${n === 1 ? 'It stays' : 'They stay'} here, and the old version can’t see ${n === 1 ? 'it' : 'them'}. Tap again to open it anyway.`, true);
   }
-  location.assign('v39/');
+  btn.disabled = true; oldSay('Opening the old version…');
+  const ready = await oldCopyReady();
+  btn.disabled = false;
+  if (!ready) return oldSay('The old version needs signal the first time it opens. Try again with signal.', true);   // (a warning tapped through stays tapped)
+  if (oldBusy()) return oldSay(oldBusy(), true);            // (it started meanwhile)
+  location.replace('v39/');                                 // no step back into this page: Back doesn't bounce between versions
 });
 $('#setClose').addEventListener('click', () => { $('#settings').hidden = true; });
 $('#setSharp').addEventListener('change', e => { S.sharp = e.target.checked; ls.set('sharp2', S.sharp ? '1' : '0'); });
