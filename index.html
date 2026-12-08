@@ -4220,7 +4220,8 @@ function renderList() {
    shot), and cards of those days changed but not updated in the sheet (the day moved on at midnight before Update):
    the latest such day, how many boxes (n) and changed cards (c) it has. */
 function leftElsewhere() {
-  const by = new Map(), add = (d, k) => { const x = by.get(d) || { n: 0, c: 0, checks: 0 }; x[k]++; by.set(d, x); };
+  const by = new Map(), add = (d, k) => { const x = by.get(d) || { n: 0, c: 0, checks: 0, holds: 0 }; x[k]++; by.set(d, x); };
+  const hw = new Set(holdsWaiting().map(b => b.id));    // (holds not in the sheet: counted when nothing above counts the box)
   for (const b of S.boxes.values()) {
     if (b.day === S.day || b.id === S.current) continue;
     if (needsCheck(b)) {
@@ -4228,6 +4229,7 @@ function leftElsewhere() {
       if (b.rowState !== 'gone' || (b.photos.length && !b.photosLinked) || linkEdits(b)) add(b.day, 'checks');
     } else if (!b.imported && !b.sheetRow && b.photos.length) add(b.day, 'n');
     else if (b.sheetRow && canWrite(b) && isDirty(b)) add(b.day, 'c');      // (only one Update can write: see canWrite)
+    else if (hw.has(b.id)) add(b.day, 'holds');
   }
   const day = [...by.keys()].sort().pop();
   return day ? Object.assign({ day }, by.get(day)) : null;
@@ -4237,19 +4239,23 @@ function renderBar() {
   if (!S.ready) { btn.textContent = 'Loading…'; btn.disabled = true; btn.dataset.mode = ''; return; }
   const sentToday = allBoxes().some(b => b.day === S.day && b.sheetRow);
   // Held boxes of any day whose hold isn't in the sheet and needs a tap or a retry: after "need checking" (SPEC-HOLD).
-  const hn = holdsWaiting().length, holdHere = hn && holdsWaiting().some(b => b.day === S.day);
-  const mode = S.busy ? '' : (n ? 'send' : (d ? 'update' : (c ? 'check' : (hn ? 'holds' : (u ? 'photos' : '')))));
-  // Nothing to tap on this day, but boxes of another day aren't in the sheet: never "✓ All sent" then — a grey note says
-  // so, and can't be tapped (owner, Dec 8 2026: a tap that opened that day moved workers to another day by accident).
-  const away = S.busy || mode ? null : leftElsewhere();
+  // (only the day on screen's: another day's are named by the grey note below, as its tap never opens another day)
+  const hn = holdsWaiting().filter(b => b.day === S.day).length;
+  // Nothing to send, update, check or hold on this day, but boxes of another day aren't in the sheet: never "✓ All sent"
+  // then — a grey note says so, and can't be tapped (owner, Dec 8 2026: a tap that opened that day moved workers to
+  // another day by accident). That comes before photos still to save (they go again by themselves), never before Send
+  // or Update.
+  const away = S.busy || n || d || c || hn ? null : leftElsewhere();
+  const mode = S.busy ? '' : (n ? 'send' : (d ? 'update' : (c ? 'check' : (hn ? 'holds' : (away ? '' : (u ? 'photos' : ''))))));
   const waitV11 = !mode && !away && !S.busy && !idMode() && !!S.cfg.url && allBoxes().some(b => b.day === S.day && b.sheetRow && waits(b));   // WAIT: nothing to tap
   const when = away && (away.day.slice(0, 4) === TODAY().slice(0, 4) ? capsDate(away.day).slice(0, -5) : capsDate(away.day));
   const other = away && (away.n ? `${away.n} box${away.n === 1 ? '' : 'es'} of ${when} not in the sheet${away.c ? `, ${away.c} changed` : ''}` : away.c ? `${away.c} changed row${away.c === 1 ? '' : 's'} of ${when} not updated` : '');
   const otherChecks = away && away.checks ? `${other ? `, ${away.checks} more` : `${away.checks} box${away.checks === 1 ? '' : 'es'} of ${when}`} need${away.checks === 1 ? 's' : ''} checking` : '';
+  const otherHolds = away && away.holds ? `${other || otherChecks ? ', ' : ''}${away.holds} hold${away.holds === 1 ? '' : 's'}${other || otherChecks ? '' : ` of ${when}`} not in the sheet yet` : '';
   btn.textContent = S.busy ? `Sending ${S.sending.size || ''}…`.replace('  ', ' ')
-    : away ? `${other}${otherChecks}`
+    : away ? `${other}${otherChecks}${otherHolds}`
     : ({ send: `Send ${n} to sheet`, update: `Update ${d} changed row${d === 1 ? '' : 's'}`, check: `${c} box${c === 1 ? '' : 'es'} need${c === 1 ? 's' : ''} checking — tap to see them`,
-      holds: `${hn} hold${hn === 1 ? '' : 's'} not in the sheet yet — tap to ${holdHere ? 'see' : 'try again'}`, photos: `Save photos for ${u} row${u === 1 ? '' : 's'}` }[mode]
+      holds: `${hn} hold${hn === 1 ? '' : 's'} not in the sheet yet — tap to see`, photos: `Save photos for ${u} row${u === 1 ? '' : 's'}` }[mode]
       || (waitV11 ? WAIT_TEXT : sentToday ? '✓ All sent' : 'Nothing ready to send'));
   btn.disabled = !mode;
   btn.classList.toggle('done', !mode && !away && !S.busy && sentToday && !waitV11);
@@ -4411,7 +4417,9 @@ $('#sendBtn').addEventListener('click', () => {
   const m = $('#sendBtn').dataset.mode;
   if (!m) return;
   $('#sendBtn').dataset.mode = ''; $('#sendBtn').disabled = true;     // one tap only: locked until this finishes
-  if (m === 'check') { needsFromBar = true; render(); revealControl('#boxes .card-top'); return; }
+  // The day's boxes that need checking, afresh (shownView): with no chip or search behind them, so when none is left the
+  // list is the whole day (renderList) — nothing the worker was on disappears.
+  if (m === 'check') { needsFromBar = true; statusFilter = ''; cardSearch = ''; $('#daySearch').value = ''; shownView = ''; render(); revealControl('#boxes .card-top'); return; }
   if (m === 'holds') {                                   // holds not in the sheet: they go again now, and this day's first one
     retryHoldOps('tap'); autoSend();                     // opens (never another day: owner, Dec 8 2026)
     const b = holdsWaiting().find(x => x.day === S.day);
