@@ -64,11 +64,22 @@ function buildSite(app, SITE) {
   html = html.slice(0, end) + 'window.__ev = s => eval(s);\n' + html.slice(end);
   html = html.replace("navigator.serviceWorker.register('sw.js')", "Promise.reject('no sw in tests')");
   fs.writeFileSync(path.join(SITE, 'index.html'), html);
+  // The old version's copy (v39/, tools/make_v39_copy.py), served as on GitHub Pages: Settings → Open old version.
+  const OLD = path.join(REPO, 'v39');
+  if (fs.existsSync(path.join(OLD, 'index.html'))) {
+    fs.mkdirSync(path.join(SITE, 'v39'));
+    for (const f of ['sw.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png']) fs.copyFileSync(path.join(OLD, f), path.join(SITE, 'v39', f));
+    let old = fs.readFileSync(path.join(OLD, 'index.html'), 'utf8').split(String.fromCharCode(13)).join('');
+    const e2 = old.lastIndexOf('})();\n</script>');
+    if (e2 < 0) throw new Error('could not find the end of the old copy\'s script');
+    old = old.slice(0, e2) + 'window.__ev = s => eval(s);\n' + old.slice(e2);
+    fs.writeFileSync(path.join(SITE, 'v39', 'index.html'), old.replace("navigator.serviceWorker.register('sw.js')", "Promise.reject('no sw in tests')"));
+  }
 }
 function serve(port, SITE) {
   const types = { '.html': 'text/html', '.js': 'text/javascript', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
   const srv = http.createServer((q, r) => {
-    const f = path.join(SITE, decodeURIComponent(new URL(q.url, 'http://x').pathname).replace(/^\/+/, '') || 'index.html');
+    const f = path.join(SITE, decodeURIComponent(new URL(q.url, 'http://x').pathname).replace(/^\/+/, '').replace(/(^|\/)$/, '$1index.html'));   // a folder: its index.html (as GitHub Pages)
     fs.readFile(f, (e, d) => { if (e) { r.writeHead(404); r.end(); } else { r.writeHead(200, { 'Content-Type': types[path.extname(f)] || 'application/octet-stream', 'Cache-Control': 'no-store' }); r.end(d); } });
   });
   return new Promise((res, rej) => { srv.once('error', rej); srv.listen(port, '127.0.0.1', () => res(srv)); });
@@ -130,14 +141,14 @@ const IDLE = L.IDLE + ' && !LINK.q.length && !S.linking && !syncBusy';
 async function idle(P, timeout = 30000) { await L.waitFor(P.t, IDLE, timeout); await P.t.page.waitForTimeout(250); await L.waitFor(P.t, IDLE, timeout); }
 // Boxes (lib_g4.readyBox / lib_g2.sentBox records) with a label photo and an inside photo each, written into the phone's
 // storage; the app then starts on them, as after the operator shot and read them.
-async function seed(P, boxes, shapes = ['L1', 'A']) {
+async function seed(P, boxes, shapes = ['L1', 'A'], db) {             // db: the old version's copy ('intake-v39'), else the app's
   const photos = [];
   for (const b of boxes) {
     b.photos = b.photos || [];
     if (!b.photos.length) (b._shapes || shapes).forEach((s, i) => { const id = `${b.id}p${i}`; photos.push({ id, shape: s, kind: /^L/.test(s) ? 'label' : 'item', box: b.id, t: Date.now() - 55000 }); b.photos.push(id); });
     delete b._shapes;
   }
-  await G.G2.inject(P.t, photos, boxes);
+  await G.G2.inject(P.t, photos, boxes, db);
   await P.reload();
 }
 const ready = o => G.readyBox(Object.assign({}, o, { row: Object.assign({ shipper: 'UPS' }, o.row || {}) }));

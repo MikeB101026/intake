@@ -79,11 +79,11 @@ async function otherRow(t, ctl, { row, day, cells, shapes }) {
 }
 // Writes photos (JPEGs of lib_g1 shapes) and boxes straight into the app's storage; reload() then boots with them.
 // photos: [{ id, shape, kind, src, t, box }]; boxes: full box records.
-async function inject(t, photos, boxes) {
+async function inject(t, photos, boxes, db = 'intake') {   // db: the app's IndexedDB name (the old version's copy: 'intake-v39')
   const ph = [];
   for (const p of photos) ph.push(Object.assign({}, p, { b64: (await L.jpeg(t.page, p.shape)).toString('base64'), h: Math.round(1000 * L.SHAPES[p.shape]) }));
-  await t.page.evaluate(async ([ph, bx]) => {
-    const d = await new Promise((res, rej) => { const r = indexedDB.open('intake', 1); r.onupgradeneeded = () => { r.result.createObjectStore('photos', { keyPath: 'id' }); r.result.createObjectStore('boxes', { keyPath: 'id' }); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  await t.page.evaluate(async ([ph, bx, db]) => {
+    const d = await new Promise((res, rej) => { const r = indexedDB.open(db, 1); r.onupgradeneeded = () => { r.result.createObjectStore('photos', { keyPath: 'id' }); r.result.createObjectStore('boxes', { keyPath: 'id' }); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
     await new Promise((res, rej) => {
       const tx = d.transaction(['photos', 'boxes'], 'readwrite');
       for (const p of ph) {
@@ -94,7 +94,7 @@ async function inject(t, photos, boxes) {
       tx.oncomplete = res; tx.onerror = () => rej(tx.error);
     });
     d.close();
-  }, [ph, boxes]);
+  }, [ph, boxes, db]);
 }
 // A box record as the app keeps it, already in the sheet (override any field). Sent by v40 on backend v11 with box codes:
 // its row carries its code (rid: ridFor(id), made by the main access code), it was accepted with the cells it sent, and

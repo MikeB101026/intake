@@ -388,6 +388,12 @@ button{cursor:pointer}
       <div id="setStatus" class="muted"></div>
       <label class="check"><input type="checkbox" id="setHigh"> Always read at high effort (slower; normally it reads at medium and switches to high by itself when anything looks unsure)</label>
     </details>
+    <div class="more-label">OLD VERSION</div>
+    <div class="link-box" id="oldBox">
+      <span class="muted">The app as it was before the Dec 8 update. It sends to the same sheet but keeps its own box list on this phone: boxes here stay here. Its top bar brings you back.</span>
+      <button class="btn" id="oldBtn" type="button">Open old version (v39)</button>
+      <div class="muted" id="oldMsg" aria-live="polite"></div>
+    </div>
     <div class="muted" id="storeInfo"></div>
     <div class="bad" id="storageWarn" hidden></div>
     <button class="btn danger" id="purgeBtn" type="button">Delete photos of boxes already in the sheet (older than 7 days)</button>
@@ -4754,6 +4760,7 @@ function openSettings() {
   $('#settingsAdvanced').open = !S.cfg.token;
   if (!S.cfg.token) $('#settingsEveryday').before($('#settingsAdvanced'));
   else $('#linkOther').after($('#settingsAdvanced'));
+  $('#oldMsg').textContent = ''; delete $('#oldMsg').dataset.sure;
   $('#settings').hidden = false; storageInfo();
 }
 async function storageInfo() {
@@ -4762,6 +4769,20 @@ async function storageInfo() {
   $('#storageWarn').textContent = 'This browser refused storage protection. Add this app to your Home Screen, then keep original photos until the card says they are saved to Drive.';
 }
 $('#gearBtn').addEventListener('click', openSettings);
+// Old version (owner, Dec 8 2026): v39's own copy in v39/ (tools/make_v39_copy.py), with its own box list on this phone.
+// Boxes not (all) in the sheet stay here and wait, so the first tap names them and a second one opens it.
+$('#oldBtn').addEventListener('click', () => {
+  const m = $('#oldMsg');
+  if (S.busy || S.saving > 0 || S.ending > 0) { m.textContent = 'Still sending or saving photos: open it when that is done.'; return; }
+  const hw = new Set(holdsWaiting().map(b => b.id));
+  const n = allBoxes().filter(b => hw.has(b.id) || needsCheck(b) || (!b.imported && !b.sheetRow && b.photos.length) || (b.sheetRow && canWrite(b) && isDirty(b))).length;
+  if (n && m.dataset.sure !== String(n)) {
+    m.dataset.sure = String(n);
+    m.textContent = `${n} box${n === 1 ? ' on this phone isn’t' : 'es on this phone aren’t'} in the sheet yet${hw.size ? ` (${hw.size} held: ${hw.size === 1 ? 'its red row isn’t' : 'their red rows aren’t'} in the sheet)` : ''}. ${n === 1 ? 'It stays' : 'They stay'} here, and the old version can’t see ${n === 1 ? 'it' : 'them'}. Tap again to open it anyway.`;
+    return;
+  }
+  location.assign('v39/');
+});
 $('#setClose').addEventListener('click', () => { $('#settings').hidden = true; });
 $('#setSharp').addEventListener('change', e => { S.sharp = e.target.checked; ls.set('sharp2', S.sharp ? '1' : '0'); });
 $('#setAutoSort').addEventListener('change', e => { S.autoSort = e.target.checked; ls.set('autoSort', S.autoSort ? '1' : '0'); });

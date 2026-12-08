@@ -10,11 +10,12 @@ build must keep everything that origin shares apart. Every name comes from one a
   - the offline cache is "intake-test-v…"; each service worker clears only its own old caches (sw.js)
   - the built-in backend address is the TEST backend (or empty, so the app asks for one; never the live one)
 It also marks the app TEST everywhere a person looks: a red bar on top, the tab title, the home-screen name.
+With --backend it also builds the TEST app's copy of the old version in v39/ (tools/make_v39_copy.py --test).
 
 Usage: python tools/make_test_build.py OUT_DIR [--backend https://script.google.com/macros/s/…/exec]
 Every replacement must match exactly once, or the build stops (so a changed app never builds silently wrong).
 """
-import argparse, pathlib, re, shutil, sys
+import argparse, pathlib, re, shutil, subprocess, sys
 
 SRC = pathlib.Path(__file__).resolve().parent.parent
 LIVE_BACKEND_RE = re.compile(r"const DEFAULT_BACKEND = '[^']*';")
@@ -93,6 +94,11 @@ def main():
     for icon in ("icon-192.png", "icon-512.png"):
         shutil.copyfile(SRC / icon, out / icon)
     print(f"test build of {m.group(1)} written to {out} (backend: {a.backend or 'none, set it in Settings'})")
+    # Settings → "Open old version (v39)" opens v39/: the TEST app's own copy of v39, on the TEST backend
+    if a.backend:
+        subprocess.run([sys.executable, str(SRC / "tools" / "make_v39_copy.py"), str(out / "v39"), "--test", "--backend", a.backend], check=True)
+    else:
+        print("no old version copy in v39/ (it needs the TEST backend: --backend)")
 
 
 if __name__ == "__main__":
