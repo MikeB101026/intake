@@ -87,7 +87,8 @@ function serve(port, SITE) {
 // A phone: { t (page, ev, errs — as h.js's start gives), W, app, token, bodies (its own requests), lose {op: n} (done, then
 // the answer is lost on the way back), offline (true: nothing arrives), hook(op, body), setApp(app) (the app updated or
 // put back on the same storage), close() }.
-async function phone(W, { app = 'v40', device = null, token, autoSend = false, wait = true } = {}) {
+// askPieces: the piece count asked as a box starts (Settings → FEATURES): off unless asked for (as h.js).
+async function phone(W, { app = 'v40', device = null, token, autoSend = false, wait = true, askPieces = false } = {}) {
   let port, SITE, srv;
   for (let tries = 0; ; tries++) {
     port = 18790 + Math.floor(Math.random() * 1000); SITE = path.join(__dirname, 'site-' + port);
@@ -104,9 +105,10 @@ async function phone(W, { app = 'v40', device = null, token, autoSend = false, w
   page.on('console', m => { if (m.type() === 'error') errs.push('console: ' + m.text()); });
   await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ status: 200, contentType: 'text/css', body: '' }));
   await page.route('https://fonts.gstatic.com/**', route => route.fulfill({ status: 200, contentType: 'font/woff2', body: '' }));
-  await page.addInitScript(([tk, auto]) => {
+  await page.addInitScript(([tk, auto, ask]) => {
     if (!localStorage.getItem('backendUrl')) { localStorage.setItem('backendUrl', 'https://backend.test/exec'); localStorage.setItem('backendToken', tk); if (!auto) localStorage.setItem('autoSend', '0'); }
-  }, [tok, autoSend]);
+    if (localStorage.getItem('askPieces') === null) localStorage.setItem('askPieces', ask ? '1' : '0');
+  }, [tok, autoSend, askPieces]);
   await page.route('https://backend.test/**', async route => {
     let body = {}; try { body = JSON.parse(route.request().postData() || '{}'); } catch (e) {}
     const op = body.op;

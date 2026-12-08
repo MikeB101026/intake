@@ -25,7 +25,10 @@ function serve(port, SITE) {
 // port: pick a different one per test file if tests run at the same time (each port gets its own site copy).
 // token: the access code the linked app uses ('tok' = the main log; a dev_… code = a linked device on the MARC log).
 // The default backend's sheet is returned as `fake` (fake.rows[tab]: row n is fake.rows[tab][n - 10]; see defaultReply).
-async function start({ repo = process.env.REPO || require('path').resolve(__dirname, '..'), port = 18790 + Math.floor(Math.random() * 1000), backend, linked = true, fakeCam = true, token = 'tok' } = {}) {
+// askPieces: the piece count asked as a box starts (Settings → FEATURES, on for workers) — off in tests unless asked for
+// here or turned on in the page (only a phone that never had it set: a test's own choice stays across reloads); null:
+// left as a new phone has it (unset: on).
+async function start({ repo = process.env.REPO || require('path').resolve(__dirname, '..'), port = 18790 + Math.floor(Math.random() * 1000), backend, linked = true, fakeCam = true, token = 'tok', askPieces = false } = {}) {
   // A port another run is using (the same test in another copy of the repo) is not an error: a free one is taken.
   let SITE, srv;
   for (let tries = 0; ; tries++) {
@@ -41,6 +44,7 @@ async function start({ repo = process.env.REPO || require('path').resolve(__dirn
   const args = fakeCam ? ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] : [];
   const browser = await chromium.launch({ args, executablePath: process.env.CHROMIUM_PATH || undefined });
   const ctx = await browser.newContext({ viewport: { width: 412, height: 915 }, permissions: ['camera'] });
+  if (askPieces !== null) await ctx.addInitScript(on => { try { if (localStorage.getItem('askPieces') === null) localStorage.setItem('askPieces', on ? '1' : '0'); } catch (e) {} }, askPieces);
   const page = await ctx.newPage();
   const errs = [], calls = [];
   const fake = { tab: 'MAIN LOG (MBS)', rows: { 'MAIN LOG (MBS)': [], MARC: [] }, jobs: [], printSeen: 0 };

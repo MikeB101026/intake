@@ -19,7 +19,7 @@ has('setProof(card.dataset.id', 'proof count persistence');
 
 // Main-screen controls and filters stay local to the selected day's cards.
 has('id="phoneCamBtn"', 'bottom phone camera button');
-has("$('#phoneCamBtn').addEventListener('click', () => $('#nativeCam').click())", 'bottom phone camera handler');
+has("$('#phoneCamBtn').addEventListener('click', () => askPieces(() => $('#nativeCam').click()))", 'bottom phone camera handler');   // (a new box: its piece count first)
 has("new ResizeObserver(sizeBottomBar).observe(bottomBar)", 'measured bottom bar');
 has("style.setProperty('--bar-gap'", 'dynamic page bottom gap');
 has("id=" + '"dayChips"', 'day status chips');
