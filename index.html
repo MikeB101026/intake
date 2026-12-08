@@ -299,6 +299,20 @@ button{cursor:pointer}
 .lb-tools button.warn{background:#F8DCDA;color:#8A1C17}
 .lb-tools #lbDel{margin-left:auto}
 @media (prefers-reduced-motion:reduce){.flash{transition:none}}
+/* Piece count (owner, Dec 8 2026): asked as a box starts (over the camera too: above it), and on the card */
+#pcPrompt{z-index:45}
+#pcN{font:700 48px/1 var(--f-mono);width:2.8ch;text-align:center;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);padding:4px 0;-moz-appearance:textfield;appearance:textfield}
+#pcGo{flex:2}
+.pcs{display:flex;align-items:center;gap:6px}
+.pcs .btn{flex:none;width:44px;padding:0;font-size:20px}
+.f .pcs input{flex:1;min-width:0;height:44px;padding:0 2px;text-align:center;font:600 17px var(--f-mono);-moz-appearance:textfield;appearance:textfield}
+.pcs input::-webkit-inner-spin-button,.pcs input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+/* Settings → FEATURES turned off */
+#settingsFeatures{display:flex;flex-direction:column;gap:12px}
+.each-off #ppEachRow,.old-off #oldHead,.old-off #oldBox{display:none!important}
+.flag-off #flagHead,.flag-off #flagOld{display:none!important}   /* error flag off: one message under the header, as before the flag */
+.flag-off .flag{max-height:none;overflow:visible;margin-top:12px}
+.flag-off .notice.action-notice{position:fixed;z-index:7;left:16px;right:16px;bottom:calc(var(--bar-gap,0px) + 8px);max-width:728px;max-height:max(64px,calc(100dvh - var(--bar-gap,0px) - 160px));margin:0 auto;overflow:auto}
 </style>
 </head>
 <body>
@@ -385,6 +399,13 @@ button{cursor:pointer}
       <label class="check"><input type="checkbox" id="setAutoPrint"> Print the label automatically when a box goes into the sheet (the “Print label” button always works too)</label>
       <div class="pp-set"><span>Labels per box when printing automatically</span><button type="button" class="btn small pp-step-s" id="apMinus" aria-label="One label fewer">−</button><b id="apN">1</b><button type="button" class="btn small pp-step-s" id="apPlus" aria-label="One label more">+</button></div>
     </div>
+    <div class="more-label">FEATURES</div>
+    <div id="settingsFeatures">
+      <label class="check"><input type="checkbox" id="setAskPieces"> Ask for the piece count on each new box</label>
+      <label class="check"><input type="checkbox" id="setErrFlag"> Error flag (red messages stay at the top, as a list)</label>
+      <label class="check"><input type="checkbox" id="setPrintEach"> Labels of each number in the print pop-up</label>
+      <label class="check"><input type="checkbox" id="setOldVersion"> Open old version (v39) button</label>
+    </div>
     <div class="more-label" id="devicesHeading">DEVICES</div>
     <div class="link-box" id="linkOther" hidden>
       <b>Link another device</b>
@@ -404,7 +425,7 @@ button{cursor:pointer}
       <div id="setStatus" class="muted"></div>
       <label class="check"><input type="checkbox" id="setHigh"> Always read at high effort (slower; normally it reads at medium and switches to high by itself when anything looks unsure)</label>
     </details>
-    <div class="more-label">OLD VERSION</div>
+    <div class="more-label" id="oldHead">OLD VERSION</div>
     <div class="link-box" id="oldBox">
       <span class="muted">The app as it was before the Dec 8 update. It sends to the same sheet but keeps its own box list on this phone: boxes here stay here. Its top bar brings you back.</span>
       <button class="btn" id="oldBtn" type="button">Open old version (v39)</button>
@@ -443,6 +464,15 @@ button{cursor:pointer}
     <b id="paceTitle">My work · today · this device</b>
     <div class="pw" id="paceBody"></div>
     <div class="row-actions"><button type="button" class="btn primary" id="paceClose">Close</button></div>
+  </div>
+</div>
+<!-- piece count of the box about to start (askPieces; Settings → FEATURES) -->
+<div class="pp" id="pcPrompt" hidden role="dialog" aria-modal="true" aria-labelledby="pcTitle">
+  <div class="pp-in">
+    <b id="pcTitle">How many pieces?</b>
+    <div class="muted" id="pcName"></div>
+    <div class="pp-count"><button type="button" class="btn pp-step" id="pcMinus" aria-label="One piece fewer">−</button><input id="pcN" type="number" inputmode="numeric" min="1" max="99" value="1" aria-label="How many pieces (tap to type)"><button type="button" class="btn pp-step" id="pcPlus" aria-label="One piece more">+</button></div>
+    <div class="row-actions"><button type="button" class="btn primary" id="pcGo">OK</button><button type="button" class="btn" id="pcCancel">Cancel</button></div>
   </div>
 </div>
 
@@ -737,6 +767,8 @@ const S = {
 };
 let resolveReady;
 const READY = new Promise(r => { resolveReady = r; });
+// Settings → FEATURES (owner, Dec 8 2026: "have all of them be able to be enabled or disabled"): on unless turned off, per phone.
+Object.assign(S, { askPieces: ls.get('askPieces') !== '0', errFlag: ls.get('errFlag') !== '0', printEach: ls.get('printEach') !== '0', oldVersion: ls.get('oldVersion') !== '0' });
 const photoUrl = id => {
   if (S.urls.has(id)) return S.urls.get(id);
   const p = S.photos.get(id);
@@ -1385,7 +1417,7 @@ async function currentBox() {
   await READY;
   try { followToday(); } catch (e) {}                // past midnight: the screen follows, and a box left in progress is finished
   let b = S.current && S.boxes.get(S.current);
-  if (!b || b.sheetRow || (b.day !== TODAY() && !keepOld(b))) { b = await newBox(); S.current = b.id; ls.set('curBox', b.id); }
+  if (!b || b.sheetRow || (b.day !== TODAY() && !keepOld(b))) { b = await newBox(pcTake()); S.current = b.id; ls.set('curBox', b.id); pcMade(b.id); }   // (its piece count: pcTake)
   return b.id;
 }
 /* The box in progress is from an earlier day. Touched in the last 2 hours: one package shot across midnight, so it stays
@@ -1471,13 +1503,55 @@ function camBoxLabel() {
   const nextSeq = 1 + Math.max(0, ...allBoxes().filter(x => x.day === TODAY()).map(x => x.seq || 0));
   $('#camBox').textContent = 'BOX #' + (b ? b.seq : nextSeq);
 }
-$('#camBtn').addEventListener('click', () => {
+/* ================= piece count ==========   (owner, Dec 8 2026: "a section for piece count, entered before hand… I would
+   prefer to be prompted"): a tap that starts a new box (QUICK CAM, PHONE CAMERA, PHOTOS, the camera's NEXT BOX) asks
+   how many pieces first. The next box made takes it as its Pieces (the sheet's PIECES, column C; its card's Pieces
+   changes it). One tap on OK (1 is picked) or Cancel goes on with 1, as before. Nothing waits on it: a photo taken while
+   it is up (volume key) starts the box, which gets the answer then, so no photo is ever held up or lost. Off in
+   Settings → FEATURES: every box is 1 piece unless its card says more. */
+const PC = { n: 0, v: 1, open: false, box: null, go: null };
+// The next photo starts a new box: none in progress (or it is being finished), and no photo on its way that makes one.
+const startsBox = () => { const b = S.current && S.boxes.get(S.current); return S.ending > 0 || (!S.saving && !(b && !b.sheetRow && (b.day === TODAY() || keepOld(b)))); };
+const pcTake = () => { const n = PC.n || 1; PC.n = 0; return n; };          // the next box's pieces (asked: once)
+const pcMade = id => { if (PC.open && !PC.box) PC.box = id; };              // made while it is asked: the answer goes to it
+function askPieces(go) {
+  if (!S.askPieces || !S.ready || !startsBox()) return go && go();
+  const b = S.current && S.boxes.get(S.current), empty = b && !b.sheetRow && !b.photos.length ? b : null;   // (an empty box stays in progress: it is that one)
+  PC.n = 0; PC.box = empty ? empty.id : null; PC.go = go || null; PC.open = true;
+  $('#pcName').textContent = `Box #${empty ? empty.seq : 1 + Math.max(0, ...allBoxes().filter(x => x.day === TODAY()).map(x => x.seq || 0))} · you can change it on its card later`;
+  pcSet(1); $('#pcPrompt').hidden = false; $('#pcGo').focus();
+}
+function pcSet(n, typing) { PC.v = Math.min(99, Math.max(1, n || 1)); if (!typing) $('#pcN').value = String(PC.v); $('#pcMinus').disabled = PC.v <= 1; $('#pcPlus').disabled = PC.v >= 99; }
+function pcDone(n) {
+  if (!PC.open) return;
+  const go = PC.go, id = PC.box; PC.open = false; PC.go = null; PC.box = null; $('#pcPrompt').hidden = true;
+  if (id) patchBox(id, x => { x.row.pieces = n; }).catch(() => {}); else PC.n = n;
+  if (go) go();                                    // still in the tap: the phone's camera or gallery may open from here
+}
+$('#pcMinus').addEventListener('click', () => pcSet(PC.v - 1));
+$('#pcPlus').addEventListener('click', () => pcSet(PC.v + 1));
+$('#pcN').addEventListener('input', e => { const v = parseInt(e.target.value, 10); if (v >= 1) pcSet(v, v <= 99); });
+$('#pcN').addEventListener('change', () => pcSet(PC.v));
+$('#pcN').addEventListener('focus', e => e.target.select());
+$('#pcN').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); pcDone(PC.v); } });
+$('#pcPrompt').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); });   // its keys are not a shot (camera)
+$('#pcGo').addEventListener('click', () => pcDone(PC.v));
+$('#pcCancel').addEventListener('click', () => pcDone(1));
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && PC.open) pcDone(1); });
+// PHONE CAMERA and PHOTOS are labels that open the phone's camera or gallery by themselves: asked first, opened from OK.
+for (const l of document.querySelectorAll('.start label')) l.addEventListener('click', e => {
+  const input = $('#' + l.htmlFor);
+  if (!S.askPieces || !S.ready || input.disabled || !startsBox()) return;
+  e.preventDefault(); askPieces(() => input.click());
+});
+$('#camBtn').addEventListener('click', () => askPieces(() => {
   if (window.AndroidIntake) { window.AndroidIntake.openCamera(); return; }   // Android app: its native camera
   openCamera(null); camBoxLabel();
-});
+}));
 $('#shutter').addEventListener('click', shoot);
 $('#video').addEventListener('click', shoot);
-$('#newBoxBtn').addEventListener('click', () => afterPhotos(() => finishCurrent(false)));   // the camera stays open: read ahead
+// The camera stays open: read ahead. The next box's piece count is asked over it (DONE or Close tapped meanwhile: not).
+$('#newBoxBtn').addEventListener('click', () => afterPhotos(() => { finishCurrent(false); if (!CAM.closing && !$('#cam').hidden) askPieces(); }));
 $('#torchBtn').addEventListener('click', async () => {
   if (!CAM.track) return;
   CAM.torch = !CAM.torch;
@@ -1684,7 +1758,8 @@ function noteLeft() {
   });
 }
 // After a reload (low memory) these can come before the app has loaded its boxes: they wait for it, as photos do.
-window.__nativeNextBox = () => { paceTick(); photoJob(async () => { await READY; await noteLeft(); finishCurrent(false); }); };
+// (Its next box is 1 piece unless its card says more: nothing can be asked over the Android camera.)
+window.__nativeNextBox = () => { paceTick(); photoJob(async () => { await READY; await noteLeft(); finishCurrent(false); PC.n = 0; }); };
 window.__nativeDone = () => { paceTick(); photoJob(async () => { await READY; await noteLeft(); finishCurrent(); render(); }); };
 window.__isNativeApp = !!window.AndroidIntake;
 
@@ -1782,8 +1857,9 @@ function blankBox() {
   return { id: uid(), day, seq, createdAt: Date.now(), photos: [], note: '', status: 'new', row: { customer: '', tracking: '', pieces: 1, weight: '', shipper: '', invoice: false, contents: '' },
     proof: [], flags: [], badges: [], read: null, readError: '', edited: {}, ok: false, sheetRow: null, sentCells: null, trk4s: [], noTotals: S.noTotals };
 }
-async function newBox() {
+async function newBox(pieces) {
   const b = blankBox();
+  if (pieces > 1) b.row.pieces = Math.min(99, pieces);   // the piece count asked when it started (askPieces)
   try { await saveBox(b); }
   catch (e) { S.boxes.delete(b.id); trkIdx = null; render(); throw e; }   // not saved (phone full): no empty card, no number used up
   return b;
@@ -2629,7 +2705,8 @@ function autoLabel(ids) {
   for (const id of ids) {
     const b = S.boxes.get(id); if (!b || b.autoLabel) continue;
     b.autoLabel = Date.now(); patchBox(id, x => { x.autoLabel = x.autoLabel || b.autoLabel; }).catch(() => {});
-    printLabel(b, true, S.autoPrintN);
+    const n = piecesOf(b);
+    if (n > 1) printLabel(b, true, n, true); else printLabel(b, true, S.autoPrintN);   // N pieces: 1 / N … N / N, one each
   }
 }
 async function sendFailed(list, e, automatic) {
@@ -3305,9 +3382,11 @@ $('#hpGo').addEventListener('click', () => {
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.holdFor) hpClose(); });
 /* ================= label printing ==========   "Print label" sends the customer name (and piece, e.g. 1 / 2) to the backend; the print helper on the
    laptop prints the 700 Islands label on the D520 a few seconds later (tools/print_agent.py). */
-/* Every box's label says 1 / 1 (operator's rule: one box = one piece). A "2 OF 2" printed on the carrier's
-   label does NOT carry over; numbered labels (1 / N … N / N) only come from "Number them" in the print pop-up. */
+/* A box of one piece: its label says 1 / 1. A "2 OF 2" printed on the carrier's label does NOT carry over; numbered
+   labels (1 / N … N / N) come from the box's own Pieces (owner, Dec 8 2026: asked as it starts, or on its card: Print
+   label and automatic printing number them) or from "Number them" in the print pop-up. */
 function pieceOf() { return '1 / 1'; }
+const piecesOf = b => Math.min(99, Math.max(1, parseInt((b.row || {}).pieces, 10) || 1));   // the box's Pieces (column C), 1–99
 const PRINT_MAX = 99, PRINT_EACH = 5;           // (5: the most copies the backend takes in one job)
 /* n labels → backend jobs: the same label in batches of up to 5 copies, or one job per numbered label
    (from / n … to / n; normally 1 / n … n / n, or just some of them, e.g. 13 / 28 … 28 / 28 or only 7 / 28).
@@ -3726,14 +3805,17 @@ setInterval(syncDay, 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { syncDay(); if (S.cfg.url) loadWatch(); } });
 /* "Print label" opens this: + / − picks how many, then Print. */
 /* "Print 1/N…" on the card opens it numbered, with the count selected so the total can be typed straight away. */
+/* A box of N pieces (its Pieces, owner, Dec 8 2026) opens numbered with N: 1 / N … N / N; Print 1/N… starts from N too.
+   Labels of each number off (Settings → FEATURES): one of each. */
 function openPrintPrompt(b, numbered) {
   if (!caps(b.row.customer) || S.printing.has(b.id)) return;
-  const n = numbered ? Math.min(PRINT_MAX, Math.max(2, +b.lastPrintTotal || 2)) : 1;
-  S.pp = { id: b.id, n, box: b, from: 1, to: n, each: Math.min(PRINT_EACH, Math.max(1, +b.lastPrintEach || 1)) };
-  $('#ppName').textContent = numbered ? `${caps(b.row.customer)} · numbered 1 / N … N / N — how many?` : `${caps(b.row.customer)} · ${pieceOf(b)}`;
+  const pcs = piecesOf(b), typing = !!numbered; if (pcs > 1) numbered = true;
+  const n = numbered ? Math.min(PRINT_MAX, Math.max(2, pcs > 1 ? pcs : +b.lastPrintTotal || 2)) : 1;
+  S.pp = { id: b.id, n, box: b, from: 1, to: n, each: S.printEach ? Math.min(PRINT_EACH, Math.max(1, +b.lastPrintEach || 1)) : 1 };
+  $('#ppName').textContent = typing ? `${caps(b.row.customer)} · numbered 1 / N … N / N — how many?` : pcs > 1 ? `${caps(b.row.customer)} · ${pcs} pieces: 1 / ${pcs} … ${pcs} / ${pcs}` : `${caps(b.row.customer)} · ${pieceOf(b)}`;
   $('#ppNumber').checked = !!numbered;
   ppShow(); $('#printPrompt').hidden = false;
-  if (numbered) { $('#ppN').focus(); $('#ppN').select(); } else $('#ppPlus').focus();
+  if (typing) { $('#ppN').focus(); $('#ppN').select(); } else if (pcs > 1) $('#ppGo').focus(); else $('#ppPlus').focus();
 }
 /* How many (+ / − or type it, up to 99); "Number them" prints 1 / N … N / N, and "Print only _ to _" picks
    some of them (a missing or spoiled label: e.g. only 7 / 28). "Labels of each number" (1–5, owner, Dec 8 2026: boxes
@@ -4147,6 +4229,7 @@ function cardHtml(b) {
       <div class="f wide"><label for="tr-${b.id}">Tracking #</label><input id="tr-${b.id}" class="trk" data-field="tracking" value="${esc(row.tracking)}" autocomplete="off"></div>
       <div class="f"><label for="wt-${b.id}">Weight (lb)</label><input id="wt-${b.id}" data-field="weight" value="${esc(row.weight)}" inputmode="decimal" autocomplete="off"></div>
       <div class="f"><label>Invoice</label><button type="button" class="inv ${row.invoice ? 'yes' : 'no'}" data-act="inv">${row.invoice ? 'INVOICE INCLUDED' : 'NO INVOICE'}</button></div>
+      <div class="f"><label for="pc-${b.id}">Pieces</label><div class="pcs"><button type="button" class="btn small" data-act="pcs" data-d="-1" aria-label="One piece fewer"${piecesOf(b) <= 1 ? ' disabled' : ''}>−</button><input id="pc-${b.id}" data-field="pieces" type="number" min="1" max="99" inputmode="numeric" value="${piecesOf(b)}" autocomplete="off"><button type="button" class="btn small" data-act="pcs" data-d="1" aria-label="One piece more"${piecesOf(b) >= 99 ? ' disabled' : ''}>+</button></div></div>
       <div class="f wide"><label for="sh-${b.id}">Shipper / origin</label><input id="sh-${b.id}" data-field="shipper" value="${esc(row.shipper)}" autocomplete="off"></div>
       <div class="f wide"><label for="no-${b.id}">Note for Claude</label><input id="no-${b.id}" data-field="note" value="${esc(b.note)}" placeholder="e.g. 10 of the green, 5 of the pink" autocomplete="off" style="text-transform:none"><div class="note-phrases">${notePhrases.map((p, i) => `<button type="button" class="btn small" data-act="notephrase" data-phrase="${i}">${p}</button>`).join('')}</div></div>
       <div class="f wide"><label for="co-${b.id}">Contents</label><textarea id="co-${b.id}" data-field="contents" spellcheck="false">${esc(row.contents)}</textarea></div>
@@ -4487,7 +4570,7 @@ $('#pendClearYes').addEventListener('click', async () => {
   render();
 });
 $('#daySel').addEventListener('change', e => { S.day = e.target.value; needsFromBar = false; render(); syncDay(); });
-$('#phoneCamBtn').addEventListener('click', () => $('#nativeCam').click());
+$('#phoneCamBtn').addEventListener('click', () => askPieces(() => $('#nativeCam').click()));   // a new box: its piece count first
 $('#sendBtn').addEventListener('click', () => {
   const m = $('#sendBtn').dataset.mode;
   if (!m) return;
@@ -4526,6 +4609,7 @@ document.addEventListener('click', e => {
   switch (a.dataset.act) {
     case 'toggle': S.expanded.has(id) ? S.expanded.delete(id) : (S.expanded.add(id), loadPics(b), waitOnRead(id)); render(); break;
     case 'inv': patchBox(id, x => { x.row.invoice = !x.row.invoice; x.edited.invoice = true; }); break;
+    case 'pcs': patchBox(id, x => { x.row.pieces = Math.min(99, Math.max(1, piecesOf(x) + +a.dataset.d)); x.edited.pieces = true; }).then(() => typedIntent(id)); editEnded(id); break;   // Pieces − / +
     case 'ok': patchBox(id, x => { x.ok = true; if (x.sheetRow) { handFixed(x); x.flags = x.flags.filter(f => !PHOTO_FLAG.test(f)); } })   // in the sheet: the contents stand as they are against these photos and note (photos on no line: looked at)
       .then(() => { const x = S.boxes.get(id); if (x && x.onHold && x.onHold.send != null) autoSend(); }); break;   // (held before it was sent: it goes in red now)
     case 'hold': if (!isOnHold(b)) openHoldPrompt(b); break;
@@ -4625,6 +4709,7 @@ function normalField(field, value) {
   if (field === 'tracking') return normTrack(v);
   if (field === 'weight') return v.trim() === '' ? '' : roundWeight(v, /kg/i.test(v) ? 'kg' : 'lb');
   if (field === 'contents') return v.split('\n').map(caps).filter(Boolean).map(l => l.replace(/\s*\/\/\/$/, '')).join(' ///\n');
+  if (field === 'pieces') return Math.min(99, Math.max(1, parseInt(v, 10) || 1));
   return caps(v);
 }
 /* A card note is read again once the edit ends, not at every pause in typing (each read is paid): when the field is
@@ -4893,6 +4978,27 @@ function apShow() { $('#apN').textContent = String(S.autoPrintN); $('#apMinus').
 function apSet(n) { S.autoPrintN = Math.min(20, Math.max(1, n)); ls.set('autoPrintN', String(S.autoPrintN)); apShow(); }
 $('#apMinus').addEventListener('click', () => apSet(S.autoPrintN - 1));
 $('#apPlus').addEventListener('click', () => apSet(S.autoPrintN + 1));
+// Error flag off (Settings → FEATURES): the message box as before it — the newest message only, a new one takes its
+// place, Dismiss leaves none; under the header, not following down the list (flagFeature). Around notice, not in it.
+{ const flagNotice = notice; notice = (msg, bad, action) => { if (!S.errFlag) { FLAG.errs = []; FLAG.info = null; FLAG.shut = false; } return flagNotice(msg, bad, action); }; }
+function flagFeature() {
+  document.body.classList.toggle('flag-off', !S.errFlag);
+  if (S.errFlag) $('#paceBtn').after($('#flag')); else $('.top').after($('#flag'));
+  if (!S.errFlag) { FLAG.errs = FLAG.info ? [] : FLAG.errs.slice(0, 1); FLAG.shut = false; drawFlag(); }   // (turned off: the one on top stays)
+}
+// FEATURES: each one on or off, saved on this phone at once (S.askPieces …: read at the start, see S).
+const FEATS ={ askPieces: '#setAskPieces', errFlag: '#setErrFlag', printEach: '#setPrintEach', oldVersion: '#setOldVersion' };
+function featShow() {
+  for (const [k, sel] of Object.entries(FEATS)) $(sel).checked = S[k];
+  document.body.classList.toggle('each-off', !S.printEach); document.body.classList.toggle('old-off', !S.oldVersion);
+  flagFeature();
+}
+for (const [k, sel] of Object.entries(FEATS)) $(sel).addEventListener('change', e => {
+  S[k] = e.target.checked; ls.set(k, S[k] ? '1' : '0');
+  if (k === 'askPieces') PC.n = 0;                   // (an answer still waiting for its box: not used now)
+  featShow();
+});
+featShow();
 $('#setSave').addEventListener('click', () => saveCfg($('#setUrl').value.trim() || S.cfg.url, $('#setToken').value.trim() || S.cfg.token, ''));   // a blank box never erases the link
 async function saveCfg(url, token, first) {
   S.cfg = { url, token }; S.notLinked = '';
