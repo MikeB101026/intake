@@ -45,16 +45,17 @@ try {
   if (!sw.includes("const CACHE = 'intake-v39-copy-1';")) fail('live copy: cache name');
   if (man.name !== '700 Islands Intake (old v39)' || man.short_name !== 'Intake v39' || man.start_url !== './' || man.scope !== './') fail('live copy: manifest ' + JSON.stringify(man));
   // only the expected lines differ from v39: gone are its theme colour, title, manifest link, IndexedDB name, its 3 ways
-  // to take over a lost send's row and "mark as sent" on a repeat (page), its cache name, clean-up and offline copy
+  // to take over a lost send's row and "mark as sent" on a repeat, its photo intakes Back waits for (page), its cache name, clean-up and offline copy
   // (service worker); added are the bar, the storage prefix and the Back button
   const gone = (a, b) => { const set = new Set(b.split('\n')); return a.split('\n').filter(l => !set.has(l)).map(l => l.trim().slice(0, 40)); };
   const added = (a, b) => gone(b, a).length;
   const gh = gone(git('258f790:index.html'), html), gs = gone(git('258f790:sw.js'), sw);
   if (JSON.stringify(gh) !== JSON.stringify(['<meta name="theme-color" content="#15191', '<title>700 Islands Intake</title>', '<link rel="manifest" href="manifest.webm', "const r = indexedDB.open('intake', 1);",
+    "$('#nativeCam').addEventListener('change", "} catch (e) { notice('A photo from the c", "$('#pickAll').addEventListener('change',",
     'let hits;', 'hits = r.dupes;', 'try { dayRowSet.set(day, new Set(((await', 'const own = dupes.filter(d => isOwnLostR', 'const own = t && allBoxes().find(b => !b',
     '`<div class="muted" style="margin-top:6p', 'dupes.map((d, i) => `<button type="butto', 'const d = dupes[+btn.dataset.adopt]; if ']) || gs.length !== 3)
     fail(`live copy drops other v39 lines: ${JSON.stringify(gh)} ${JSON.stringify(gs)}`);
-  if (added(git('258f790:index.html'), html) > 41) fail(`live copy adds ${added(git('258f790:index.html'), html)} lines to v39's page (want the bar, the storage prefix and the Back button only)`);
+  if (added(git('258f790:index.html'), html) > 49) fail(`live copy adds ${added(git('258f790:index.html'), html)} lines to v39's page (want the bar, the storage prefix and the Back button only)`);
   // 3) the TEST copy
   r = run([test, '--test', '--backend', TEST_URL]);
   if (r.status) throw new Error('TEST build failed: ' + (r.stderr || r.stdout));

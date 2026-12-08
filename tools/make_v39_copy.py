@@ -59,10 +59,12 @@ const localStorage = (() => {
 /* Back to the new version (owner, Dec 8 2026): never while a box is sent, read or its photos saved (it would be cut off).
    Boxes not (all) in the sheet stay here, and the new version can't see them: the first tap names them, and a second
    tap goes back only while that message shows (10 s) and names the same boxes; else they are named again. */
-let oldBackT = 0;
+let oldBackT = 0, oldSaves = 0;                             // photos being saved into this phone (phone camera, gallery, app camera)
+const oldSaving = f => async (...a) => { oldSaves++; try { return await f(...a); } finally { oldSaves--; } };
 document.getElementById('oldBack').addEventListener('click', () => {
   const m = document.getElementById('oldBackMsg'), say = t => { m.textContent = t; m.hidden = !t; clearTimeout(oldBackT); if (t) oldBackT = setTimeout(() => { say(''); delete m.dataset.sure; }, 10000); };
   try {
+    if (oldSaves) return say('Still saving photos: go back when that is done.');
     if (S.busy || S.sending.size || S.printing.size || LINK.running || S.linking || S.active.size || S.readQ.length || S.sortP.size || sorting)
       return say('Still sending, reading or saving photos: go back when that is done.');
     const ids = allBoxes().filter(b => (b.photos.length && (!b.sheetRow || !b.photosLinked)) || isDirty(b)).map(b => b.id).concat(pendingPhotos().length ? ['(photos in no box)'] : []), n = ids.length, key = ids.sort().join(' ');
@@ -156,6 +158,15 @@ def main():
     html = sub_once(html, "dupes.map((d, i) => `<button type=\"button\" class=\"btn small primary\" data-adopt=\"${i}\">",
                     "dupes.map((d, i) => d.foreign ? '' : `<button type=\"button\" class=\"btn small primary\" data-adopt=\"${i}\">", "the mark as sent buttons")
     html = sub_once(html, "const d = dupes[+btn.dataset.adopt]; if (!d) return;", "const d = dupes[+btn.dataset.adopt]; if (!d || d.foreign) return;", "mark as sent")
+    # Photos on their way into this phone (none of v39's busy flags shows them): Back waits for them (oldSaves, above).
+    html = sub_once(html, "$('#nativeCam').addEventListener('change', async e => {", "$('#nativeCam').addEventListener('change', oldSaving(async e => {", "phone camera photos")
+    html = sub_once(html, "  render();\n});\n\n/* ================= native Android app bridge", "  render();\n}));\n\n/* ================= native Android app bridge", "phone camera photos' end")
+    html = sub_once(html, "$('#pickAll').addEventListener('change', async e => {", "$('#pickAll').addEventListener('change', oldSaving(async e => {", "gallery photos")
+    html = sub_once(html, "  render();\n});\n\n/* ================= sorting into boxes", "  render();\n}));\n\n/* ================= sorting into boxes", "gallery photos' end")
+    html = sub_once(html, "  nativeQ = nativeQ.then(async () => {\n    try {\n      const r = await fetch(url, { cache: 'no-store' });",
+                    "  oldSaves++;\n  nativeQ = nativeQ.then(async () => {\n    try {\n      const r = await fetch(url, { cache: 'no-store' });", "app camera photos")
+    html = sub_once(html, "    } catch (e) { notice('A photo from the camera couldn’t be saved. Take it again.', true); }\n  });",
+                    "    } catch (e) { notice('A photo from the camera couldn’t be saved. Take it again.', true); } finally { oldSaves--; }\n  });", "app camera photos' end")
     if a.test:
         html = sub_once(html, "<title>700 Islands Intake", "<title>TEST · OLD v39 · 700 Islands Intake", "title")
         html = sub_once(html, 'name="theme-color" content="#15191B"', 'name="theme-color" content="#8A1C17"', "theme colour")

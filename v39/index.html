@@ -368,10 +368,12 @@ const localStorage = (() => {
 /* Back to the new version (owner, Dec 8 2026): never while a box is sent, read or its photos saved (it would be cut off).
    Boxes not (all) in the sheet stay here, and the new version can't see them: the first tap names them, and a second
    tap goes back only while that message shows (10 s) and names the same boxes; else they are named again. */
-let oldBackT = 0;
+let oldBackT = 0, oldSaves = 0;                             // photos being saved into this phone (phone camera, gallery, app camera)
+const oldSaving = f => async (...a) => { oldSaves++; try { return await f(...a); } finally { oldSaves--; } };
 document.getElementById('oldBack').addEventListener('click', () => {
   const m = document.getElementById('oldBackMsg'), say = t => { m.textContent = t; m.hidden = !t; clearTimeout(oldBackT); if (t) oldBackT = setTimeout(() => { say(''); delete m.dataset.sure; }, 10000); };
   try {
+    if (oldSaves) return say('Still saving photos: go back when that is done.');
     if (S.busy || S.sending.size || S.printing.size || LINK.running || S.linking || S.active.size || S.readQ.length || S.sortP.size || sorting)
       return say('Still sending, reading or saving photos: go back when that is done.');
     const ids = allBoxes().filter(b => (b.photos.length && (!b.sheetRow || !b.photosLinked)) || isDirty(b)).map(b => b.id).concat(pendingPhotos().length ? ['(photos in no box)'] : []), n = ids.length, key = ids.sort().join(' ');
@@ -1072,7 +1074,7 @@ document.addEventListener('keydown', e => { if (!$('#cam').hidden && (e.key === 
 /* ================= phone camera (the phone's own camera app: same quality as normal photos) =================
    Opens Samsung's (or any phone's) camera app for one shot; the photo comes straight back into the
    CURRENT box, is saved on the phone first, then sorted and read ahead like an in-app shot. */
-$('#nativeCam').addEventListener('change', async e => {
+$('#nativeCam').addEventListener('change', oldSaving(async e => {
   const files = [...(e.target.files || [])]; e.target.value = '';
   if (!files.length) return;                                         // camera closed without a photo
   showProg('Saving photo…');
@@ -1093,7 +1095,7 @@ $('#nativeCam').addEventListener('change', async e => {
     notice(/hei[cf]/i.test(files.map(f => f.type + f.name).join(' ')) ? 'That photo is HEIC. In the Samsung camera settings turn off “High efficiency pictures”, then try again.' : 'That photo couldn’t be saved. Take it again.', true);
   }
   render();
-});
+}));
 
 /* ================= native Android app bridge =================
    Inside the 700 Intake Android app, the camera is native (the phone's own processing). Each photo
@@ -1102,6 +1104,7 @@ $('#nativeCam').addEventListener('change', async e => {
 let nativeQ = Promise.resolve();
 window.__nativeShot = url => {
   paceTick();                                                          // work meter: a photo is work
+  oldSaves++;
   nativeQ = nativeQ.then(async () => {
     try {
       const r = await fetch(url, { cache: 'no-store' });
@@ -1114,7 +1117,7 @@ window.__nativeShot = url => {
       await attachToBox(boxId, [p]);
       preSort(p);                                                    // label / inside, then read ahead
       render();
-    } catch (e) { notice('A photo from the camera couldn’t be saved. Take it again.', true); }
+    } catch (e) { notice('A photo from the camera couldn’t be saved. Take it again.', true); } finally { oldSaves--; }
   });
 };
 window.__nativeNextBox = () => { paceTick(); nativeQ = nativeQ.then(() => finishCurrent()); };
@@ -1122,7 +1125,7 @@ window.__nativeDone = () => { paceTick(); nativeQ = nativeQ.then(() => { finishC
 window.__isNativeApp = !!window.AndroidIntake;
 
 /* ================= gallery import ================= */
-$('#pickAll').addEventListener('change', async e => {
+$('#pickAll').addEventListener('change', oldSaving(async e => {
   const files = [...(e.target.files || [])]; e.target.value = '';
   if (!files.length) return;
   showProg(`Saving ${files.length} photo${files.length === 1 ? '' : 's'}…`);
@@ -1140,7 +1143,7 @@ $('#pickAll').addEventListener('change', async e => {
   if (added.length) { await attachToBox(await currentBox(), added); added.forEach(preSort); }   // all into THIS box
   showProg(`${added.length} photo${added.length === 1 ? '' : 's'} added to box #${S.boxes.get(S.current)?.seq ?? ''}. Tap “Finish this box” when it’s complete.`);
   render();
-});
+}));
 
 /* ================= sorting into boxes ================= */
 const okBox = b => Array.isArray(b) && b.length === 4 && b.every(x => isFinite(+x)) && +b[2] > +b[0] && +b[3] > +b[1] ? b.map(Number) : null;

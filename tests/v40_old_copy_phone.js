@@ -96,9 +96,18 @@ const mine = P => P.t.page.evaluate(async () => {
 
     // 4) back to the new version: never while it sends; the box that waits is named first
     const backMsg = () => page.evaluate(() => { const m = document.querySelector('#oldBackMsg'); return !m ? '(not in the old version)' : m.hidden ? '' : m.textContent.trim(); });
-    await P.t.ev('S.busy = true, 1');
+    // a gallery photo still on its way into the phone (held in scaleTo; then refused, so nothing is added): Back waits
+    await P.t.ev("(window.__hold = new Promise((ok, no) => { window.__drop = no; }), (s => { window.__scale = s; scaleTo = async (...a) => { await window.__hold; return s(...a); }; })(scaleTo), 1)");
+    await page.setInputFiles('#pickAll', { name: 'held.jpg', mimeType: 'image/jpeg', buffer: await R.L.jpeg(page, 'A') });
+    await page.waitForTimeout(300);
     await page.click('#oldBack'); await page.waitForTimeout(300);
     let bm = await backMsg();
+    if (bm !== 'Still saving photos: go back when that is done.' || !/\/v39\/$/.test(page.url())) fail(`Back while a photo is saved: "${bm}" at ${page.url()}`);
+    await P.t.ev("(window.__drop(new Error('test: dropped')), scaleTo = window.__scale, 1)");
+    await R.L.waitFor(P.t, 'oldSaves === 0', 5000);
+    await P.t.ev('S.busy = true, 1');
+    await page.click('#oldBack'); await page.waitForTimeout(300);
+    bm = await backMsg();
     if (bm !== 'Still sending, reading or saving photos: go back when that is done.' || !/\/v39\/$/.test(page.url())) fail(`Back while sending: "${bm}" at ${page.url()}`);
     await P.t.ev('S.busy = false, 1');
     await page.click('#oldBack'); await page.waitForTimeout(300);
