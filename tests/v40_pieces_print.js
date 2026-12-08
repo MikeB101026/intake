@@ -2,8 +2,9 @@
 //  1) A box of 1 piece: "Print label" is as before (1 label, 1 / 1, not numbered).
 //  2) A box of 3 pieces: "Print label" opens numbered with 3 ("Print 1 / 3 … 3 / 3") and prints 1 / 3, 2 / 3, 3 / 3.
 //  3) "Print 1/N…" starts from its 3 too (not the 12 printed before). 4) Pieces 5 on the card: Print label opens with 5.
-//  5) Automatic printing (2 labels per box): a box of 3 pieces sent prints 1 / 3 … 3 / 3, one each; a box of 1 piece
-//     prints 1 / 1 ×2 as before. At 360 px. No page errors.
+//  5) Automatic printing (2 labels per box): a box of 3 pieces sent prints 1 / 3 … 3 / 3, 2 of each (review 3: "Labels
+//     per box" counts for each number — before, one each); a box of 1 piece prints 1 / 1 ×2 as before. At 360 px. No page
+//     errors.
 const { start } = require('./h.js');
 const L = require('./lib_g1.js');
 const NAME = 'v40_pieces_print';
@@ -72,7 +73,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     if (!p5.numbered || p5.n !== '5' || p5.go !== 'Print 1 / 5 … 5 / 5') fail('Pieces 5 on the card, Print label: ' + JSON.stringify(p5));
     await page.locator('#ppCancel').click();
 
-    // 5) automatic printing, 2 labels per box: 3 pieces → 1 / 3 … 3 / 3 one each; 1 piece → 1 / 1 ×2
+    // 5) automatic printing, 2 labels per box: 3 pieces → 1 / 3 … 3 / 3 2 of each; 1 piece → 1 / 1 ×2
     await t.ev(`(() => { S.autoPrint = true; S.autoPrintN = 2;
       for (const [id, seq, name, trk, pieces] of [['au-three', 3, 'CY AUTO', 'DELIVERED BY CYCO', 3], ['au-one', 4, 'DEE AUTO', 'DELIVERED BY DEECO', 1]])
         S.boxes.set(id, Object.assign(JSON.parse(JSON.stringify(S.boxes.get('pc-one'))), { id, seq, row: { customer: name, tracking: trk, pieces, weight: '2', shipper: 'UPS', invoice: false, contents: 'WIDGET (1 TOTAL)' } }));
@@ -82,7 +83,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await L.waitFor(t, `S.boxes.get('au-three').sheetRow && S.boxes.get('au-one').sheetRow && !S.printing.size`, 20000);
     await page.waitForTimeout(500);
     const ja = jobs(ctl.bodies.slice(from));
-    if (ja !== 'CY AUTO 1 / 3 x1, CY AUTO 2 / 3 x1, CY AUTO 3 / 3 x1, DEE AUTO 1 / 1 x2') fail('automatic prints: ' + ja);
+    if (ja !== 'CY AUTO 1 / 3 x2, CY AUTO 2 / 3 x2, CY AUTO 3 / 3 x2, DEE AUTO 1 / 1 x2') fail('automatic prints: ' + ja);
     const errs = t.errs.filter(e => !/Failed to load resource|net::ERR_FAILED/.test(e));
     if (errs.length) fail('page errors: ' + errs.join(' | '));
   } catch (e) { fail('exception: ' + String(e.stack || e.message).split('\n').slice(0, 3).join(' | ')); }

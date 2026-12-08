@@ -1,13 +1,15 @@
 // Owner, Dec 8 2026: "I ALSO WANT A SECTION FOR PIECE COUNT CAN BE ENTERED BEFORE HAND SO THE AMOUNT OF BOXES CAN BE
 // UPDATED LIKE THAT IF NEED BE, I WOULD PREFER TO BE PROMPTED THIS." A tap that starts a new box asks "How many pieces?"
-// (− 1 +, typed allowed, 1–99, 1 picked so one tap on OK goes on, Cancel = 1) and the box made next takes it as its Pieces.
+// (− 1 +, typed allowed, 1–999, 1 picked so one tap on OK goes on) and the box made next takes it as its Pieces.
 //  1) QUICK CAM: asked before the camera opens (at 360 px, light and dark); + + OK → the box shot is 3 pieces.
-//  2) The camera's NEXT BOX: asked over the camera; 12 typed, Enter = OK (no shot) → the next box is 12 pieces.
+//  2) The camera's NEXT BOX: asked over the camera, at its top (its first moment a tap goes to the camera under it);
+//     12 typed, Enter = OK (no shot) → the next box is 12 pieces.
 //  3) NEXT BOX, then a shot (volume key) while it is up: the shot starts the box at once (never held up or lost) and the
 //     answer (4) goes to that box. 4) NEXT BOX, 7 typed, Cancel → 1 piece. DONE: every photo in its box, none lost.
 //  5) PHONE CAMERA on the main screen: asked, one tap on OK opens the phone's camera (1 piece); + NEXT PHOTO and PHONE
 //     CAMERA again while the box is in progress don't ask (same box). 6) The bar's PHONE CAMERA: 2 pieces.
-//  7) PHOTOS: asked, Cancel opens the gallery (1 piece). No page errors.
+//  7) PHOTOS: asked, Cancel (review 3: a real Cancel) opens nothing and makes no box; asked again, OK opens the gallery
+//     (1 piece). No page errors.
 const { start } = require('./h.js');
 const L = require('./lib_g1.js');
 const NAME = 'v40_pieces_prompt';
@@ -75,6 +77,7 @@ const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - 
     await page.click('#newBoxBtn');
     await L.waitFor(t, '!document.querySelector("#pcPrompt").hidden', 5000).catch(() => {});
     if (!await asked()) throw new Error('NEXT BOX did not ask how many pieces');
+    await page.waitForTimeout(400);                                  // (its first 350 ms a tap goes to the camera under it)
     const over = await t.ev(`(() => { const r = document.querySelector('#pcGo').getBoundingClientRect(), e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { top: e && e.id, cam: !document.querySelector('#cam').hidden, name: document.querySelector('#pcName').textContent }; })()`);
     if (over.top !== 'pcGo' || !over.cam) fail('the NEXT BOX pop-up is not over the camera: ' + JSON.stringify(over));
     if (!/^Box #2\b/.test(over.name)) fail('NEXT BOX pop-up names ' + over.name + ' (want box #2)');
@@ -142,13 +145,19 @@ const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - 
     if (!f || f.seq !== 6 || f.pieces !== 2) fail('bar PHONE CAMERA box: ' + JSON.stringify(f));
     await finish();
 
-    // 7) PHOTOS: Cancel opens the gallery, 1 piece
+    // 7) PHOTOS: Cancel opens nothing, no box; asked again, OK opens the gallery, 1 piece
     await page.click('.start label[for="pickAll"]'); await page.waitForTimeout(300);
     if (!await asked()) fail('PHOTOS did not ask how many pieces');
     await page.fill('#pcN', '9');
-    if (!await picks(() => page.click('#pcCancel'), ['L3', 'C'])) fail('Cancel did not open the gallery');
+    const nb = await t.ev('S.boxes.size');
+    if (await picks(() => page.click('#pcCancel'), ['X'])) fail('Cancel opened the gallery');
+    if (await asked() || await t.ev('S.boxes.size') !== nb || await t.ev('S.current')) fail('Cancel left the pop-up up or made a box');
+    await page.click('.start label[for="pickAll"]'); await page.waitForTimeout(300);
+    if (!await asked()) fail('PHOTOS (again) did not ask how many pieces');
+    if (await page.inputValue('#pcN') !== '1') fail('PHOTOS again: the cancelled 9 is still in the pop-up: ' + await page.inputValue('#pcN'));
+    if (!await picks(() => page.click('#pcGo'), ['L3', 'C'])) fail('OK did not open the gallery');
     const g = await cur();
-    if (!g || g.seq !== 7 || g.pieces !== 1 || g.n !== 2) fail('PHOTOS box (Cancel): ' + JSON.stringify(g));
+    if (!g || g.seq !== 7 || g.pieces !== 1 || g.n !== 2) fail('PHOTOS box (Cancel, then OK): ' + JSON.stringify(g));
     await finish();
     if (t.errs.length) fail('page errors ' + JSON.stringify(t.errs));
   } catch (e) { fail('exception: ' + String(e.stack || e.message).split('\n').slice(0, 3).join(' | ')); }

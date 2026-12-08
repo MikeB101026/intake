@@ -302,7 +302,11 @@ button{cursor:pointer}
 @media (prefers-reduced-motion:reduce){.flash{transition:none}}
 /* Piece count (owner, Dec 8 2026): asked as a box starts (over the camera too: above it), and on the card */
 #pcPrompt{z-index:45}
-#pcN{font:700 48px/1 var(--f-mono);width:2.8ch;text-align:center;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);padding:4px 0;-moz-appearance:textfield;appearance:textfield}
+/* over the camera (NEXT BOX): at its top, under Close — the shutter, NEXT BOX and DONE stay free and the camera works */
+#pcPrompt.over-cam{align-items:flex-start;padding:calc(58px + env(safe-area-inset-top,0px)) 8px 0;background:none;pointer-events:none}
+#pcPrompt.over-cam .pp-in{pointer-events:auto;border:1px solid var(--line);border-radius:14px;padding-bottom:16px;box-shadow:0 8px 28px rgba(0,0,0,.6)}
+#pcPrompt.pc-wait .pp-in{pointer-events:none}   /* its first 350 ms: a tap meant for what was there goes there */
+#pcN{font:700 48px/1 var(--f-mono);width:3.4ch;text-align:center;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);padding:4px 0;-moz-appearance:textfield;appearance:textfield}
 #pcGo{flex:2}
 .pcs{display:flex;align-items:center;gap:6px}
 .pcs .btn{flex:none;width:44px;padding:0;font-size:20px}
@@ -310,6 +314,8 @@ button{cursor:pointer}
 .pcs input::-webkit-inner-spin-button,.pcs input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 /* Settings → FEATURES turned off */
 #settingsFeatures{display:flex;flex-direction:column;gap:12px}
+.feat-note{margin:-8px 0 0 28px;line-height:1.35}
+.ap-note{flex-basis:100%;line-height:1.35}
 .each-off #ppEachRow,.old-off #oldHead,.old-off #oldBox{display:none!important}
 .flag-off #flagHead,.flag-off #flagOld{display:none!important}   /* error flag off: one message under the header, as before the flag */
 .flag-off .flag{max-height:none;overflow:visible;margin-top:12px}
@@ -398,11 +404,12 @@ button{cursor:pointer}
     </div>
     <div id="settingsPrinting">
       <label class="check"><input type="checkbox" id="setAutoPrint"> Print the label automatically when a box goes into the sheet (the “Print label” button always works too)</label>
-      <div class="pp-set"><span>Labels per box when printing automatically</span><button type="button" class="btn small pp-step-s" id="apMinus" aria-label="One label fewer">−</button><b id="apN">1</b><button type="button" class="btn small pp-step-s" id="apPlus" aria-label="One label more">+</button></div>
+      <div class="pp-set"><span>Labels per box when printing automatically</span><button type="button" class="btn small pp-step-s" id="apMinus" aria-label="One label fewer">−</button><b id="apN">1</b><button type="button" class="btn small pp-step-s" id="apPlus" aria-label="One label more">+</button><span class="muted ap-note" id="apNote" hidden></span></div>
     </div>
     <div class="more-label">FEATURES</div>
     <div id="settingsFeatures">
       <label class="check"><input type="checkbox" id="setAskPieces"> Ask for the piece count on each new box</label>
+      <div class="muted feat-note" id="askPiecesNote">In the Android app, NEXT BOX in its camera can’t ask: those boxes are 1 piece (the app says which after DONE; change Pieces on the card).</div>
       <label class="check"><input type="checkbox" id="setErrFlag"> Error flag (red messages stay at the top, as a list)</label>
       <label class="check"><input type="checkbox" id="setPrintEach"> Labels of each number in the print pop-up</label>
       <label class="check"><input type="checkbox" id="setOldVersion"> Open old version (v39) button</label>
@@ -472,7 +479,7 @@ button{cursor:pointer}
   <div class="pp-in">
     <b id="pcTitle">How many pieces?</b>
     <div class="muted" id="pcName"></div>
-    <div class="pp-count"><button type="button" class="btn pp-step" id="pcMinus" aria-label="One piece fewer">−</button><input id="pcN" type="number" inputmode="numeric" min="1" max="99" value="1" aria-label="How many pieces (tap to type)"><button type="button" class="btn pp-step" id="pcPlus" aria-label="One piece more">+</button></div>
+    <div class="pp-count"><button type="button" class="btn pp-step" id="pcMinus" aria-label="One piece fewer">−</button><input id="pcN" type="number" inputmode="numeric" min="1" max="999" value="1" aria-label="How many pieces (tap to type)"><button type="button" class="btn pp-step" id="pcPlus" aria-label="One piece more">+</button></div>
     <div class="row-actions"><button type="button" class="btn primary" id="pcGo">OK</button><button type="button" class="btn" id="pcCancel">Cancel</button></div>
   </div>
 </div>
@@ -1289,7 +1296,7 @@ function closeCamera() {
   CAM.stream = null; CAM.track = null; CAM.ic = null; CAM.torch = false; clearInterval(CAM.warmT);
   $('#torchBtn').classList.remove('on');
   try { CAM.wake && CAM.wake.release(); } catch (e) {}
-  $('#cam').hidden = true;
+  $('#cam').hidden = true; $('#pcPrompt').classList.remove('over-cam');   // (a piece count still asked for a box shot: at the bottom now)
 }
 /* Each shot is a real camera photo (full resolution, the phone's own focus, sharpening and noise
    cleanup), not a frame of the live preview, which is small and grainy. Shots are taken one after
@@ -1419,7 +1426,7 @@ async function currentBox() {
   await READY;
   try { followToday(); } catch (e) {}                // past midnight: the screen follows, and a box left in progress is finished
   let b = S.current && S.boxes.get(S.current);
-  if (!b || b.sheetRow || (b.day !== TODAY() && !keepOld(b))) { b = await newBox(pcTake()); S.current = b.id; ls.set('curBox', b.id); pcMade(b.id); }   // (its piece count: pcTake)
+  if (!b || b.sheetRow || (b.day !== TODAY() && !keepOld(b))) { b = await newBox(pcTake(), pcMade); S.current = b.id; ls.set('curBox', b.id); }   // (its piece count: pcTake; asked for it now: pcMade)
   return b.id;
 }
 /* The box in progress is from an earlier day. Touched in the last 2 hours: one package shot across midnight, so it stays
@@ -1508,38 +1515,71 @@ function camBoxLabel() {
 /* ================= piece count ==========   (owner, Dec 8 2026: "a section for piece count, entered before hand… I would
    prefer to be prompted"): a tap that starts a new box (QUICK CAM, PHONE CAMERA, PHOTOS, the camera's NEXT BOX) asks
    how many pieces first. The next box made takes it as its Pieces (the sheet's PIECES, column C; its card's Pieces
-   changes it). One tap on OK (1 is picked) or Cancel goes on with 1, as before. Nothing waits on it: a photo taken while
-   it is up (volume key) starts the box, which gets the answer then, so no photo is ever held up or lost. Off in
-   Settings → FEATURES: every box is 1 piece unless its card says more. */
-const PC = { n: 0, v: 1, open: false, box: null, go: null };
-// The next photo starts a new box: none in progress (or it is being finished), and no photo on its way that makes one.
-const startsBox = () => { const b = S.current && S.boxes.get(S.current); return S.ending > 0 || (!S.saving && !(b && !b.sheetRow && (b.day === TODAY() || keepOld(b)))); };
-const pcTake = () => { const n = PC.n || 1; PC.n = 0; return n; };          // the next box's pieces (asked: once)
-const pcMade = id => { if (PC.open && !PC.box) PC.box = id; };              // made while it is asked: the answer goes to it
+   changes it). One tap on OK (1 is picked) goes on with 1, as before. Cancel (or Escape): from a start button nothing
+   happens (no camera or gallery opens); over the camera it is 1 piece. Nothing waits on it: a photo taken while it is up
+   (the shutter, the volume key) starts the box, which gets the answer then, so no photo is ever held up or lost.
+   NEXT BOX asks at its tap, at the top of the camera (the shutter, NEXT BOX and DONE stay free), and the answer goes to
+   the box started once the box being shot is finished: a shot of that box still being saved never takes it (each tap
+   that ends a box counts: PC.taps, PC.done — see afterPhotos). Off in Settings → FEATURES: every box is 1 piece unless
+   its card says more. */
+const PC = { v: 1, open: false, box: null, go: null, want: 0, ans: new Map(), taps: 0, done: 0, waitT: 0, nat: false, natBoxes: [] };
+const PCS_MAX = 999;                               // (the sheet's own count stays as it is, e.g. a freight row of 150; labels stop at PRINT_MAX)
+// The next photo starts a new box: none in progress (an empty one left in progress is asked for again), or it is being
+// finished, and no photo on its way that makes one.
+const startsBox = () => { const b = S.current && S.boxes.get(S.current); return S.ending > 0 || (!S.saving && !(b && !b.sheetRow && b.photos.length && (b.day === TODAY() || keepOld(b)))); };
+// An empty box of today left in progress (its shot wasn't saved): the next photo goes into it, so its answer does too.
+const emptyBox = () => { const b = S.current && S.boxes.get(S.current); return b && !b.sheetRow && !b.photos.length && b.day === TODAY() ? b : null; };
+const pcTake = () => { const n = PC.ans.get(PC.done) || 1; for (const k of [...PC.ans.keys()]) if (k <= PC.done) PC.ans.delete(k); return n; };   // the next box's pieces (asked: once)
+// A box made (newBox, before it is saved): while it is asked for it, the answer goes to it (an OK a moment later too).
+const pcMade = id => { if (PC.open && !PC.box && PC.want === PC.done) PC.box = id; if (PC.nat) { PC.nat = false; PC.natBoxes.push(id); } };
+function pcName() { const b = PC.box && S.boxes.get(PC.box); $('#pcName').textContent = `Box #${b ? b.seq : 1 + Math.max(0, ...allBoxes().filter(x => x.day === TODAY()).map(x => x.seq || 0))} · you can change it on its card later`; }
 function askPieces(go) {
   if (!S.askPieces || !S.ready || !startsBox()) return go && go();
-  const b = S.current && S.boxes.get(S.current), empty = b && !b.sheetRow && !b.photos.length ? b : null;   // (an empty box stays in progress: it is that one)
-  PC.n = 0; PC.box = empty ? empty.id : null; PC.go = go || null; PC.open = true;
-  $('#pcName').textContent = `Box #${empty ? empty.seq : 1 + Math.max(0, ...allBoxes().filter(x => x.day === TODAY()).map(x => x.seq || 0))} · you can change it on its card later`;
-  pcSet(1); $('#pcPrompt').hidden = false; $('#pcGo').focus();
+  const p = $('#pcPrompt'), cam = !$('#cam').hidden, e = PC.taps === PC.done ? emptyBox() : null;   // (a box still being finished: see pcEnded)
+  PC.want = PC.taps; PC.ans.delete(PC.want); PC.box = e ? e.id : null; PC.go = go || null; PC.open = true; PC.nat = false; PC.natBoxes = [];
+  pcName(); pcSet(1);
+  p.classList.toggle('over-cam', cam); p.classList.add('pc-wait'); p.hidden = false;
+  clearTimeout(PC.waitT); PC.waitT = setTimeout(() => p.classList.remove('pc-wait'), 350);   // its first moment: a tap meant for what was there is not an answer
+  if (!cam) $('#pcGo').focus();                    // (over the camera the focus stays: Enter, a shutter remote, is a shot)
 }
-function pcSet(n, typing) { PC.v = Math.min(99, Math.max(1, n || 1)); if (!typing) $('#pcN').value = String(PC.v); $('#pcMinus').disabled = PC.v <= 1; $('#pcPlus').disabled = PC.v >= 99; }
+// A tap that ends a box is done (afterPhotos). The box after it: an empty one left in progress takes the answer now; an
+// answer still asked for a box that never started (DONE, Close) goes, and so does one no box took.
+function pcEnded() {
+  const e = emptyBox();
+  for (const k of [...PC.ans.keys()]) if (k < PC.done) PC.ans.delete(k);
+  if (PC.open && !PC.box && PC.want === PC.done) { if (e) PC.box = e.id; pcName(); }
+  else if (PC.open && !PC.box && !PC.go && PC.want < PC.done) pcShut();
+  else if (e && PC.ans.has(PC.done)) { const n = pcTake(); patchBox(e.id, x => { x.row.pieces = n; }).catch(() => {}); }
+}
+function pcSet(n, typing) { PC.v = Math.min(PCS_MAX, Math.max(1, n || 1)); if (!typing) $('#pcN').value = String(PC.v); $('#pcMinus').disabled = PC.v <= 1; $('#pcPlus').disabled = PC.v >= PCS_MAX; }
+function pcShut() { PC.open = false; PC.go = null; PC.box = null; $('#pcPrompt').hidden = true; }
 function pcDone(n) {
   if (!PC.open) return;
-  const go = PC.go, id = PC.box; PC.open = false; PC.go = null; PC.box = null; $('#pcPrompt').hidden = true;
-  if (id) patchBox(id, x => { x.row.pieces = n; }).catch(() => {}); else PC.n = n;
+  const go = PC.go, id = PC.box; pcShut();
+  if (id) patchBox(id, x => { x.row.pieces = n; }).catch(() => {}); else PC.ans.set(PC.want, n);
   if (go) go();                                    // still in the tap: the phone's camera or gallery may open from here
+}
+// Cancel: from a start button nothing changes (no camera, no gallery, no box); over the camera the box is 1 piece.
+function pcCancel() { if (!PC.open) return; if (PC.go) { PC.ans.delete(PC.want); pcShut(); } else pcDone(1); }
+// (Android app) Boxes started with its camera's NEXT BOX weren't asked (nothing can be shown over that camera): said
+// once its DONE is back, so a box of more pieces is changed on its card.
+function pcNative() {
+  const l = PC.natBoxes.map(id => S.boxes.get(id)).filter(b => b && b.photos.length && piecesOf(b) === 1 && !(b.edited || {}).pieces);
+  PC.natBoxes = []; PC.nat = false;
+  if (!S.askPieces || !l.length) return;
+  const one = l.length === 1;
+  notice(`${one ? 'Box' : 'Boxes'} ${l.map(b => '#' + b.seq).join(', ')} ${one ? 'was' : 'were'} started with NEXT BOX in the Android camera, which can’t ask how many pieces: ${one ? 'it is' : 'each is'} 1 piece. If one has more, change Pieces on its card.`);
 }
 $('#pcMinus').addEventListener('click', () => pcSet(PC.v - 1));
 $('#pcPlus').addEventListener('click', () => pcSet(PC.v + 1));
-$('#pcN').addEventListener('input', e => { const v = parseInt(e.target.value, 10); if (v >= 1) pcSet(v, v <= 99); });
+$('#pcN').addEventListener('input', e => { const v = parseInt(e.target.value, 10); if (v >= 1) pcSet(v, v <= PCS_MAX); });
 $('#pcN').addEventListener('change', () => pcSet(PC.v));
 $('#pcN').addEventListener('focus', e => e.target.select());
 $('#pcN').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); pcDone(PC.v); } });
 $('#pcPrompt').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); });   // its keys are not a shot (camera)
 $('#pcGo').addEventListener('click', () => pcDone(PC.v));
-$('#pcCancel').addEventListener('click', () => pcDone(1));
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && PC.open) pcDone(1); });
+$('#pcCancel').addEventListener('click', pcCancel);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && PC.open) pcCancel(); });
 // PHONE CAMERA and PHOTOS are labels that open the phone's camera or gallery by themselves: asked first, opened from OK.
 for (const l of document.querySelectorAll('.start label')) l.addEventListener('click', e => {
   const input = $('#' + l.htmlFor);
@@ -1552,8 +1592,9 @@ $('#camBtn').addEventListener('click', () => askPieces(() => {
 }));
 $('#shutter').addEventListener('click', shoot);
 $('#video').addEventListener('click', shoot);
-// The camera stays open: read ahead. The next box's piece count is asked over it (DONE or Close tapped meanwhile: not).
-$('#newBoxBtn').addEventListener('click', () => afterPhotos(() => { finishCurrent(false); if (!CAM.closing && !$('#cam').hidden) askPieces(); }));
+// The camera stays open: read ahead. The next box's piece count is asked at this tap, at the top of the camera (after
+// DONE or Close: not); the box being shot is finished first (pcEnded).
+$('#newBoxBtn').addEventListener('click', () => { afterPhotos(() => finishCurrent(false)); if (!CAM.closing && !$('#cam').hidden) askPieces(); });
 $('#torchBtn').addEventListener('click', async () => {
   if (!CAM.track) return;
   CAM.torch = !CAM.torch;
@@ -1614,8 +1655,8 @@ const photoJob = fn => (nativeQ = nativeQ.then(fn).catch(() => {}));
    is in its box; QUICK CAM shots tapped after it wait for it in turn. */
 function afterPhotos(fn) {
   const camQ = CAM.queue;
-  S.ending++; render();
-  const job = photoJob(async () => { try { await camQ; await fn(); } finally { S.ending--; render(); } });
+  S.ending++; PC.taps++; render();                   // (PC: the piece count asked meanwhile is for the box after it)
+  const job = photoJob(async () => { try { await camQ; await fn(); } finally { S.ending--; PC.done++; pcEnded(); render(); } });
   CAM.queue = CAM.queue.then(() => job);
   return job;
 }
@@ -1760,9 +1801,9 @@ function noteLeft() {
   });
 }
 // After a reload (low memory) these can come before the app has loaded its boxes: they wait for it, as photos do.
-// (Its next box is 1 piece unless its card says more: nothing can be asked over the Android camera.)
-window.__nativeNextBox = () => { paceTick(); photoJob(async () => { await READY; await noteLeft(); finishCurrent(false); PC.n = 0; }); };
-window.__nativeDone = () => { paceTick(); photoJob(async () => { await READY; await noteLeft(); finishCurrent(); render(); }); };
+// (Its next box is 1 piece unless its card says more: nothing can be asked over the Android camera; said after DONE.)
+window.__nativeNextBox = () => { paceTick(); photoJob(async () => { await READY; await noteLeft(); finishCurrent(false); PC.ans.clear(); PC.nat = true; }); };
+window.__nativeDone = () => { paceTick(); photoJob(async () => { await READY; await noteLeft(); finishCurrent(); render(); pcNative(); }); };
 window.__isNativeApp = !!window.AndroidIntake;
 
 /* ================= gallery import ================= */
@@ -1859,9 +1900,10 @@ function blankBox() {
   return { id: uid(), day, seq, createdAt: Date.now(), photos: [], note: '', status: 'new', row: { customer: '', tracking: '', pieces: 1, weight: '', shipper: '', invoice: false, contents: '' },
     proof: [], flags: [], badges: [], read: null, readError: '', edited: {}, ok: false, sheetRow: null, sentCells: null, trk4s: [], noTotals: S.noTotals };
 }
-async function newBox(pieces) {
+async function newBox(pieces, made) {
   const b = blankBox();
-  if (pieces > 1) b.row.pieces = Math.min(99, pieces);   // the piece count asked when it started (askPieces)
+  if (made) made(b.id);                            // (before its first wait: an answer from now on finds it)
+  if (pieces > 1) b.row.pieces = Math.min(PCS_MAX, pieces);   // the piece count asked when it started (askPieces)
   try { await saveBox(b); }
   catch (e) { S.boxes.delete(b.id); trkIdx = null; render(); throw e; }   // not saved (phone full): no empty card, no number used up
   return b;
@@ -2707,8 +2749,8 @@ function autoLabel(ids) {
   for (const id of ids) {
     const b = S.boxes.get(id); if (!b || b.autoLabel) continue;
     b.autoLabel = Date.now(); patchBox(id, x => { x.autoLabel = x.autoLabel || b.autoLabel; }).catch(() => {});
-    const n = piecesOf(b);
-    if (n > 1) printLabel(b, true, n, true); else printLabel(b, true, S.autoPrintN);   // N pieces: 1 / N … N / N, one each
+    const n = piecesOf(b);   // N pieces: 1 / N … N / N, "Labels per box" of each number (up to PRINT_EACH; 1 with Labels of each number off)
+    if (n > 1) printLabel(b, true, n, true, 1, n, S.printEach ? Math.min(PRINT_EACH, S.autoPrintN) : 1); else printLabel(b, true, S.autoPrintN);
   }
 }
 async function sendFailed(list, e, automatic) {
@@ -2730,7 +2772,10 @@ async function sendFailed(list, e, automatic) {
   const saves = [];
   for (const b of list) { S.sending.delete(b.id); if (automatic) { S.held.add(b.id); saves.push(patchBox(b.id, x => { x.status = 'read'; x.sendError = e.message || 'Automatic send failed.'; })); } }
   await Promise.all(saves);
-  S.busy = false; barMsg(''); notice(e.message, true, false, { ids: list.map(b => b.id) });   // (gone once they are in the sheet)
+  // (gone once they are in the sheet; a tap's "No connection…" too — never by an answer to something else: nothing sends
+  // it again by itself, so it stays until then)
+  const ids = list.map(b => b.id);
+  S.busy = false; barMsg(''); notice(e.message, true, false, { ids, key: !automatic && !e.backend ? 'send:' + ids.join() : undefined });
   if (automatic) S.autoSendFails = (S.autoSendFails || 0) + 1;
   if (automatic && S.autoSendFails >= 3) { S.autoSendPaused = true; notice('Auto-send paused after three failures. Reopen the app after checking the failing box.', true); }
   render();
@@ -3389,7 +3434,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.holdFor)
    labels (1 / N … N / N) come from the box's own Pieces (owner, Dec 8 2026: asked as it starts, or on its card: Print
    label and automatic printing number them) or from "Number them" in the print pop-up. */
 function pieceOf() { return '1 / 1'; }
-const piecesOf = b => Math.min(99, Math.max(1, parseInt((b.row || {}).pieces, 10) || 1));   // the box's Pieces (column C), 1–99
+const piecesOf = b => Math.max(1, parseInt((b.row || {}).pieces, 10) || 1);   // the box's Pieces (column C) as the sheet has it (labels: up to PRINT_MAX)
 const PRINT_MAX = 99, PRINT_EACH = 5;           // (5: the most copies the backend takes in one job)
 /* n labels → backend jobs: the same label in batches of up to 5 copies, or one job per numbered label
    (from / n … to / n; normally 1 / n … n / n, or just some of them, e.g. 13 / 28 … 28 / 28 or only 7 / 28).
@@ -3404,6 +3449,7 @@ function printJobs(b, n, numbered, from = 1, to = n, each = 1) {
 /* A set where some labels didn't go (no signal, a busy backend): the labels already queued are noted per box, so tapping
    the same print again sends only the ones that didn't go — never the whole set a second time. */
 const PRINT_LEFT = new Map();
+const printKey = (name, n, numbered, from, to, each) => [name, n, !!(numbered && n > 1), from, to, numbered && n > 1 ? each : 1].join('|');   // one print's settings
 const pieceList = js => { const ns = js.map(x => parseInt(x.piece, 10)).sort((a, c) => a - c), out = [];
   for (const x of ns) { const last = out[out.length - 1]; if (last && x === last[1] + 1) last[1] = x; else out.push([x, x]); }
   return out.map(([a, c]) => a === c ? String(a) : `${a}–${c}`).join(', '); };
@@ -3416,8 +3462,9 @@ function printerOff(name, auto) {
   PRINT_OFF.add(name);
   notice(`Label printer on the laptop isn’t running: labels for ${[...PRINT_OFF].join(', ')} are waiting — they print as soon as it starts.`, true, !auto, { key: 'printer:', quiet: auto });
 }
-/* Its notices: an automatic print never opens a folded flag (quiet); a print's red message goes once that box's print
-   fully goes (key <id>:print); the progress line goes when the print ends. */
+/* Its notices: an automatic print never opens a folded flag (quiet) and shows no progress line (the ✓ of its box's send
+   stays); a print's red message goes once that box's print fully goes (key <id>:print); the progress line goes when the
+   print ends. */
 async function printLabel(b, auto, n, numbered, from, to, each) {
   const name = caps(b.row.customer);
   n = Math.min(PRINT_MAX, Math.max(1, parseInt(n, 10) || 1));
@@ -3426,14 +3473,14 @@ async function printLabel(b, auto, n, numbered, from, to, each) {
   each = numbered && n > 1 ? Math.min(PRINT_EACH, Math.max(1, parseInt(each, 10) || 1)) : 1;
   if (!name || S.printing.has(b.id)) return;
   S.printing.add(b.id); render();
-  const key = [name, n, !!(numbered && n > 1), from, to, each].join('|'), left = PRINT_LEFT.get(b.id);
+  const key = printKey(name, n, numbered, from, to, each), left = PRINT_LEFT.get(b.id);
   const all = printJobs(b, n, numbered, from, to, each), again = !!left && left.key === key && Date.now() - left.at < 6 * 3600000;
   const jobs = again ? left.jobs : all, went = [];
   let prog = null;                                      // its "Sending labels…" line
   PRINT_LEFT.delete(b.id);
   try {
     let j = null, k = 0, next = 0, stop = null, dropped = false;
-    if (again) prog = notice(`Sending the ${labelsIn(jobs)} label${jobs.length === 1 && jobs[0].copies === 1 ? '' : 's'} that didn’t go before…`, false, false, { quiet: auto });
+    if (again && !auto) prog = notice(`Sending the ${labelsIn(jobs)} label${jobs.length === 1 && jobs[0].copies === 1 ? '' : 's'} that didn’t go before…`, false, false);
     /* 4 at a time (one by one took ~1.5 s per label); the laptop helper puts them back in order and prints
        the whole set as one job. The first failure stops the others from taking more, and the print counts as done only
        when every request on its way has answered (until then the Print buttons stay off). */
@@ -3446,14 +3493,14 @@ async function printLabel(b, auto, n, numbered, from, to, each) {
           j = r; went.push(job);
           if (r.printerOnline) printerOff();                     // running: its "isn’t running" goes
           if (r.waiting > (r.max || 100)) dropped = true;        // backend v10: past 100 the oldest waiting labels are cut
-          if (jobs.length > 3 && !stop) prog = notice(`Sending labels to the printer… ${k += each > 1 ? job.copies : 1} of ${each > 1 ? labelsIn(jobs) : jobs.length}`, false, false, { quiet: auto });
+          if (jobs.length > 3 && !stop && !auto) prog = notice(`Sending labels to the printer… ${k += each > 1 ? job.copies : 1} of ${each > 1 ? labelsIn(jobs) : jobs.length}`, false, false);   // (automatic: quiet, the ✓ of its send stays)
         } catch (e) { stop = stop || e; }
       }
     };
     await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, worker));
     if (stop) {
       const miss = jobs.filter(x => !went.includes(x));
-      if (went.length || again) PRINT_LEFT.set(b.id, { key, jobs: miss, at: Date.now() });
+      if (went.length || again) PRINT_LEFT.set(b.id, { key, jobs: miss, at: Date.now(), n, numbered: !!(numbered && n > 1), from, to, each });   // (the print pop-up opens as this print)
       throw Object.assign(stop, { went, miss });
     }
     const part = numbered && n > 1 && (from > 1 || to < n), of = each > 1 ? ` (${each} of each)` : '';
@@ -3825,10 +3872,18 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { sy
    Labels of each number off (Settings → FEATURES): one of each. */
 function openPrintPrompt(b, numbered) {
   if (!caps(b.row.customer) || S.printing.has(b.id)) return;
+  const name = caps(b.row.customer), left = PRINT_LEFT.get(b.id);
+  // Some labels of its last print didn't go ("Tap the same Print again"): it opens as that print, so only those go.
+  if (left && left.n && Date.now() - left.at < 6 * 3600000) {
+    S.pp = { id: b.id, n: left.n, box: b, from: left.from, to: left.to, each: left.each, left };
+    $('#ppNumber').checked = left.numbered;
+    ppShow(); $('#printPrompt').hidden = false; $('#ppGo').focus();
+    return;
+  }
   const pcs = piecesOf(b), typing = !!numbered; if (pcs > 1) numbered = true;
-  const n = numbered ? Math.min(PRINT_MAX, Math.max(2, pcs > 1 ? pcs : +b.lastPrintTotal || 2)) : 1;
+  const n = numbered ? Math.min(PRINT_MAX, Math.max(2, pcs > 1 ? pcs : +b.lastPrintTotal || 2)) : 1, big = pcs > PRINT_MAX ? `${pcs} pieces, but labels go up to ${PRINT_MAX}` : '';
   S.pp = { id: b.id, n, box: b, from: 1, to: n, each: S.printEach ? Math.min(PRINT_EACH, Math.max(1, +b.lastPrintEach || 1)) : 1 };
-  $('#ppName').textContent = typing ? `${caps(b.row.customer)} · numbered 1 / N … N / N — how many?` : pcs > 1 ? `${caps(b.row.customer)} · ${pcs} pieces: 1 / ${pcs} … ${pcs} / ${pcs}` : `${caps(b.row.customer)} · ${pieceOf(b)}`;
+  $('#ppName').textContent = typing ? `${name} · numbered 1 / N … N / N — how many?${big ? ` (${big})` : ''}` : pcs > 1 ? `${name} · ${big ? big + ':' : pcs + ' pieces:'} 1 / ${n} … ${n} / ${n}` : `${name} · ${pieceOf(b)}`;
   $('#ppNumber').checked = !!numbered;
   ppShow(); $('#printPrompt').hidden = false;
   if (typing) { $('#ppN').focus(); $('#ppN').select(); } else if (pcs > 1) $('#ppGo').focus(); else $('#ppPlus').focus();
@@ -3845,8 +3900,10 @@ function ppShow(typing) {
   $('#ppEach').textContent = String(p.each); $('#ppEachMinus').disabled = p.each <= 1; $('#ppEachPlus').disabled = p.each >= PRINT_EACH;
   $('#ppFrom').value = String(p.from); $('#ppTo').value = String(p.to); $('#ppFrom').max = $('#ppTo').max = String(n);
   $('#ppOf').textContent = `of ${n}`;
-  const k = p.to - p.from + 1, e = p.each;
-  $('#ppGo').textContent = !numbered ? `Print ${n} label${n === 1 ? '' : 's'}`
+  const k = p.to - p.from + 1, e = p.each, name = caps(p.box.row.customer);
+  const lf = p.left && p.left.key === printKey(name, n, numbered, p.from, p.to, e) ? p.left : null, c = lf && labelsIn(lf.jobs);   // (still as that print: only those go)
+  if (p.left) $('#ppName').textContent = `${name} · ${!lf ? 'a new print of all of these' : p.left.numbered ? `the labels that didn’t go: ${pieceList(lf.jobs)} of ${n}` : `${c} of the labels didn’t go`}`;
+  $('#ppGo').textContent = lf ? `Print the ${c} label${c === 1 ? '' : 's'} that didn’t go` : !numbered ? `Print ${n} label${n === 1 ? '' : 's'}`
     : (k === n ? `Print 1 / ${n} … ${n} / ${n}` : k === 1 ? `Print ${p.from} / ${n}` : `Print ${p.from} / ${n} … ${p.to} / ${n}`)
       + (e === 1 ? '' : k === 1 ? ` · ${e} labels` : ` · ${e} of each (${k * e} labels)`);
 }
@@ -3906,11 +3963,11 @@ async function updateRows(onlyId, isUndo) {
   const list = allBoxes().filter(b => (onlyId ? b.id === onlyId : b.day === S.day) && b.sheetRow && isDirty(b) && (canWrite(b) || (idMode() && b.rowState === 'typed' && !(b.stateInfo || {}).why)));
   if (!list.length || S.busy) return;
   S.busy = true; render();
-  let done = 0, declined = 0;
+  let done = 0, declined = 0, at0 = null;
   const noAnswer = [], held = [];                      // rows that couldn't be read back first, or need checking: nothing written
   try {
     for (const b0 of list) {
-      let b = b0;
+      let b = b0; at0 = b0.id;
       if (b.rowState === 'typed') { if (!(await claimTyped(b))) { held.push(b); continue; } b = S.boxes.get(b.id); }   // (a typed row: attached first)
       if (!b || !canWrite(b)) { if (b) held.push(b); continue; }
       barMsg(`Updating sheet row ${b.sheetRow}…`);
@@ -3966,9 +4023,13 @@ async function updateRows(onlyId, isUndo) {
     const rs = l => `row${l.length > 1 ? 's' : ''} ${l.map(b => b.sheetRow).join(', ')}`, it = l => l.length > 1 ? 'they weren’t' : 'it wasn’t';
     const why = [noAnswer.length && `Couldn’t check ${rs(noAnswer)} in the sheet, so ${it(noAnswer)} changed — try again.`,
       held.length && `${rs(held)} ${held.length > 1 ? 'need' : 'needs'} checking first (see ${held.length > 1 ? 'their cards' : 'its card'}), so ${it(held)} changed.`].filter(Boolean);
-    if (why.length) notice(why.join(' '), true);
+    // Its message names those rows (o.dirty): it goes once none has a change left to update (flagSweep), and an earlier
+    // Update's message about rows tried again here is replaced by this one (review, Dec 8 2026: never a stale "wasn't changed").
+    const ran = new Set(list.map(b => b.id)), named = [...noAnswer, ...held].map(b => b.id);
+    if (FLAG.errs.some(e => e.dirty && e.dirty.every(id => ran.has(id)))) { FLAG.errs = FLAG.errs.filter(e => !(e.dirty && e.dirty.every(id => ran.has(id)))); drawFlag(); }
+    if (why.length) notice(why.join(' '), true, false, { key: 'upd:' + named.join(), dirty: named });
     else if (declined) notice('Update cancelled. Sheet values were kept.', false);
-  } catch (e) { barMsg(''); notice(e.message, true); }
+  } catch (e) { barMsg(''); notice(e.message, true, false, at0 ? { key: 'upd:' + at0, dirty: [at0] } : {}); }   // (no answer: that row wasn't updated)
   finally { S.busy = false; render(); }
 }
 async function undoUpdate(id) {
@@ -3990,10 +4051,12 @@ async function undoUpdate(id) {
    list), and the next red one shows.
    Fixed by itself (review, Dec 8 2026: kept red messages must not go stale): o.key is one message of its kind, said again
    in place and taken off by unnotice(key) when fixed — a box's photos "<id>:photos", its hold "<id>:hold", its print
-   "<id>:print", the label printer "printer:"; no connection "net:" and not linked "link:" go by their words (flagKey).
+   "<id>:print", the label printer "printer:"; no connection "net:" and not linked "link:" go by their words (flagKey) —
+   but a tapped Send's "send:<ids>" and an Update's "upd:<ids>" stay until those boxes are in, or updated.
    o.ids: about boxes not in the sheet yet — it goes once each is in the sheet, or its card is gone (flagSweep).
+   o.dirty: about rows not updated — it goes once none of them has a change left to update (flagSweep).
    o.quiet: never opens a folded flag nor scrolls it (an automatic print). → the info message shown (printLabel). */
-const FLAG = { errs: [], info: null, shut: false };
+const FLAG = { errs: [], info: null, shut: false, gone: new Map() };   // gone: key → when it went by itself, and the flag folded then
 const NET_MSG = /^(No connection to the backend|The backend took too long|Couldn’t check the backend version)/;
 const flagKey = m => NET_MSG.test(m) ? 'net:' : NOT_LINKED.test(m) || m.startsWith('This device isn’t connected.') ? 'link:' : m;
 const waitsFor = id => { const b = S.boxes.get(id); return !!b && !b.sheetRow; };
@@ -4001,13 +4064,18 @@ function notice(msg, bad, action, o = {}) {
   let open = !o.quiet;
   if (!msg) { if (FLAG.info) FLAG.info = null; else FLAG.errs.shift(); open = false; }
   else if (!bad) {
-    const i = FLAG.info = { msg, action };
-    setTimeout(() => { if (FLAG.info === i) { FLAG.info = null; drawFlag(); } }, msg.startsWith('✓') ? 6000 : 8000);   // (this one, not a newer one)
+    // (Error flag off: as the message box before it — an info message stays until Dismiss or the next one; ✓ after 6 s.)
+    const i = FLAG.info = { msg, action }, ok = () => S.errFlag || msg.startsWith('✓');
+    if (ok()) setTimeout(() => { if (FLAG.info === i && ok()) { FLAG.info = null; drawFlag(); } }, msg.startsWith('✓') ? 6000 : 8000);   // (this one, not a newer one)
   } else {
     const key = o.key || flagKey(msg), old = FLAG.errs.find(e => e.key === key), mine = (o.ids || []).filter(waitsFor);
     const ids = mine.length && (!old || old.ids) ? [...new Set([...(old ? old.ids : []), ...mine])] : null;   // (kept for good: stays so)
-    FLAG.info = null; FLAG.errs = [{ msg, action, key, ids, full: !!old && old.full }, ...FLAG.errs.filter(e => e !== old)].slice(0, 20);
-    open = open && (!old || !!action);
+    // The same message back within a minute of going by itself (no signal at the edge of coverage, every sheet check): a
+    // repeat — a flag folded then stays folded.
+    const was = !old && FLAG.gone.get(key), back = !!was && Date.now() - was.at < 60000;
+    if (back && was.shut && S.errFlag && !FLAG.errs.length) FLAG.shut = true;
+    FLAG.info = null; FLAG.errs = [{ msg, action, key, ids, dirty: o.dirty || null, full: !!old && old.full }, ...FLAG.errs.filter(e => e !== old)].slice(0, 20);
+    open = open && ((!old && !back) || !!action);
     if (open) FLAG.shut = false;
   }
   drawFlag();
@@ -4018,11 +4086,15 @@ function notice(msg, bad, action, o = {}) {
 function unnotice(start) {
   const hit = e => e.key.startsWith(start) || e.msg.startsWith(start), info = !!FLAG.info && FLAG.info.msg.startsWith(start);
   if (!info && !FLAG.errs.some(hit)) return;
+  const now = Date.now(); for (const [k, g] of FLAG.gone) if (now - g.at > 60000) FLAG.gone.delete(k);
+  for (const e of FLAG.errs.filter(hit)) FLAG.gone.set(e.key, { at: now, shut: FLAG.shut });   // (see notice: a repeat)
   FLAG.errs = FLAG.errs.filter(e => !hit(e)); if (info) FLAG.info = null;
   drawFlag();
 }
-// (render) A message about boxes goes once each of them is in the sheet, or its card is gone.
-function flagSweep() { const keep = FLAG.errs.filter(e => !e.ids || e.ids.some(waitsFor)); if (keep.length < FLAG.errs.length) { FLAG.errs = keep; drawFlag(); } }
+// (render) A message about boxes goes once each of them is in the sheet, or its card is gone; one about rows not updated
+// (o.dirty) once none of them has a change left to update (updated, or put back).
+const stillDirty = id => { const b = S.boxes.get(id); return !!b && isDirty(b); };
+function flagSweep() { const keep = FLAG.errs.filter(e => (!e.ids || e.ids.some(waitsFor)) && (!e.dirty || e.dirty.some(stillDirty))); if (keep.length < FLAG.errs.length) { FLAG.errs = keep; drawFlag(); } }
 function drawFlag() {
   const n = $('#notice'), E = FLAG.errs, top = FLAG.info || E[0], old = FLAG.info ? E : E.slice(1), k = E.length, shut = FLAG.shut = FLAG.shut && k > 0;   // (an empty flag isn't folded)
   if (top) {
@@ -4271,7 +4343,7 @@ function cardHtml(b) {
       <div class="f wide"><label for="tr-${b.id}">Tracking #</label><input id="tr-${b.id}" class="trk" data-field="tracking" value="${esc(row.tracking)}" autocomplete="off"></div>
       <div class="f"><label for="wt-${b.id}">Weight (lb)</label><input id="wt-${b.id}" data-field="weight" value="${esc(row.weight)}" inputmode="decimal" autocomplete="off"></div>
       <div class="f"><label>Invoice</label><button type="button" class="inv ${row.invoice ? 'yes' : 'no'}" data-act="inv">${row.invoice ? 'INVOICE INCLUDED' : 'NO INVOICE'}</button></div>
-      <div class="f"><label for="pc-${b.id}">Pieces</label><div class="pcs"><button type="button" class="btn small" data-act="pcs" data-d="-1" aria-label="One piece fewer"${piecesOf(b) <= 1 ? ' disabled' : ''}>−</button><input id="pc-${b.id}" data-field="pieces" type="number" min="1" max="99" inputmode="numeric" value="${piecesOf(b)}" autocomplete="off"><button type="button" class="btn small" data-act="pcs" data-d="1" aria-label="One piece more"${piecesOf(b) >= 99 ? ' disabled' : ''}>+</button></div></div>
+      <div class="f"><label for="pc-${b.id}">Pieces</label><div class="pcs"><button type="button" class="btn small" data-act="pcs" data-d="-1" aria-label="One piece fewer"${piecesOf(b) <= 1 ? ' disabled' : ''}>−</button><input id="pc-${b.id}" data-field="pieces" type="number" min="1" max="${PCS_MAX}" inputmode="numeric" value="${piecesOf(b)}" autocomplete="off"><button type="button" class="btn small" data-act="pcs" data-d="1" aria-label="One piece more"${piecesOf(b) >= PCS_MAX ? ' disabled' : ''}>+</button></div></div>
       <div class="f wide"><label for="sh-${b.id}">Shipper / origin</label><input id="sh-${b.id}" data-field="shipper" value="${esc(row.shipper)}" autocomplete="off"></div>
       <div class="f wide"><label for="no-${b.id}">Note for Claude</label><input id="no-${b.id}" data-field="note" value="${esc(b.note)}" placeholder="e.g. 10 of the green, 5 of the pink" autocomplete="off" style="text-transform:none"><div class="note-phrases">${notePhrases.map((p, i) => `<button type="button" class="btn small" data-act="notephrase" data-phrase="${i}">${p}</button>`).join('')}</div></div>
       <div class="f wide"><label for="co-${b.id}">Contents</label><textarea id="co-${b.id}" data-field="contents" spellcheck="false">${esc(row.contents)}</textarea></div>
@@ -4651,7 +4723,7 @@ document.addEventListener('click', e => {
   switch (a.dataset.act) {
     case 'toggle': S.expanded.has(id) ? S.expanded.delete(id) : (S.expanded.add(id), loadPics(b), waitOnRead(id)); render(); break;
     case 'inv': patchBox(id, x => { x.row.invoice = !x.row.invoice; x.edited.invoice = true; }); break;
-    case 'pcs': patchBox(id, x => { x.row.pieces = Math.min(99, Math.max(1, piecesOf(x) + +a.dataset.d)); x.edited.pieces = true; }).then(() => typedIntent(id)); editEnded(id); break;   // Pieces − / +
+    case 'pcs': patchBox(id, x => { const p = piecesOf(x); x.row.pieces = Math.min(Math.max(PCS_MAX, p), Math.max(1, p + +a.dataset.d)); x.edited.pieces = true; }).then(() => typedIntent(id)); editEnded(id); break;   // Pieces − / +
     case 'ok': patchBox(id, x => { x.ok = true; if (x.sheetRow) { handFixed(x); x.flags = x.flags.filter(f => !PHOTO_FLAG.test(f)); } })   // in the sheet: the contents stand as they are against these photos and note (photos on no line: looked at)
       .then(() => { const x = S.boxes.get(id); if (x && x.onHold && x.onHold.send != null) autoSend(); }); break;   // (held before it was sent: it goes in red now)
     case 'hold': if (!isOnHold(b)) openHoldPrompt(b); break;
@@ -4751,7 +4823,7 @@ function normalField(field, value) {
   if (field === 'tracking') return normTrack(v);
   if (field === 'weight') return v.trim() === '' ? '' : roundWeight(v, /kg/i.test(v) ? 'kg' : 'lb');
   if (field === 'contents') return v.split('\n').map(caps).filter(Boolean).map(l => l.replace(/\s*\/\/\/$/, '')).join(' ///\n');
-  if (field === 'pieces') return Math.min(99, Math.max(1, parseInt(v, 10) || 1));
+  if (field === 'pieces') return Math.min(PCS_MAX, Math.max(1, parseInt(v, 10) || 1));
   return caps(v);
 }
 /* A card note is read again once the edit ends, not at every pause in typing (each read is paid): when the field is
@@ -5019,7 +5091,13 @@ $('#setAutoSend').addEventListener('change', e => { S.autoSend = e.target.checke
 $('#setHigh').addEventListener('change', e => { S.alwaysHigh = e.target.checked; ls.set('alwaysHigh', S.alwaysHigh ? '1' : '0'); });
 $('#setAutoPrint').addEventListener('change', e => { S.autoPrint = e.target.checked; ls.set('autoPrint', S.autoPrint ? '1' : '0'); });
 $('#setTotals').addEventListener('change', e => { S.noTotals = !e.target.checked; ls.set('noTotals', S.noTotals ? '1' : '0'); });
-function apShow() { $('#apN').textContent = String(S.autoPrintN); $('#apMinus').disabled = S.autoPrintN <= 1; $('#apPlus').disabled = S.autoPrintN >= 20; }
+// A box of several pieces prints 1 / N … N / N with this many of each number (autoLabel): at most PRINT_EACH, the most
+// the backend takes in one job; one of each with "Labels of each number" off (FEATURES).
+function apShow() {
+  const n = S.autoPrintN, note = !S.printEach && n > 1 ? '(boxes of several pieces: 1 of each number — “Labels of each number” is off in FEATURES)' : n > PRINT_EACH ? `(up to ${PRINT_EACH} of each number on boxes of several pieces)` : '';
+  $('#apN').textContent = String(n); $('#apMinus').disabled = n <= 1; $('#apPlus').disabled = n >= 20;
+  $('#apNote').textContent = note; $('#apNote').hidden = !note;
+}
 function apSet(n) { S.autoPrintN = Math.min(20, Math.max(1, n)); ls.set('autoPrintN', String(S.autoPrintN)); apShow(); }
 $('#apMinus').addEventListener('click', () => apSet(S.autoPrintN - 1));
 $('#apPlus').addEventListener('click', () => apSet(S.autoPrintN + 1));
@@ -5036,11 +5114,11 @@ const FEATS ={ askPieces: '#setAskPieces', errFlag: '#setErrFlag', printEach: '#
 function featShow() {
   for (const [k, sel] of Object.entries(FEATS)) $(sel).checked = S[k];
   document.body.classList.toggle('each-off', !S.printEach); document.body.classList.toggle('old-off', !S.oldVersion);
-  flagFeature();
+  flagFeature(); apShow();
 }
 for (const [k, sel] of Object.entries(FEATS)) $(sel).addEventListener('change', e => {
   S[k] = e.target.checked; ls.set(k, S[k] ? '1' : '0');
-  if (k === 'askPieces') PC.n = 0;                   // (an answer still waiting for its box: not used now)
+  if (k === 'askPieces') PC.ans.clear();             // (an answer still waiting for its box: not used now)
   featShow();
 });
 featShow();

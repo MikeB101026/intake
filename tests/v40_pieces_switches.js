@@ -33,7 +33,7 @@ const SW = { askPieces: ['#setAskPieces', 'Ask for the piece count on each new b
   const reload = async () => { await page.reload({ waitUntil: 'load' }); await page.waitForFunction(() => typeof window.__ev === 'function'); await L.waitFor(t, 'S.ready', 15000); await page.waitForTimeout(300); };
   const quickCam = async () => {                                // → 'asked' | 'camera'; the camera is closed again
     await page.click('#camBtn'); await page.waitForTimeout(400);
-    if (await vis('#pcPrompt')) { await page.click('#pcCancel'); await page.waitForTimeout(200); await page.click('#camClose'); await L.waitFor(t, 'document.querySelector("#cam").hidden', 10000); return 'asked'; }
+    if (await vis('#pcPrompt')) { await page.click('#pcCancel'); await page.waitForTimeout(200); if (await vis('#cam')) fail('Cancel on the QUICK CAM piece count opened the camera'); return 'asked'; }   // (a real Cancel: nothing opens)
     const cam = await vis('#cam'); if (cam) { await page.click('#camClose'); await L.waitFor(t, 'document.querySelector("#cam").hidden', 10000); }
     return cam ? 'camera' : 'nothing';
   };
