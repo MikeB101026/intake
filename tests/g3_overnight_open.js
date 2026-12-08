@@ -7,11 +7,13 @@
 // the morning screen still showed it as in progress. Before R4, v38 sent such a box by itself, half shot or not.)
 const G = require('./lib_g3.js'), L = G.L;
 const NAME = 'g3_overnight_open';
-// The held box: the bar opens its day, Looks good on its card, then Send. '' when it went in, else what went wrong.
+// The held box: the bar names its day (a note, not a button), the day list opens it, Looks good on its card, then Send.
+// '' when it went in, else what went wrong.
 async function sendHeld(t, id, when) {
   const bar = (await t.page.textContent('#sendBtn')).trim();
-  if (bar !== `1 box of ${when} not in the sheet — tap to open that day`) return 'bar: ' + bar;
-  await t.page.click('#sendBtn'); await t.page.waitForTimeout(300); await L.waitIdle(t, 30000);
+  if (bar !== `1 box of ${when} not in the sheet`) return 'bar: ' + bar;
+  if (!(await t.ev('document.querySelector("#sendBtn").disabled'))) return 'the bar\'s note can be tapped';
+  await t.page.selectOption('#daySel', await t.ev(`S.boxes.get(${JSON.stringify(id)}).day`)); await t.page.waitForTimeout(300); await L.waitIdle(t, 30000);
   if (!(await t.ev(`S.expanded.has(${JSON.stringify(id)})`))) await t.page.click(`[data-id="${id}"] [data-act="toggle"]`);
   await t.page.click(`[data-id="${id}"] [data-act="ok"]`);
   await t.page.waitForTimeout(300);
@@ -40,7 +42,7 @@ const held = async (t, id, day) => {
     await t.page.clock.setSystemTime(M);
     await G.shot(t, 'L2');
     const note = await G.noticeText(t);
-    if (!/^Box #1 of 25 NOV 2026 was left in progress\. It is being read now — open 25 NOV 2026 \(button at the bottom or the day list\), check it, then tap “Looks good” and Send\. It goes in with that date\./.test(note)) fail('notice: ' + note);
+    if (!/^Box #1 of 25 NOV 2026 was left in progress\. It is being read now — open 25 NOV 2026 in the day list, check it, then tap “Looks good” and Send\. It goes in with that date\./.test(note)) fail('notice: ' + note);
     let bx = await G.boxes(t);
     const cur = bx.find(b => b.cur);
     if (!cur || cur.id === old || cur.day !== d1 || cur.seq !== 1 || cur.n !== 1) fail('the morning photo: ' + JSON.stringify(bx));

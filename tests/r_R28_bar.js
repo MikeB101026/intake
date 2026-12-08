@@ -1,8 +1,8 @@
 // R28: the bottom button. Today's 2 boxes are in the sheet with their photos saved; box #31 of yesterday is NOT in the
 // sheet (it waits on Check: no tracking); a box of 4 days ago has photos the backend keeps refusing (its row now holds
-// another package). The button must say "1 box of <yesterday> not in the sheet — tap to open that day" (v38: "Save
-// photos for 1 row" on every day, and a tap only retried the old box), never before Send or Update for the day on
-// screen, and a tap opens yesterday. Box codes (v40 fix 8): the old box's save is refused once (its code is on no row:
+// another package). The button must say "1 box of <yesterday> not in the sheet" (v38: "Save photos for 1 row" on every
+// day, and a tap only retried the old box), never before Send or Update for the day on screen; it is a grey note a tap
+// can't act on (owner, Dec 8 2026: the tap that opened that day moved workers to another day by accident). Box codes (v40 fix 8): the old box's save is refused once (its code is on no row:
 // NO_ROW) and the box is gone, never retried; on its own day the button says it needs checking.
 const { start } = require('./h.js');
 const G = require('./lib_g2.js'), L = G.L;
@@ -13,7 +13,8 @@ const PORT = +process.env.PORT || 10240;
   const t = await start({ repo: process.env.REPO || require('path').resolve(__dirname, '..'), port: PORT, backend: G.makeBackend2(ctl) });
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
-  const bar = async () => ({ text: (await t.page.textContent('#sendBtn')).trim(), mode: await t.ev('document.querySelector("#sendBtn").dataset.mode') });
+  const bar = async () => ({ text: (await t.page.textContent('#sendBtn')).trim(), mode: await t.ev('document.querySelector("#sendBtn").dataset.mode'),
+    note: await t.ev('document.querySelector("#sendBtn").classList.contains("note") && document.querySelector("#sendBtn").disabled') });
   try {
     await t.page.waitForTimeout(500);
     const TD = G.today(), YD = G.daysAgo(1), OLD = G.daysAgo(4);
@@ -38,7 +39,7 @@ const PORT = +process.env.PORT || 10240;
     if (await t.ev('S.boxes.get("old").rowState') !== 'gone') throw new Error('setup: the old box\'s save wasn\'t refused (gone): ' + await t.ev('S.boxes.get("old").rowState'));
     if ((await t.ev('viewStatus(S.boxes.get("yday"))')) !== 'check' || (await t.ev('S.day')) !== TD) throw new Error('setup: yesterday\'s box / day on screen');
     const b1 = await bar();
-    if (b1.mode !== 'day' || !/^1 box of .+ not in the sheet — tap to open that day$/.test(b1.text)) fail('the button says ' + JSON.stringify(b1));
+    if (b1.mode !== '' || !b1.note || !/^1 box of .+ not in the sheet$/.test(b1.text)) fail('the button says ' + JSON.stringify(b1));
     // a change to send on the day on screen comes first
     await t.ev('patchBox("ta", x => { x.row.weight = "9"; }).then(() => (render(), 1))');
     const b2 = await bar();
@@ -51,17 +52,17 @@ const PORT = +process.env.PORT || 10240;
     if (b3.mode !== 'send' || b3.text !== 'Send 1 to sheet') fail('with a box ready to send: ' + JSON.stringify(b3));
     await t.ev('deleteBox("tr").then(() => (render(), 1))');
     const b4 = await bar();
-    if (b4.mode !== 'day') fail('back to nothing to send: ' + JSON.stringify(b4));
+    if (b4.mode !== '' || !b4.note) fail('back to nothing to send: ' + JSON.stringify(b4));
     else {
-      await t.page.click('#sendBtn');                  // opens that day
+      await t.page.click('#sendBtn', { force: true }).catch(() => {});   // a note: a tap never opens another day
+      await t.page.waitForTimeout(300);
+      if ((await t.ev('S.day')) !== TD) fail('a tap on the note moved the day: ' + await t.ev('S.day'));
+      await t.page.selectOption('#daySel', YD);       // the day list opens it
       await t.page.waitForTimeout(500); await G.idle(t, 60000);
       const b5 = await bar();
-      if ((await t.ev('S.day')) !== YD) fail('the tap didn\'t open yesterday: ' + await t.ev('S.day'));
-      if (b5.mode !== 'day' || !/^1 box of .+ needs checking — tap to open that day$/.test(b5.text)) fail('on yesterday (older box needs checking): ' + JSON.stringify(b5));
-      if (b5.mode === 'day') {
-        await t.page.click('#sendBtn');
-        if ((await t.ev('S.day')) !== OLD) fail('the tap did not open the old box’s day: ' + await t.ev('S.day'));
-      }
+      if (b5.mode !== '' || !b5.note || !/^1 box of .+ needs checking$/.test(b5.text)) fail('on yesterday (older box needs checking): ' + JSON.stringify(b5));
+      await t.page.selectOption('#daySel', OLD);
+      await t.page.waitForTimeout(300);
       const b6 = await bar();
       if (b6.mode !== 'check' || b6.text !== '1 box needs checking — tap to see them') fail('on the old box\'s day: ' + JSON.stringify(b6));
     }

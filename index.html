@@ -123,6 +123,8 @@ button{cursor:pointer}
 .day-chip{min-height:36px;border:1px solid var(--line);border-radius:18px;background:var(--card);padding:6px 10px;font-size:14px;font-weight:600}
 .day-chip.ready{background:var(--ok-bg);color:var(--ok-ink)}.day-chip.check,.day-chip.dirty{background:var(--flag-bg);color:var(--flag-ink)}.day-chip.sent{background:var(--ink);color:var(--card)}.day-chip.reading,.day-chip.queued,.day-chip.unread,.day-chip.sending{background:var(--info-bg);color:var(--info-ink)}.day-chip.error,.day-chip.wrong{background:var(--bad-bg);color:var(--bad-ink)}
 .day-chip.active{outline:2px solid var(--ink);outline-offset:1px}
+/* Another day's boxes left to send or check: a grey note in Send's place, not a button (it can't be tapped). */
+#sendBtn.note{background:var(--card);color:var(--muted);border:1px dashed var(--line);font-size:15px;font-weight:500;opacity:1;cursor:default}
 .day-chip.missing{background:var(--bad-bg);color:var(--bad-ink)}
 .day-search{width:100%;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--card);padding:9px 12px;font-size:16px}
 .empty{margin-top:12px;padding:18px;border:1px dashed var(--line);border-radius:10px;color:var(--muted);text-align:center}
@@ -1376,7 +1378,7 @@ function retireOld() {
   saveCurNote(); flushSort(b.id); queueRead(b.id);   // as "Finish this box", but nobody waits on this read: normal speed
   S.current = null; ls.set('curBox', ''); render(); camBoxLabel();
   const day = capsDate(b.day);
-  notice(`Box #${b.seq} of ${day} was left in progress. ${S.cfg.url && S.cfg.token ? 'It is being read now' : 'It is read once this device is linked'} — open ${day} (button at the bottom or the day list), check it, then tap “Looks good” and Send. It goes in with that date.`, true);
+  notice(`Box #${b.seq} of ${day} was left in progress. ${S.cfg.url && S.cfg.token ? 'It is being read now' : 'It is read once this device is linked'} — open ${day} in the day list, check it, then tap “Looks good” and Send. It goes in with that date.`, true);
 }
 /* The day on screen follows the clock: past midnight an operator who was looking at today gets the new today (one who
    picked another day in the list stays there), never while typing on a card. Runs every minute, when the app comes back
@@ -4117,7 +4119,8 @@ function cardHtml(b) {
   return h + `</div></article>`;
 }
 const sig = new Map();
-let cardSearch = '', statusFilter = '', needsFromBar = false;
+let cardSearch = '', statusFilter = '', needsFromBar = false, shownView = '';
+const shownIds = new Set();                            // the cards shown since the day, chip or search last changed
 const activeStatusFilter = () => needsFromBar ? 'needs' : statusFilter;
 const dayStatusFilters = [
   { key: 'sent', label: 'in sheet', matches: ['sent'] },
@@ -4173,21 +4176,27 @@ function renderList() {
   for (const b of list) { const v = viewStatus(b); counts[v] = (counts[v] || 0) + 1; lb += parseFloat(b.row.weight) || 0; }
   const nHeld = list.filter(isOnHold).length;
   $('#dayStats').textContent = list.length ? `${list.length} box${list.length === 1 ? '' : 'es'} · ${Math.round(lb)} lb` + ['ready', 'check', 'sent', 'dirty', 'error'].filter(k => counts[k]).map(k => ` · ${counts[k]} ${STATUS_TEXT[k].toLowerCase()}`).join('') + (nHeld ? ` · ${nHeld} held` : '') : '';
-  $('#dayChips').innerHTML = dayStatusFilters.map(f => {
+  // "All" first: every box of the day, on when no other chip is (owner, Dec 8 2026).
+  $('#dayChips').innerHTML = (list.length ? `<button type="button" class="day-chip all ${filter ? '' : 'active'}" data-status-filter="" aria-pressed="${!filter}">All ${list.length}</button>` : '') + dayStatusFilters.map(f => {
     const n = list.filter(b => boxMatchesFilter(b, f.key)).length;   // the chip that is on stays, at 0 too: a tap turns it off
     return n || filter === f.key ? `<button type="button" class="day-chip ${f.key === 'missing' ? '' : f.key} ${filter === f.key ? 'active' : ''}" data-status-filter="${f.key}" aria-pressed="${filter === f.key}">${n} ${f.label}</button>` : '';
   }).join('');
   // A card being typed on stays — never drawn again, and in the list even when the filter or search no longer matches
   // it (its save can make it Ready): removed, it would close the phone's keyboard mid-word and lose what comes next.
-  // The list is filtered again when the field is left (focusout).
+  // (It stays when the field is left too: shownIds, below.)
   const focus = document.activeElement, typing = el => !!(focus && el.contains(focus) && focus.matches('input,textarea'));
   const kept = new Set([...box.children].filter(typing).map(el => el.dataset.id));
+  // A card shown under a chip or search stays in it while the day, chip and search stay the same, even when a change moves
+  // it to another chip (owner, Dec 8 2026: a box jumping out of the list confused workers); it shows its new status.
+  const view = `${S.day}\u0001${filter}\u0001${needsFromBar ? '' : cardSearch}`;
+  if (view !== shownView) { shownView = view; shownIds.clear(); }
   const searchList = list.filter(b => {
-    if (kept.has(b.id)) return true;
+    if (kept.has(b.id) || shownIds.has(b.id)) return true;
     if (filter && !boxMatchesFilter(b, filter)) return false;
     if (!cardSearch || needsFromBar) return true;
     return [b.row.customer, b.row.tracking, b.row.shipper].some(v => String(v || '').toLocaleLowerCase().includes(cardSearch));
   });
+  for (const b of searchList) shownIds.add(b.id);
   $('#emptyList').hidden = searchList.length > 0;
   $('#emptyList').innerHTML = list.length && !searchList.length ? 'No boxes match these filters.' : 'No boxes yet. Tap <b>PHONE CAMERA</b> and shoot the box\'s shipping label and what\'s inside it, one photo per tap (<b>+ NEXT PHOTO</b> for each one), then <b>Finish this box</b>.';
   const ids = new Set(searchList.map(b => b.id));
@@ -4228,24 +4237,25 @@ function renderBar() {
   if (!S.ready) { btn.textContent = 'Loading…'; btn.disabled = true; btn.dataset.mode = ''; return; }
   const sentToday = allBoxes().some(b => b.day === S.day && b.sheetRow);
   // Held boxes of any day whose hold isn't in the sheet and needs a tap or a retry: after "need checking" (SPEC-HOLD).
-  const hn = holdsWaiting().length;
-  // Nothing to send or update on this day, but boxes of another day aren't in the sheet: never "✓ All sent" then — a tap
-  // opens that day. That comes before photos still to save (they go again by themselves), never before Send or Update.
-  const away = S.busy || n || d || c || hn ? null : leftElsewhere();
-  const mode = S.busy ? '' : (n ? 'send' : (d ? 'update' : (c ? 'check' : (hn ? 'holds' : (away ? 'day' : (u ? 'photos' : ''))))));
-  const waitV11 = !mode && !S.busy && !idMode() && !!S.cfg.url && allBoxes().some(b => b.day === S.day && b.sheetRow && waits(b));   // WAIT: nothing to tap
+  const hn = holdsWaiting().length, holdHere = hn && holdsWaiting().some(b => b.day === S.day);
+  const mode = S.busy ? '' : (n ? 'send' : (d ? 'update' : (c ? 'check' : (hn ? 'holds' : (u ? 'photos' : '')))));
+  // Nothing to tap on this day, but boxes of another day aren't in the sheet: never "✓ All sent" then — a grey note says
+  // so, and can't be tapped (owner, Dec 8 2026: a tap that opened that day moved workers to another day by accident).
+  const away = S.busy || mode ? null : leftElsewhere();
+  const waitV11 = !mode && !away && !S.busy && !idMode() && !!S.cfg.url && allBoxes().some(b => b.day === S.day && b.sheetRow && waits(b));   // WAIT: nothing to tap
   const when = away && (away.day.slice(0, 4) === TODAY().slice(0, 4) ? capsDate(away.day).slice(0, -5) : capsDate(away.day));
   const other = away && (away.n ? `${away.n} box${away.n === 1 ? '' : 'es'} of ${when} not in the sheet${away.c ? `, ${away.c} changed` : ''}` : away.c ? `${away.c} changed row${away.c === 1 ? '' : 's'} of ${when} not updated` : '');
   const otherChecks = away && away.checks ? `${other ? `, ${away.checks} more` : `${away.checks} box${away.checks === 1 ? '' : 'es'} of ${when}`} need${away.checks === 1 ? 's' : ''} checking` : '';
   btn.textContent = S.busy ? `Sending ${S.sending.size || ''}…`.replace('  ', ' ')
-    : away ? `${other}${otherChecks} — tap to open that day`
+    : away ? `${other}${otherChecks}`
     : ({ send: `Send ${n} to sheet`, update: `Update ${d} changed row${d === 1 ? '' : 's'}`, check: `${c} box${c === 1 ? '' : 'es'} need${c === 1 ? 's' : ''} checking — tap to see them`,
-      holds: `${hn} hold${hn === 1 ? '' : 's'} not in the sheet yet — tap to see`, photos: `Save photos for ${u} row${u === 1 ? '' : 's'}` }[mode]
+      holds: `${hn} hold${hn === 1 ? '' : 's'} not in the sheet yet — tap to ${holdHere ? 'see' : 'try again'}`, photos: `Save photos for ${u} row${u === 1 ? '' : 's'}` }[mode]
       || (waitV11 ? WAIT_TEXT : sentToday ? '✓ All sent' : 'Nothing ready to send'));
   btn.disabled = !mode;
-  btn.classList.toggle('done', !mode && !S.busy && sentToday && !waitV11);
+  btn.classList.toggle('done', !mode && !away && !S.busy && sentToday && !waitV11);
+  btn.classList.toggle('note', !!away);
   btn.classList.toggle('go', mode === 'send'); btn.classList.toggle('upd', mode === 'update');   // the card buttons' colors
-  btn.dataset.mode = mode; btn.dataset.day = away ? away.day : '';
+  btn.dataset.mode = mode;
   // Ready boxes that would go by themselves, but the watch list couldn't load yet: the bar says why they wait (autoSend).
   $('#watchMsg').hidden = !(mode === 'send' && S.autoSend && !Array.isArray(S.watch) && S.watchFailed && S.cfg.url && S.cfg.token);
   // and whether their names were checked (against the last list this phone had) or can't be
@@ -4401,13 +4411,12 @@ $('#sendBtn').addEventListener('click', () => {
   const m = $('#sendBtn').dataset.mode;
   if (!m) return;
   $('#sendBtn').dataset.mode = ''; $('#sendBtn').disabled = true;     // one tap only: locked until this finishes
-  if (m === 'day') { S.day = $('#sendBtn').dataset.day || S.day; needsFromBar = false; render(); syncDay(); return; }
   if (m === 'check') { needsFromBar = true; render(); revealControl('#boxes .card-top'); return; }
-  if (m === 'holds') {                                   // holds not in the sheet: they go again now, and the first one opens
-    retryHoldOps('tap'); autoSend();
-    const b = holdsWaiting()[0];
+  if (m === 'holds') {                                   // holds not in the sheet: they go again now, and this day's first one
+    retryHoldOps('tap'); autoSend();                     // opens (never another day: owner, Dec 8 2026)
+    const b = holdsWaiting().find(x => x.day === S.day);
     // (a release waiting is no longer "held": the held filter would hide it — the day's whole list then)
-    if (b) { S.day = b.day; statusFilter = isOnHold(b) ? 'onhold' : ''; needsFromBar = false; S.expanded.add(b.id); render(); revealControl(`[data-id="${CSS.escape(b.id)}"] .card-top`); }
+    if (b) { statusFilter = isOnHold(b) ? 'onhold' : ''; needsFromBar = false; S.expanded.add(b.id); render(); revealControl(`[data-id="${CSS.escape(b.id)}"] .card-top`); }
     else render();
     return;
   }

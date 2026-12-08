@@ -1,8 +1,9 @@
 // recheck-4 #42: with a status filter ("to check") or a search on, a card being typed on stays on screen with its field
 // focused while the pauses in typing save it — even when that save makes it Ready (it no longer matches "to check") or
 // takes away what the search matched. Before, the card was removed at the first 0.7-s pause: the phone's keyboard closed,
-// the rest of the typing went nowhere and auto-send wrote the half-typed value. It leaves the filtered list when the
-// field is left, and the chip that is on stays (at 0 too) so it can be turned off.
+// the rest of the typing went nowhere and auto-send wrote the half-typed value. It stays in the list after the field is
+// left too, until the chip, day or search changes (owner, Dec 8 2026), and the chip that is on stays (at 0 too) so it
+// can be turned off.
 const { G, G2, L, begin5, rowWith } = require('./lib_g5.js');
 const NAME = 'v40_ui_filter_typing';
 (async () => {
@@ -34,7 +35,7 @@ const NAME = 'v40_ui_filter_typing';
     await G.idle(t);
     const r1 = rowWith(ctl, 'TBA111111111111');
     if (r1.length !== 1 || r1[0].cells[3] !== '17') fail('(a) sheet weight: ' + JSON.stringify(r1.map(r => r.cells[3])) + ' (17 typed);');
-    if ((await state('bx1', 'weight')).card) fail('(a) a sent card still shows under "to check" after the field was left;');
+    if (!(await state('bx1', 'weight')).card) fail('(a) the sent card left "to check" when the field was left (it stays until the chip, day or search changes);');
     // (b) a search: the tracking it matched is retyped
     await t.page.fill('#daySearch', '2222');
     await G2.expand(t, 'bx2');

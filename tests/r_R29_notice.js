@@ -12,7 +12,7 @@ const REPO = process.env.REPO || require('path').resolve(__dirname, '..');
 (async () => {
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
-  const SAYS = (n, day, read) => new RegExp(`^Box #${n} of ${day} was left in progress\\. ${read} — open ${day} \\(button at the bottom or the day list\\), check it, then tap “Looks good” and Send\\. It goes in with that date\\.`);
+  const SAYS = (n, day, read) => new RegExp(`^Box #${n} of ${day} was left in progress\\. ${read} — open ${day} in the day list, check it, then tap “Looks good” and Send\\. It goes in with that date\\.`);
   // (a) linked, a weekend in between
   const ctl = {};
   let t = await start({ repo: REPO, port: PORT, backend: G.makeBackend3(ctl) });
@@ -36,7 +36,7 @@ const REPO = process.env.REPO || require('path').resolve(__dirname, '..');
     if (ctl.sheet.rows.length) fail('went in by itself: ' + JSON.stringify(ctl.sheet.rows));
     // the operator does what it says
     const bar = (await t.page.textContent('#sendBtn')).trim();
-    if (bar !== '2 boxes of 20 NOV not in the sheet — tap to open that day') fail('bar: ' + bar);
+    if (bar !== '2 boxes of 20 NOV not in the sheet') fail('bar: ' + bar);
     await t.page.selectOption('#daySel', fri); await t.page.waitForTimeout(300); await L.waitIdle(t, 30000);
     await G2.expand(t, b2);
     if (await t.ev(`!!document.querySelector('[data-id="${b2}"] [data-act="ok"]')`)) await t.page.click(`[data-id="${b2}"] [data-act="ok"]`);

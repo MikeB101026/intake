@@ -1,6 +1,6 @@
 // ROWS (recheck 4 item 24; recheck 7 low 2; box codes, v40 fix 8): a card of yesterday in the sheet was changed (weight
-// typed over) but not updated before the day moved on. The bar points to it — "1 changed row of <day> not updated — tap
-// to open that day" — and a tap opens that day, where Update writes it by its code. A changed card whose row is gone
+// typed over) but not updated before the day moved on. The bar points to it — "1 changed row of <day> not updated", a
+// grey note — and on that day (day list) Update writes it by its code. A changed card whose row is gone
 // (nothing can be written for it) never makes the bar point anywhere: there is nothing to tap there (round 7: the bar
 // sent the operator round in a loop); on its own day the bar says it needs checking.
 const I = require('./lib_ids.js'), { G } = I;
@@ -19,10 +19,10 @@ const NAME = 'v40_rows_changed_elsewhere';
     await T.t.ev('patchBox("yestbox", x => { x.row.weight = "6"; x.edited.weight = true; }).then(() => 1)');
     await T.t.ev(`(S.day = ${JSON.stringify(G.today())}, render(), 1)`);
     let b = await bar();
-    if (b.mode !== 'day' || !/^1 changed row of .+ not updated — tap to open that day$/.test(b.text)) fail('today: ' + JSON.stringify(b));
-    await T.t.page.click('#sendBtn'); await G.idle(T.t, 60000);
+    if (b.mode !== '' || !/^1 changed row of .+ not updated$/.test(b.text)) fail('today: ' + JSON.stringify(b));
+    await T.t.page.selectOption('#daySel', y); await G.idle(T.t, 60000);
     b = await bar();
-    if (await T.t.ev('S.day') !== y || b.mode !== 'update') fail('after the tap: ' + JSON.stringify(b));
+    if (await T.t.ev('S.day') !== y || b.mode !== 'update') fail('on its day: ' + JSON.stringify(b));
     await T.t.page.click('#sendBtn'); await T.t.page.waitForTimeout(300); await G.idle(T.t, 60000);
     if (T.sh.row(r.yestbox)[3] !== '6') fail('Update did not write: ' + JSON.stringify(T.sh.row(r.yestbox)));
     // a changed card whose row is gone: no loop
@@ -30,7 +30,7 @@ const NAME = 'v40_rows_changed_elsewhere';
     await T.t.ev('patchBox("gonebox", x => { x.row.weight = "8"; x.edited.weight = true; }).then(() => 1)');
     await T.t.ev(`(S.day = ${JSON.stringify(G.today())}, render(), 1)`);
     b = await bar();
-    if (b.mode === 'day') fail('today, with only a gone card changed: ' + JSON.stringify(b));
+    if (/not updated/.test(b.text)) fail('today, with only a gone card changed: ' + JSON.stringify(b));
     await T.t.ev(`(S.day = ${JSON.stringify(y)}, render(), 1)`);
     b = await bar();
     if (b.mode !== 'check' || b.text !== '1 box needs checking — tap to see them') fail('its day: ' + JSON.stringify(b));

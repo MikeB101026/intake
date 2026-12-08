@@ -30,12 +30,12 @@ const PORT = +process.env.PORT || 10600;
     await G.reload(t);
     await settle();
     const note = await G.noticeText(t);
-    if (!/^Box #1 of 25 NOV 2026 was left in progress\. It is being read now — open 25 NOV 2026 \(button at the bottom or the day list\), check it, then tap “Looks good” and Send\. It goes in with that date\./.test(note)) fail('notice after 8 s: ' + JSON.stringify(note));
+    if (!/^Box #1 of 25 NOV 2026 was left in progress\. It is being read now — open 25 NOV 2026 in the day list, check it, then tap “Looks good” and Send\. It goes in with that date\./.test(note)) fail('notice after 8 s: ' + JSON.stringify(note));
     if (ctl.appends || ctl.sheet.rows.length) fail('went into the sheet by itself: ' + JSON.stringify(ctl.sheet.rows));
     let b = await state(id);
     if (b.status !== 'read' || b.view !== 'check' || b.sheetRow || !b.reasons.includes(LEFT(d0))) fail('not waiting on Check: ' + JSON.stringify(b));
     const bar = (await t.page.textContent('#sendBtn')).trim();
-    if (bar !== '1 box of 25 NOV not in the sheet — tap to open that day') fail('bar: ' + bar);
+    if (bar !== '1 box of 25 NOV not in the sheet') fail('bar: ' + bar);
     // 2) the operator opens that day (day list) and checks the box: Looks good, then the contents with + Camera
     await t.page.selectOption('#daySel', d0); await t.page.waitForTimeout(300); await L.waitIdle(t, 30000);
     await G2.expand(t, id);

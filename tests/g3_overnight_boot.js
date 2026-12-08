@@ -6,11 +6,13 @@
 // day forever. Before R4, v38 sent it by itself, half shot or not.)
 const G = require('./lib_g3.js'), L = G.L;
 const NAME = 'g3_overnight_boot';
-// The held box: the bar opens its day, Looks good on its card, then Send. '' when it went in, else what went wrong.
+// The held box: the bar names its day (a note, not a button), the day list opens it, Looks good on its card, then Send.
+// '' when it went in, else what went wrong.
 async function sendHeld(t, id, when) {
   const bar = (await t.page.textContent('#sendBtn')).trim();
-  if (bar !== `1 box of ${when} not in the sheet — tap to open that day`) return 'bar: ' + bar;
-  await t.page.click('#sendBtn'); await t.page.waitForTimeout(300); await L.waitIdle(t, 30000);
+  if (bar !== `1 box of ${when} not in the sheet`) return 'bar: ' + bar;
+  if (!(await t.ev('document.querySelector("#sendBtn").disabled'))) return 'the bar\'s note can be tapped';
+  await t.page.selectOption('#daySel', await t.ev(`S.boxes.get(${JSON.stringify(id)}).day`)); await t.page.waitForTimeout(300); await L.waitIdle(t, 30000);
   if (!(await t.ev(`S.expanded.has(${JSON.stringify(id)})`))) await t.page.click(`[data-id="${id}"] [data-act="toggle"]`);
   await t.page.click(`[data-id="${id}"] [data-act="ok"]`);
   await t.page.waitForTimeout(300);
@@ -33,7 +35,7 @@ async function sendHeld(t, id, when) {
     await t.page.clock.setSystemTime(M);                          // next morning, the app is opened again
     await G.reload(t);
     const note = await G.noticeText(t);
-    if (!/^Box #1 of 25 NOV 2026 was left in progress\. It is being read now — open 25 NOV 2026 \(button at the bottom or the day list\), check it, then tap “Looks good” and Send\. It goes in with that date\./.test(note)) fail('notice: ' + note);
+    if (!/^Box #1 of 25 NOV 2026 was left in progress\. It is being read now — open 25 NOV 2026 in the day list, check it, then tap “Looks good” and Send\. It goes in with that date\./.test(note)) fail('notice: ' + note);
     if (await t.ev('S.current === ' + q)) fail('the old box is still the box in progress');
     if (!(await t.ev('document.querySelector("#curBar").hidden'))) fail('the morning screen shows a box in progress: ' + await t.page.textContent('#curText'));
     await L.waitIdle(t, 30000); await t.page.waitForTimeout(1000); await L.waitIdle(t, 30000);
