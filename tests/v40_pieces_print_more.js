@@ -159,6 +159,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const s7b = await shownOff();
     if (s7a === want7 && s7b !== want7) fail('Error flag off: the 150 pieces message went after 6 s: ' + JSON.stringify(s7b));
     if (ctl.bodies.length - f7o) fail('Error flag off: automatic printing of 150 pieces sent ' + (ctl.bodies.length - f7o) + ' labels');
+    // 7b) …but a send error said right after it (same tick: "not written again", a lost send result) is never covered by it
+    const err7 = 'Box #9 was not written again: see its card.';
+    await t.ev(`(() => { S.boxes.set('big4', __mk('big4', 10, 'HUGEFREIGHT TWO', 'DELIVERED BY HFC2', 150)); autoLabel(['big4']); notice(${JSON.stringify(err7)}, true); return 1; })()`);
+    await page.waitForTimeout(400);
+    const s7c = await shownOff();
+    if (s7c !== err7) fail('Error flag off: the 150 pieces message covered the send error said after it: ' + JSON.stringify(s7c));
     await t.ev('(S.errFlag = true, flagFeature(), S.autoPrint = false, 1)');
     const errs = t.errs.filter(e => !/Failed to load resource|net::ERR_FAILED/.test(e));
     if (errs.length) fail('page errors: ' + errs.join(' | '));

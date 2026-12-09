@@ -2802,7 +2802,7 @@ function autoLabel(ids) {
     const n = piecesOf(b);   // N pieces: 1 / N … N / N, "Labels per box" of each number (up to PRINT_EACH; 1 with Labels of each number off)
     // Over 99 pieces: labels stop at 99, so 1 / 99 … 99 / 99 would all be wrong — none print by themselves (goes once its print goes).
     // (Error flag off: only the newest message shows, so it is said after the send's ✓ that comes right after this.)
-    if (n > PRINT_MAX) { const say = () => notice(`Box #${b.seq} has ${n} pieces: print its labels from the card (labels go up to ${PRINT_MAX}).`, true, false, { key: b.id + ':print', quiet: true }); if (S.errFlag) say(); else setTimeout(say); continue; }
+    if (n > PRINT_MAX) { const say = () => notice(`Box #${b.seq} has ${n} pieces: print its labels from the card (labels go up to ${PRINT_MAX}).`, true, false, { key: b.id + ':print', quiet: true }); if (S.errFlag) say(); else { const top = FLAG.errs[0]; setTimeout(() => { if (!FLAG.errs[0] || FLAG.errs[0] === top) say(); }); } continue; }   // (never over an error said since)
     if (n > 1) printLabel(b, true, n, true, 1, n, S.printEach ? Math.min(PRINT_EACH, S.autoPrintN) : 1); else printLabel(b, true, S.autoPrintN);
   }
 }
