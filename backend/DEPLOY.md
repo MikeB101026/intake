@@ -40,7 +40,7 @@ Do not edit, sort or clear column BK by hand. Copying a whole row copies its cod
 
 ## Speed update (9 Dec 2026, no extra step)
 
-The backend still reports `"v":11`. Each `/exec` address now also shows `"many":1` (the app can send a box's labels in one request, `printAddMany`) and `"printLock"`. A stand-alone script (opened from **My projects**, not from the sheet's **Extensions → Apps Script**) shows `"printLock":"script"`: Apps Script gives it no document lock, so labels still share the script lock with sends, as before (sends now hold it for less time). A script bound to the sheet shows `"printLock":"document"`: labels then have their own lock and no longer wait behind sends; there, during the minutes when one deployment still runs the old version, a label sent through it and one sent through an updated address could change the queue at the same moment, so update all three before printing resumes.
+The backend still reports `"v":11`. Each `/exec` address now also shows `"many":1` (the app can send a box's labels in one request, `printAddMany`) and `"printLock"`. Expect `"printLock":"script"`, whether the script is stand-alone or bound to the sheet: Apps Script gives a web app no document lock (`getDocumentLock()` returns null there), so labels share the script lock with sends, as before — sends now hold it for less time, so a label waits less behind them. (Only if an address ever showed `"printLock":"document"` would labels have their own lock; then update all three deployments before printing resumes, so an old and an updated one never change the queue at the same moment.)
 
 Keep a local record of the Apps Script version number and which three deployments were updated. Do not copy access codes into the record.
 

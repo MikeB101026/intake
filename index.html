@@ -2106,7 +2106,7 @@ function busyLater(id, opts) {
   const was = S.busyRead.get(id) || { n: 0 }; clearTimeout(was.t);
   if (was.n >= BUSY_WAITS.length) { S.busyRead.set(id, { n: was.n }); return; }   // (its tries are used: Read again)
   const ms = BUSY_WAITS[was.n], r = { n: was.n + 1, at: Date.now() + ms, opts: Object.assign({}, opts) };
-  r.t = setTimeout(() => { if (S.busyRead.get(id) !== r) return; r.at = 0; if (S.boxes.has(id)) queueRead(id, r.opts, true); }, ms);
+  r.t = setTimeout(() => { if (S.busyRead.get(id) !== r) return; r.at = 0; if (S.boxes.has(id)) queueRead(id, r.opts, true); else { S.busyRead.delete(id); autoSend(); } }, ms);
   S.busyRead.set(id, r);
 }
 // Two requests for one box make one read. Keep any request that also needs to read photos or the label.
@@ -2722,6 +2722,19 @@ async function planSend(only, auto) {
     list = list.filter(b => !stale.includes(b));
     if (!list.length) return;
   }
+  // In order (owner, Dec 9 2026): a tapped box behind one still being read (or waiting to, or to try again while Claude is
+  // busy) waits for that read, then goes as the tap would have (sendAfter, autoSend). Not behind one on Error or Check:
+  // the worker decides about that one (as autoReady).
+  if (!auto) {
+    const later = list.map(b => [b, readFirst(b)]).filter(p => p[1]);
+    if (later.length) {
+      for (const [b] of later) S.sendAfter.set(b.id, watchHits(b).join(' · '));
+      const [b0, f0] = later[0];
+      notice(later.length === 1 ? `Box #${b0.seq} waits for ${boxName(f0)} to finish reading, then goes in.` : `Boxes ${later.map(p => '#' + p[0].seq).join(', ')} wait for the boxes before them to finish reading, then go in.`);
+      list = list.filter(b => !later.some(p => p[0] === b));
+      if (!list.length) { render(); return; }
+    }
+  }
   // A box held before it was sent, sent by this tap: this is its hold's send (as autoSend's, cleared before it goes, so
   // a repeat Skipped here never comes back by itself; kept to go again if this send gets no answer: sendFailed) — also
   // one whose hold has no send of its own (held while a repeat bar or a skipped send waited for the operator).
@@ -2733,11 +2746,12 @@ async function planSend(only, auto) {
   }
   S.busy = true; for (const b of list) { S.sending.add(b.id); S.sendAfter.delete(b.id); } render();
   barMsg(`Sending ${list.length} box${list.length === 1 ? '' : 'es'}…`);
+  let retry = null;                                   // the boxes tried before this attempt (the others' try mark is this one's: sendFailed)
   try {
     // Each try is noted on the box (when, which log, which backend). A retry says so: backend v11 then finds the row an
     // earlier try wrote by its box code (in any log) and gives it back, never writing it twice.
     if (!auto) await Promise.all(list.map(b => patchBox(b.id, x => { delete x.sendError; })));
-    const retry = new Set(list.filter(b => b.sendTry).map(b => b.id));
+    retry = new Set(list.filter(b => b.sendTry).map(b => b.id));
     await Promise.all(list.map(b => { if (!b.sendTry) b.sendTry = sendTryNow(b); return putBox(b); }));
     // A try that went to another log than this device's now (it was moved since), and a try made before box codes
     // (backend below v11, or app v39) of a tracking the repeat check can't find (no real number, or changed since): it
@@ -2786,7 +2800,7 @@ async function planSend(only, auto) {
     }
     for (const b of list) S.sending.delete(b.id);
     S.busy = false; S.plan = { list, dupes, tab: responseTab, dupeInfo, retry }; renderPlan(); barMsg(''); render();
-  } catch (e) { await sendFailed(list, e, auto); }
+  } catch (e) { await sendFailed(list, e, auto, retry); }
 }
 /* A repeat the backend refused wrote nothing for that box (it answers before writing), and its tracking is a real number
    the repeat check finds again: its try mark goes, so a later send (its tracking fixed) is a first try, never held as
@@ -2822,6 +2836,7 @@ const appendMs = () => idMode() ? SEND_MS : undefined;
    "Lock timeout…"), and nothing was written. No fault of the box: never held for it, not counted towards the pause, and
    it goes again by itself after BUSY_SEND_MS (twice as long each time in a row, at most 2 minutes) — a tapped one too. */
 const BACKEND_BUSY = /^The backend is busy\b|^Lock timeout\b|too many simultaneous invocations/i;
+const preWrite = e => BACKEND_BUSY.test(e.message || '') || NOT_LINKED.test(e.message || '') || !!e.code || !!(e.info && e.info.dupes);
 let BUSY_SEND_MS = 10000;
 async function busySend(list, e, automatic) {
   for (const b of list) {
@@ -2833,7 +2848,7 @@ async function busySend(list, e, automatic) {
   }
   S.busySends = (S.busySends || 0) + 1;
   const ms = Math.min(120000, BUSY_SEND_MS * 2 ** (S.busySends - 1)), secs = Math.round(ms / 1000);
-  S.busy = false; barMsg(`The backend is busy — sending again in ${secs} s…`);
+  S.busy = false; S.busyUntil = Date.now() + ms - 50; barMsg(`The backend is busy — sending again in ${secs} s…`);   // (autoSend waits for it)
   if (!automatic) notice(`The backend is busy. ${list.length === 1 ? `Box #${list[0].seq} goes` : 'They go'} again by itself in ${secs} s.`);
   render();
   clearTimeout(S.busySendT); S.busySendT = setTimeout(() => { if (/^The backend is busy/.test($('#barMsg').textContent)) barMsg(''); autoSend(); }, ms);
@@ -2914,7 +2929,12 @@ function autoLabel(ids) {
     if (n > 1) printLabel(b, true, n, true, 1, n, S.printEach ? Math.min(PRINT_EACH, S.autoPrintN) : 1); else printLabel(b, true, S.autoPrintN);
   }
 }
-async function sendFailed(list, e, automatic) {
+async function sendFailed(list, e, automatic, retry) {
+  // Refused before anything was written (the backend busy, a repeat, not linked, a coded refusal): the try mark this attempt
+  // gave a box goes, so a box without a real number isn't "may already be in the sheet" later (oldWeak: an unasked
+  // question on a tap, held on auto-send) when the backend has no box codes. An earlier try's mark stays. Any other error
+  // may have come part-way through the write: its mark stays.
+  if (e.backend && retry && preWrite(e)) await triedNothing(list.filter(b => !retry.has(b.id)).map(b => b.id));
   if (e.backend && BACKEND_BUSY.test(e.message || '')) return busySend(list, e, automatic);   // nothing written: it just goes again
   // A box on hold sent by its hold that got no answer: its hold's send is kept, and the next sheet check that answers sends
   // it (sendOffline) — never a loop meanwhile; its card says why it isn't in yet. Refused: the operator decides (Send).
@@ -2957,44 +2977,64 @@ async function sendFailed(list, e, automatic) {
 const dayBefore = k => { const [y, m, d] = k.split('-').map(Number); return dayKeyOf(new Date(y, m - 1, d - 1, 12)); };
 function autoSend() {
   if (S.busy || S.plan || !S.cfg.url || S.notLinked) return;   // (not linked any more: nothing would go, every box would be held)
-  // Send was tapped on it, but it had to be read first (a new note): now that it reads Ready it goes, as that tap would
-  // have sent it, whatever the auto-send setting — unless the read gave it a watch-list warning the tap never saw.
-  for (const x of allBoxes().filter(x => S.sendAfter.has(x.id) && !x.sheetRow && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && viewStatus(x) === 'ready')) {
-    const w = watchHits(x).join(' · '), seen = S.sendAfter.get(x.id);
-    S.sendAfter.delete(x.id);
-    if (w && w !== seen) { notice(`Box #${x.seq}: ${w} — check it, then tap Send.`, true, false, { ids: [x.id] }); continue; }
-    planSend([x]); return;
-  }
+  if (Date.now() < (S.busyUntil || 0)) return;        // the backend was busy: its wait first (busySend's timer); a new tap still goes
+  // Every box ready and waiting goes in ONE request, in order (owner, Dec 9 2026), up to AUTO_MAX of one day; after a
+  // batch the backend refused, one at a time until one goes in (autoOne, sendFailed), so only a box that fails is held.
+  const go = autoReady(), ahead = x => Array.isArray(S.watch) ? go.filter(g => sendOrder(g, x) < 0) : [];
+  const sendAuto = l => planSend(S.autoOne ? l.slice(0, 1) : l.filter(x => x.day === l[0].day).slice(0, AUTO_MAX), true);
+  // Send was tapped on it, but it had to be read first (a new note, or a box before it still being read: planSend): now
+  // that it reads Ready it goes, as that tap would have sent it, whatever the auto-send setting — unless the read gave it a
+  // watch-list warning the tap never saw. In order: the boxes auto-send sends before it go first.
   // A box held before it was in the sheet goes in once it is Ready, as a tap on Send (whatever the auto-send setting), and
-  // its hold follows the answer (noteAnswer) — not while a count is being fixed (+ / −), and not a possible repeat the
-  // operator decides on. A watch-list warning that wasn't on the card at the hold stops it: the operator looks first.
-  for (const x of allBoxes().filter(x => x.onHold && x.onHold.send != null && x.onHold.due !== 'release' && holdSends(x))) {
+  // its hold follows the answer (noteAnswer) — not while a count is being fixed (+ / −), not a possible repeat the operator
+  // decides on, and not before a box still being read before it (holdSends). A watch-list warning that wasn't on the card
+  // at the hold stops it: the operator looks first. Taps and holds together, in order.
+  const tapped = x => S.sendAfter.has(x.id) && !x.sheetRow && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && viewStatus(x) === 'ready' && !readFirst(x);
+  const held = x => !!x.onHold && x.onHold.send != null && x.onHold.due !== 'release' && holdSends(x);
+  for (const x of allBoxes().filter(x => tapped(x) || held(x)).sort(sendOrder)) {
+    if (tapped(x)) {
+      const w = watchHits(x).join(' · '), seen = S.sendAfter.get(x.id);
+      if (w && w !== seen) { S.sendAfter.delete(x.id); notice(`Box #${x.seq}: ${w} — check it, then tap Send.`, true, false, { ids: [x.id] }); if (!held(x)) continue; }
+      else {
+        if (ahead(x).length) { sendAuto(ahead(x)); return; }
+        S.sendAfter.delete(x.id);
+        if (!held(x)) { planSend([x]); return; }
+      }
+    }
+    if (ahead(x).length) { sendAuto(ahead(x)); return; }
     const w = watchHits(x).join(' · '), seen = x.onHold.send;
     delete x.onHold.send; HOLD_SEND.set(x.id, seen);        // (cleared before it goes: a refusal or a repeat is the operator's)
     patchBox(x.id, y => { if (y.onHold) delete y.onHold.send; });
     if (w && w !== seen) { HOLD_SEND.delete(x.id); notice(`Box #${x.seq}: ${w} — check it, then tap Send.`, true, false, { ids: [x.id] }); continue; }
     planSend([x]); return;
   }
-  const go = autoReady(); if (!go.length) return;
+  if (!go.length) return;
   if (!Array.isArray(S.watch)) { if (S.watchFailed) watchWait(); return; }   // (still on its way: it sends when it loads)
-  // Every box ready and waiting goes in ONE request, in order (owner, Dec 9 2026), up to AUTO_MAX of one day; after a
-  // batch the backend refused, one at a time until one goes in (autoOne, sendFailed), so only a box that fails is held.
-  planSend(S.autoOne ? go.slice(0, 1) : go.filter(x => x.day === go[0].day).slice(0, AUTO_MAX), true);
+  sendAuto(go);
 }
 let AUTO_MAX = 10;
 /* The boxes auto-send sends next, in order. Watch-list names wait for the operator, and so does a box the repeat check
    held (at an earlier start too) while its tracking is the one it held: a tap on Send decides. */
 function autoReady() {
   if (!S.autoSend || S.autoSendPaused) return [];
-  const t = TODAY(), days = new Set([t, dayBefore(t), S.day]), by = (a, c) => a.day.localeCompare(c.day) || a.seq - c.seq;
-  // In order (owner, Dec 9 2026: boxes may be read side by side, readSlots): none goes ahead of an earlier box still being
-  // read, waiting to read, or waiting to try again while Claude is busy.
-  const first = allBoxes().filter(x => days.has(x.day) && !x.imported && !x.sheetRow && x.id !== S.current && (S.active.has(x.id) || S.readQ.some(j => j.id === x.id) || busyPending(x.id))).sort(by)[0];
-  return allBoxes().filter(x => days.has(x.day) && !x.imported && !x.sheetRow && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && !countHeld(x) && viewStatus(x) === 'ready' && (!first || by(x, first) < 0))
-    .sort(by)
+  const t = TODAY(), days = new Set([t, dayBefore(t), S.day]);
+  // (none goes ahead of an earlier box still being read: readFirst)
+  return allBoxes().filter(x => days.has(x.day) && !x.imported && !x.sheetRow && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && !countHeld(x) && viewStatus(x) === 'ready' && !readFirst(x))
+    .sort(sendOrder)
     .filter(x => !S.held.has(x.id) && !(x.heldTrk && x.heldTrk === alnum(x.row.tracking)) && !reasons(x).length && !watchHits(x).length);
 }
 const autoNext = () => autoReady()[0] || null;
+/* In order (owner, Dec 9 2026: boxes may be read side by side, readSlots): the earliest box before x (its day or the day
+   before) still being read, waiting to read, or waiting to try again while Claude is busy — x never goes into the sheet
+   ahead of it, by itself, by a tap (planSend), held or parked (holdSends). One on Error or Check holds nothing back: the
+   worker decides about it. → that box, or null. */
+const sendOrder = (a, c) => a.day.localeCompare(c.day) || a.seq - c.seq;
+const inReadLine = x => S.active.has(x.id) || S.readQ.some(j => j.id === x.id) || busyPending(x.id);
+function readFirst(x) {
+  let f = null;
+  for (const y of S.boxes.values()) if (y.id !== x.id && y.id !== S.current && !y.imported && !y.sheetRow && y.day >= dayBefore(x.day) && sendOrder(y, x) < 0 && inReadLine(y) && (!f || sendOrder(y, f) < 0)) f = y;
+  return f;
+}
 async function executeSend(list, automatic, retry) {
   if (!list.length) return;
   S.busy = true; S.plan = null; for (const b of list) S.sending.add(b.id); renderPlan(); render();
@@ -3014,7 +3054,7 @@ async function executeSend(list, automatic, retry) {
     }
     await finishSend(list, r, rows);
   }
-  catch (e) { await sendFailed(list, e, !!automatic); }
+  catch (e) { await sendFailed(list, e, !!automatic, retry); }
 }
 /* Boxes placed in the sheet, noted outside the phone's database until the box itself is saved (see finishSend). */
 const placedRows = () => { try { return JSON.parse(ls.get('placedRows') || '{}') || {}; } catch (e) { return {}; } };
@@ -3113,7 +3153,7 @@ async function noteAnswer(r, rows) {
   return { done, lostSave, checked };
 }
 async function finishSend(list, r, rows) {
-  S.autoSendFails = 0; S.autoOne = false; S.busySends = 0;
+  S.autoSendFails = 0; S.autoOne = false; S.busySends = 0; S.busyUntil = 0;
   if (r.tab) seeTab(r.tab);
   const { lostSave, checked } = await noteAnswer(r, rows), placed = (r.placed || []).filter(p => !checked.has(p.id));   // (found again on a row that holds something else now: its card asks)
   for (const b of list) S.sending.delete(b.id);
@@ -3401,7 +3441,7 @@ function holdToRow(x, lost, from) {
 /* A box held before it was in the sheet goes in by itself (autoSend) once it is Ready — not while it is worked on, while
    a count is being fixed (+ / −), or while it may be a repeat the operator decides on. (A box held while the operator
    decides — the repeat bar open on it, a send skipped or refused — gets no send of its own: holdBox.) */
-const holdSends = x => !x.sheetRow && !S.sending.has(x.id) && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && !countHeld(x) && viewStatus(x) === 'ready' && !x.mayBeIn && !x.heldTrk;
+const holdSends = x => !x.sheetRow && !S.sending.has(x.id) && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && !countHeld(x) && viewStatus(x) === 'ready' && !x.mayBeIn && !x.heldTrk && !readFirst(x);
 let HOLD_TRIES = [0, 2000, 6000, 15000];                  // a hold's first failure: up to 4 tries; then one each round (retryHoldOps)
 const HOLDQ = { q: [], running: false, cur: null };
 const HOLD_MOVED_ONCE = new Set();                        // a hold or release answered MOVED once: it goes once more (the retry finishes it)
@@ -3547,9 +3587,10 @@ async function holdBox(id, why, txt, park) {
   const x = S.boxes.get(id); if (!x) return;
   if (x.sheetRow) queueHoldOp(id);
   else {
-    const go = !flying && !decides && holdSends(x), w = `Box #${x.seq} is ${park ? 'parked for the office' : 'on hold'}`;
+    const go = !flying && !decides && holdSends(x), w = `Box #${x.seq} is ${park ? 'parked for the office' : 'on hold'}`, f = !flying && !decides && readFirst(x);
     notice(flying ? `${w}. It goes into the sheet in red with its send.`
       : decides ? `${w} on this phone. It goes into the sheet in red when you send it.`
+      : f ? `${w}. It goes into the sheet in red after ${boxName(f)} finishes reading.`
       : go ? `${w}. It goes into the sheet in red now.` : `${w} on this phone. It goes into the sheet in red once it is ready.`);
     autoSend();
   }
@@ -3598,6 +3639,7 @@ function holdStatus(b) {
     if (v === 'check' || v === 'error') return 'Not in the sheet: fix what the card asks below and tap Looks good (or Read again). Then it goes in red.';
     if (h.send == null || b.mayBeIn || b.heldTrk) return 'Not in the sheet. Tap Send to sheet to put it in (red).';
     if (h.err) return `Not in the sheet yet (${h.err}). It goes again by itself.`;   // (its send got no answer)
+    const f = readFirst(b); if (f) return `Waits for ${boxName(f)} to finish reading, then goes in red.`;   // (in order)
     return 'Putting it on the sheet…';
   }
   if (!holdMode()) return 'Kept on this phone: the sheet can’t show holds until the backend is updated.';
@@ -5248,6 +5290,8 @@ async function deleteBox(id) {
   }
   await delBoxDb(id); S.boxes.delete(id); trkIdx = null; S.expanded.delete(id); render();
   paceGone(b);                                                         // work meter: its row is still in the sheet, so it stays counted
+  clearTimeout((S.busyRead.get(id) || {}).t); S.busyRead.delete(id);
+  autoSend();                                                          // (it may have held the boxes after it back: readFirst)
 }
 
 /* lightbox: zoom, move to another box, flip label/inside, remove */
