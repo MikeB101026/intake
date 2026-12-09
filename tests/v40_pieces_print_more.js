@@ -10,6 +10,8 @@
 //     "Box #N has 150 pieces: print its labels from the card (labels go up to 99)."
 //  6) Review 4: a print where 3 / 3 didn't go, then Pieces 4 on the card: Print label is a new print of the new count —
 //     "Print 1 / 4 … 4 / 4", all 4 sent — not the old 3 / 3; the old "Only some labels" message goes.
+//  7) Review 5: Error flag off (only the newest message shows): automatic printing of a box of 150 pieces — its "print its
+//     labels from the card" message is the one left after the send's ✓ (before: the ✓ took its place at once, then went).
 // At 360 px. No page errors.
 const { start } = require('./h.js');
 const L = require('./lib_g1.js');
@@ -143,6 +145,21 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await L.waitFor(t, '!S.printing.size', 15000); await page.waitForTimeout(200);
     const j4 = jobs(ctl.bodies.slice(f4));
     if (j4 !== 'FOURTH CO 1 / 4 x1, FOURTH CO 2 / 4 x1, FOURTH CO 3 / 4 x1, FOURTH CO 4 / 4 x1') fail('Print label after Pieces 3 → 4 sent ' + (j4 || 'nothing') + ' (want 1 / 4 … 4 / 4)');
+
+    // 7) Error flag off: automatic printing of 150 pieces — the message is the one shown after the send's ✓, and stays
+    await t.ev(`(() => { S.errFlag = false; flagFeature(); S.autoPrint = true; S.autoPrintN = 1; S.boxes.set('big3', __mk('big3', 8, 'HUGEFREIGHT CO', 'DELIVERED BY HFCO', 150)); render(); return 1; })()`);
+    const f7o = ctl.bodies.length;
+    await t.ev(`planSend([S.boxes.get('big3')]).then(() => 1)`);
+    await L.waitFor(t, `S.boxes.get('big3').sheetRow && S.boxes.get('big3').autoLabel && !S.printing.size`, 20000); await page.waitForTimeout(600);
+    const shownOff = async () => (await page.locator('#notice').isVisible()) ? (await text('#notice')).replace(/Dismiss$/, '') : '';
+    const want7 = 'Box #8 has 150 pieces: print its labels from the card (labels go up to 99).';
+    const s7a = await shownOff();
+    if (s7a !== want7) fail('Error flag off, automatic printing of 150 pieces: the message shown is ' + JSON.stringify(s7a) + ' (want "' + want7 + '")');
+    await page.waitForTimeout(6400);
+    const s7b = await shownOff();
+    if (s7a === want7 && s7b !== want7) fail('Error flag off: the 150 pieces message went after 6 s: ' + JSON.stringify(s7b));
+    if (ctl.bodies.length - f7o) fail('Error flag off: automatic printing of 150 pieces sent ' + (ctl.bodies.length - f7o) + ' labels');
+    await t.ev('(S.errFlag = true, flagFeature(), S.autoPrint = false, 1)');
     const errs = t.errs.filter(e => !/Failed to load resource|net::ERR_FAILED/.test(e));
     if (errs.length) fail('page errors: ' + errs.join(' | '));
   } catch (e) { fail('exception: ' + String(e.stack || e.message).split('\n').slice(0, 3).join(' | ')); }

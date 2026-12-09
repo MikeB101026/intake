@@ -1449,7 +1449,10 @@ function retireOld() {
   if (!b || b.sheetRow || b.day === TODAY() || !b.photos.length || keepOld(b)) return;
   patchBox(b.id, x => { x.leftOpen = true; });       // finished by the app, not by a tap
   saveCurNote(); flushSort(b.id); queueRead(b.id);   // as "Finish this box", but nobody waits on this read: normal speed
-  S.current = null; ls.set('curBox', ''); render(); camBoxLabel();
+  S.current = null; ls.set('curBox', '');
+  // QUICK CAM's PIECES showed this box's count: it is the next box's now (1 again, blinks), so + never changes this one
+  if (PC.box === b.id) { PC.box = null; PC.ans.delete(PC.want = PC.taps); PC.v = 1; pcShow(); if (S.askPieces && !$('#cam').hidden) pcBlink(); }
+  render(); camBoxLabel();
   const day = capsDate(b.day);
   notice(`Box #${b.seq} of ${day} was left in progress. ${S.cfg.url && S.cfg.token ? 'It is being read now' : 'It is read once this device is linked'} — open ${day} in the day list, check it, then tap “Looks good” and Send. It goes in with that date.`, true, false, { ids: [b.id] });
 }
@@ -1548,16 +1551,19 @@ function pcMade(id, lost) {
   if (!PC.box && PC.want === PC.done) PC.box = id;
   if (PC.nat) { PC.nat = false; PC.natBoxes.push(id); }
 }
-// A start button: the box being started is the one in progress (its count shows in the camera), or the next photo's.
-function pcStart() { const b = PC.taps === PC.done ? inProgress() : null; PC.want = PC.taps; PC.ans.delete(PC.want); PC.box = b ? b.id : null; PC.v = b ? piecesOf(b) : 1; }
+// A start button: the box being started is the one in progress (its count shows in the camera), or the next photo's. Not
+// asked (a photo already on its way starts it, e.g. PHOTOS still importing): the count given for it is kept, and shown.
+function pcStart(ask) { const b = PC.taps === PC.done ? inProgress() : null; PC.want = PC.taps; if (ask || !S.askPieces) PC.ans.delete(PC.want); PC.box = b ? b.id : null; PC.v = b ? piecesOf(b) : PC.ans.get(PC.want) || 1; }
 function pcName() {
   const b = PC.box && S.boxes.get(PC.box), n = b ? b.seq : PC.want > PC.done ? 0 : 1 + Math.max(0, ...allBoxes().filter(x => x.day === TODAY()).map(x => x.seq || 0));
   $('#pcName').textContent = `${n ? 'Box #' + n : 'The next box'} · you can change it ${PC.cam ? 'in the camera (PIECES at the top) or ' : ''}on its card later`;
 }
 function askPieces(go, cam) {
-  if (S.ready) pcStart();
-  if (!S.askPieces || !S.ready || !startsBox()) return go();
-  PC.go = go; PC.cam = !!cam; PC.open = true; PC.nat = false; PC.natBoxes = [];
+  const ask = S.askPieces && S.ready && startsBox();
+  if (S.ready) pcStart(ask);
+  if (!ask) return go();
+  PC.go = go; PC.cam = !!cam; PC.open = true;
+  if (PC.taps === PC.done) { PC.nat = false; PC.natBoxes = []; }   // (the Android camera's DONE still on its way: it says its NEXT BOX boxes first)
   pcName(); pcSet(1); $('#pcPrompt').hidden = false; $('#pcGo').focus();
 }
 function pcSet(n, typing) { PC.v = Math.min(PCS_MAX, Math.max(1, n || 1)); if (!typing) $('#pcN').value = String(PC.v); $('#pcMinus').disabled = PC.v <= 1; $('#pcPlus').disabled = PC.v >= PCS_MAX; }
@@ -1580,13 +1586,10 @@ function pcShow() { $('#camPcN').textContent = String(PC.v); $('#camPcMinus').di
 // more — it blinks, so the worker sees it is asked.
 function pcNext() {
   PC.want = PC.taps; PC.box = null;
-  if (S.askPieces) {
-    PC.ans.set(PC.want, 1); PC.v = 1; pcShow();
-    const c = $('#camPcs'); c.classList.remove('ask'); void c.offsetWidth; c.classList.add('ask');
-    clearTimeout(PC.askT); PC.askT = setTimeout(() => c.classList.remove('ask'), 1500);
-  }
+  if (S.askPieces) { PC.ans.set(PC.want, 1); PC.v = 1; pcShow(); pcBlink(); }
   camBoxLabel();
 }
+function pcBlink() { const c = $('#camPcs'); c.classList.remove('ask'); void c.offsetWidth; c.classList.add('ask'); clearTimeout(PC.askT); PC.askT = setTimeout(() => c.classList.remove('ask'), 1500); }
 // A tap that ends a box is done (afterPhotos). A count kept for a box that never started (NEXT BOX again, DONE, Close)
 // goes; an empty box left in progress is the box being started: it takes its count.
 function pcEnded() {
@@ -1842,8 +1845,15 @@ function noteLeft() {
 }
 // After a reload (low memory) these can come before the app has loaded its boxes: they wait for it, as photos do.
 // (Its next box is 1 piece unless its card says more: nothing can be asked over the Android camera; said after DONE.)
-window.__nativeNextBox = () => { paceTick(); photoJob(async () => { await READY; await noteLeft(); finishCurrent(false); PC.ans.clear(); PC.nat = true; }); };
-window.__nativeDone = () => { paceTick(); photoJob(async () => { await READY; await noteLeft(); finishCurrent(); render(); pcNative(); }); };
+// Counted at the tap, as the buttons here (afterPhotos): QUICK CAM tapped right after DONE, its last photos still coming
+// in, asks for the box after them (before: no pop-up, that box 1 piece, unsaid). A count kept for a box that never
+// started goes at pcEnded; one given after the tap (that QUICK CAM) stays.
+function nativeEnd(fn) {
+  paceTick(); S.ending++; PC.taps++; render();
+  photoJob(async () => { try { await READY; await noteLeft(); fn(); } finally { S.ending--; PC.done++; pcEnded(); render(); } });
+}
+window.__nativeNextBox = () => nativeEnd(() => { finishCurrent(false); PC.nat = true; });
+window.__nativeDone = () => nativeEnd(() => { finishCurrent(); render(); pcNative(); });
 window.__isNativeApp = !!window.AndroidIntake;
 
 /* ================= gallery import ================= */
@@ -2791,7 +2801,8 @@ function autoLabel(ids) {
     b.autoLabel = Date.now(); patchBox(id, x => { x.autoLabel = x.autoLabel || b.autoLabel; }).catch(() => {});
     const n = piecesOf(b);   // N pieces: 1 / N … N / N, "Labels per box" of each number (up to PRINT_EACH; 1 with Labels of each number off)
     // Over 99 pieces: labels stop at 99, so 1 / 99 … 99 / 99 would all be wrong — none print by themselves (goes once its print goes).
-    if (n > PRINT_MAX) { notice(`Box #${b.seq} has ${n} pieces: print its labels from the card (labels go up to ${PRINT_MAX}).`, true, false, { key: b.id + ':print', quiet: true }); continue; }
+    // (Error flag off: only the newest message shows, so it is said after the send's ✓ that comes right after this.)
+    if (n > PRINT_MAX) { const say = () => notice(`Box #${b.seq} has ${n} pieces: print its labels from the card (labels go up to ${PRINT_MAX}).`, true, false, { key: b.id + ':print', quiet: true }); if (S.errFlag) say(); else setTimeout(say); continue; }
     if (n > 1) printLabel(b, true, n, true, 1, n, S.printEach ? Math.min(PRINT_EACH, S.autoPrintN) : 1); else printLabel(b, true, S.autoPrintN);
   }
 }
