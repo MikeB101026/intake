@@ -35,6 +35,6 @@ try {
   const fresh = marc.ctx.savePhotos_(photoBody, { log: 'MARC' });
   if (marc.drive.files.size !== 2 || !fresh.saved || fresh.saved[0].id === f[0]) fail('trashed Drive file was reused');
   const fs = require('fs'), src = fs.readFileSync(require('path').join(process.env.REPO || require('path').resolve(__dirname, '..'), 'backend/Code.gs'), 'utf8');
-  if (!/Math\.min\(20, Math\.max\(1, \+req\.wait \|\| 20\)\)/.test(src) || !/Utilities\.sleep\(1000\)/.test(src)) fail('printWait polling/cap regression');
+  if (!/Math\.min\(20, Math\.max\(1, \+req\.wait \|\| 20\)\)/.test(src) || !/Utilities\.sleep\(500\)/.test(src)) fail('printWait polling/cap regression');
 } catch (e) { fail(e.stack || e.message); }
 G.report(NAME, ok, why);

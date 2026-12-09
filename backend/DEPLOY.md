@@ -38,6 +38,10 @@ Do not edit, sort or clear column BK by hand. Copying a whole row copies its cod
 
 "Hold box" on a card makes the box's row solid red (A to BJ) with the reason in a note on its customer cell; "Release hold" puts the row's own colors back. It needs no new column and no setup: it works once box codes are on (`"hold":1` shows beside `"ids":1` at each `/exec` address). The red is `#ff0000`; to use a lighter red, add the Script property `HOLD_COLOR` (for example `#ff6666`; a value that isn't `#rrggbb` or `#rgb` is ignored). Holds made before a change of `HOLD_COLOR` still release correctly. The app keeps one `HOLD_…` Script property per box on hold, plus `HOLDS_DONE`: leave them alone.
 
+## Speed update (9 Dec 2026, no extra step)
+
+The backend still reports `"v":11`. Each `/exec` address now also shows `"many":1` (the app can send a box's labels in one request, `printAddMany`) and `"printLock"`. A stand-alone script (opened from **My projects**, not from the sheet's **Extensions → Apps Script**) shows `"printLock":"script"`: Apps Script gives it no document lock, so labels still share the script lock with sends, as before (sends now hold it for less time). A script bound to the sheet shows `"printLock":"document"`: labels then have their own lock and no longer wait behind sends; there, during the minutes when one deployment still runs the old version, a label sent through it and one sent through an updated address could change the queue at the same moment, so update all three before printing resumes.
+
 Keep a local record of the Apps Script version number and which three deployments were updated. Do not copy access codes into the record.
 
 ## Roll back

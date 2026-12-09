@@ -17,6 +17,12 @@
  * holds' keys are kept in HOLDS_DONE, so a retried request never brings a hold back. dayRows and locate tell every phone
  * which rows are held (from the properties already read: no extra Sheets read). New rows never land on a held row.
  *
+ * v11 speed (9 DEC 2026; the phones still see v: 11, and many: 1 says printAddMany is here): printAddMany queues a box's
+ * labels in one request, all or nothing; the label queue takes its own lock when the script is bound to the sheet (the
+ * document lock; printLock in doGet), else the script lock as before; printWait looks every 0.5 s. A send reads each thing
+ * it needs once (the spreadsheet, the watch list's place, column B, the rows around the free rows, the read-back) and
+ * makes every check as before. A busy API is asked once more after 1.5 s; warm warms standard and fast mode (effort medium).
+ *
  * v10: one log per person. A device is linked to a log (a tab): MAIN LOG (MBS) unless another one from the
  * Script property LOGS (default "MARC") is picked when it is linked; the main access code always writes to
  * MAIN LOG (MBS). append, dupes, dayRows, update and photos all work on the device's own tab; the watch list
@@ -90,10 +96,11 @@ const prop = k => PROPS.getProperty(k) || DEFAULTS[k] || '';
 const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const VERSION = 11;
 
-function doGet() { idsMemo_ = null; return out({ ok: true, app: '700 Islands Intake backend', v: VERSION, ids: ids_() ? 1 : 0, hold: 1 }); }
+// many: 1 — printAddMany is here (9 DEC 2026); printLock: which lock the label queue uses ('document': its own).
+function doGet() { reqReset_(); return out({ ok: true, app: '700 Islands Intake backend', v: VERSION, ids: ids_() ? 1 : 0, hold: 1, many: 1, printLock: docLock_() ? 'document' : 'script' }); }
 
 function doPost(e) {
-  idsMemo_ = null;                                       // (read again for each request: setup() may have run meanwhile)
+  reqReset_();                                           // (read again for each request: setup() may have run meanwhile)
   try {
     const req = JSON.parse(e.postData.contents);
     const token = PROPS.getProperty('INTAKE_TOKEN');
@@ -111,7 +118,7 @@ function doPost(e) {
       // The app's "Logs into tab" picker (1 DEC 2026): the logs a new device may be linked to, main first.
       case 'tabs': { const t = tabOf_(who); return out({ tabs: isMain_(t) ? logTabs_() : [t], tab: t, mainTab: mainTab_() }); }
       case 'setTab': return out(setTab_(req, who));
-      case 'ping': return out({ ok: true, v: VERSION, ids: ids_() ? 1 : 0, hold: 1, model: model_(), fastModel: fastModel_(), tab: tabOf_(who), mainTab: mainTab_(), tabs: true, logs: logTabs_(), nextRow: +prop(key_('NEXT_ROW', tabOf_(who))), hasKey: !!PROPS.getProperty('ANTHROPIC_API_KEY') });
+      case 'ping': return out({ ok: true, v: VERSION, ids: ids_() ? 1 : 0, hold: 1, many: 1, model: model_(), fastModel: fastModel_(), tab: tabOf_(who), mainTab: mainTab_(), tabs: true, logs: logTabs_(), nextRow: +prop(key_('NEXT_ROW', tabOf_(who))), hasKey: !!PROPS.getProperty('ANTHROPIC_API_KEY') });
       case 'claude': return out(callClaude_(req));
       case 'warm': return out(warm_(req));
       case 'watch': return out({ names: watchList_() });
@@ -128,6 +135,7 @@ function doPost(e) {
       case 'hold': return out(needIds_(() => hold_(req, who)));          // v11 holds: hold a box, or release it
       case 'photoGet': return out(photoGet_(req));
       case 'printAdd': return out(printAdd_(req, who));
+      case 'printAddMany': return out(printAddMany_(req, who));        // 9 DEC 2026: a box's labels in one request
       case 'printTake': return out(printTake_());
       case 'printWait': return out(printWait_(req));
       case 'printDone': return out(printDone_(req));
@@ -164,6 +172,17 @@ function authed_(given, token) {
 
 function withLock_(fn) {
   const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) throw new Error('The backend is busy. Try again in a moment.');
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+/** 9 DEC 2026: the label queue's own lock, so a label doesn't wait behind a send (sends hold the script lock). It is the
+ *  document lock when the script is bound to the sheet, and the script lock (as before) when it is not: Apps Script gives
+ *  a stand-alone script no document lock (null). Every op that changes printQ takes this one lock, so they never mix.
+ *  Not a CacheService "lock": the cache has no atomic put-if-absent (two requests can both see it free and both go on)
+ *  and may drop an entry before its time, so a label could be lost or printed twice. printLock in doGet says which. */
+const docLock_ = () => (LockService.getDocumentLock ? LockService.getDocumentLock() : null);
+function printLock_(fn) {
+  const lock = docLock_() || LockService.getScriptLock();
   if (!lock.tryLock(20000)) throw new Error('The backend is busy. Try again in a moment.');
   try { return fn(); } finally { lock.releaseLock(); }
 }
@@ -256,12 +275,9 @@ function printPeek_(markOnline) {
   return { n: printQ_(c).filter(j => !j.taken || now - j.taken > 120000).length };
 }
 function printAdd_(req, who) {
-  const name = String(req.name || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-  if (!name) throw new Error('No customer name to print.');
-  const piece = String(req.piece || '').replace(/[^0-9 \/]/g, '').trim().slice(0, 12) || '1 / 1';
-  const copies = Math.min(5, Math.max(1, parseInt(req.copies, 10) || 1));
+  const name = printName_(req), { piece, copies } = printJob_(req);
   const tag = labelTag_(tabOf_(who));                        // whose label: MBS (main log) or MRK (Marc's)
-  return withLock_(() => {
+  return printLock_(() => {
     const c = cache_(), q = printQ_(c), now = Date.now();
     const waiting = q.filter(j => !j.taken || now - j.taken > 120000).length;
     if (waiting >= PRINT_MAX_Q) throw new Error(`The label queue is full: ${waiting} labels are waiting for the label printer on the laptop. Start it, then print this label again.`);
@@ -273,8 +289,37 @@ function printAdd_(req, who) {
     return { ok: true, id: job.id, waiting: waiting + 1, max: PRINT_MAX_Q, printerOnline: now - seen < 60000 };
   });
 }
+/** 9 DEC 2026, printAddMany {name, jobs: [{piece, copies}]}: a box's whole set of labels in ONE request (one lock), all or
+ *  nothing: when the queue can't take every one of them none goes, and the error says how many fit. Each job is checked
+ *  as printAdd checks one (piece cleaned, copies 1–5); at most PRINT_MANY jobs (one box's numbered set: the app prints up
+ *  to 99). They go into the queue in the order given, so the helper prints them in that order. → {ok, ids (in that
+ *  order), waiting, max, printerOnline} (as printAdd's). printAdd stays for older apps. */
+const PRINT_MANY = 99;
+function printAddMany_(req, who) {
+  const name = printName_(req), list = req.jobs;
+  if (!Array.isArray(list) || !list.length) throw new Error('No labels to print.');
+  if (list.length > PRINT_MANY) throw new Error(`Too many labels in one request (${list.length}): at most ${PRINT_MANY}. Nothing was queued.`);
+  const jobs = list.map(j => printJob_(j || {})), tag = labelTag_(tabOf_(who)), n = jobs.length;
+  return printLock_(() => {
+    const c = cache_(), q = printQ_(c), now = Date.now();
+    const waiting = q.filter(j => !j.taken || now - j.taken > 120000).length, room = Math.max(0, PRINT_MAX_Q - waiting);
+    if (n > room) throw new Error(`The label queue is full: ${waiting} labels are waiting for the label printer on the laptop, so only ${room} more fit and none of these ${n} went. Start it, then print these labels again.`);
+    const add = jobs.map(j => ({ id: rand_().slice(0, 16), name, piece: j.piece, copies: j.copies, tag, at: now }));
+    q.push.apply(q, add);
+    while (q.length > PRINT_MAX_Q) { const i = q.findIndex(j => j.taken); if (i < 0) break; q.splice(i, 1); }   // (only jobs handed out already go)
+    c.put('printQ', JSON.stringify(q), PRINT_TTL);
+    const seen = +(c.get('printSeen') || 0);
+    return { ok: true, ids: add.map(j => j.id), waiting: waiting + n, max: PRINT_MAX_Q, printerOnline: now - seen < 60000 };
+  });
+}
+function printName_(req) {
+  const name = String(req.name || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (!name) throw new Error('No customer name to print.');
+  return name;
+}
+const printJob_ = j => ({ piece: String(j.piece || '').replace(/[^0-9 \/]/g, '').trim().slice(0, 12) || '1 / 1', copies: Math.min(5, Math.max(1, parseInt(j.copies, 10) || 1)) });
 function printTake_() {
-  return withLock_(() => {
+  return printLock_(() => {
     const c = cache_(), q = printQ_(c), now = Date.now();
     const jobs = q.filter(j => !j.taken || now - j.taken > 120000);
     jobs.forEach(j => { j.taken = now; });
@@ -291,13 +336,13 @@ function printWait_(req) {
   while (Date.now() < until) {
     const now = Date.now();
     if (printQ_(c).some(j => !j.taken || now - j.taken > 120000)) return printTake_();
-    Utilities.sleep(1000);
+    Utilities.sleep(500);                                // 9 DEC 2026: every half second (was 1 s)
   }
   return { jobs: [] };
 }
 function printDone_(req) {
   const ids = (Array.isArray(req.ids) ? req.ids : []).map(String);
-  return withLock_(() => {
+  return printLock_(() => {
     const c = cache_();
     c.put('printQ', JSON.stringify(printQ_(c).filter(j => ids.indexOf(j.id) < 0)), PRINT_TTL);
     return { ok: true };
@@ -349,7 +394,11 @@ function setTab_(req, who) {
 function model_() { return PROPS.getProperty('MODEL') || 'claude-opus-5-5'; }
 function fastModel_() { return PROPS.getProperty('FAST_MODEL') || 'claude-haiku-5-5'; }
 
-function post_(body) {
+/** again: the one retry (9 DEC 2026) was used, or isn't wanted (warm). A busy or failing API (429, 500, 502, 503, 529,
+ *  "overloaded") is asked once more after 1.5 s, when the failed try came back within 30 s (the whole request then stays
+ *  far under Apps Script's 6 minutes); never a refused request (400, 401, 403). */
+const RETRY_CODES_ = [429, 500, 502, 503, 529];
+function post_(body, again) {
   const key = PROPS.getProperty('ANTHROPIC_API_KEY');
   if (!key) throw new Error('ANTHROPIC_API_KEY is not set in the script’s Script properties.');
   const headers = { 'x-api-key': key, 'anthropic-version': '2023-06-01' };
@@ -357,6 +406,7 @@ function post_(body) {
   if (/opus|fable|sonnet-5-5/.test(body.model)) { body.fallbacks = 'default'; betas.push('server-side-fallback-2026-07-01'); }
   if (body.speed === 'fast') betas.push('fast-mode-2026-02-01');
   if (betas.length) headers['anthropic-beta'] = betas.join(',');
+  const t0 = Date.now();
   const res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
     method: 'post', contentType: 'application/json', headers, payload: JSON.stringify(body), muteHttpExceptions: true,
   });
@@ -366,8 +416,10 @@ function post_(body) {
   if (code !== 200 && body.speed === 'fast') {            // retry reads without fast mode; only an account restriction lasts an hour
     const msg = String(j.error && j.error.message || '');
     if (/fast.?mode.{0,45}(not available|unavailable|unsupported).{0,35}(account|organization)|(?:account|organization).{0,35}(cannot|can.t|not eligible|not allowed).{0,20}fast.?mode/i.test(msg)) CacheService.getScriptCache().put('fastOff', '1', 3600);
-    delete body.speed; return post_(body);
+    delete body.speed; return post_(body, again);
   }
+  const busy = RETRY_CODES_.indexOf(code) >= 0 || (code !== 200 && [400, 401, 403].indexOf(code) < 0 && /overloaded/i.test(String(j.error && (j.error.type + ' ' + j.error.message) || '')));
+  if (busy && !again && Date.now() - t0 < 30000) { Utilities.sleep(1500); return post_(body, true); }
   if (code === 429) throw new Error('Claude is busy (rate limit). Try again in a minute.');
   if (code === 401) throw new Error('The Anthropic API key was rejected. Check ANTHROPIC_API_KEY.');
   if (code === 400 && /credit|billing|balance/i.test(JSON.stringify(j))) throw new Error('Your Anthropic account is out of credit. Add credit at console.anthropic.com.');
@@ -399,15 +451,21 @@ function callClaude_(req) {
   return { text, model: j.model, usage: j.usage || null, truncated: j.stop_reason === 'max_tokens' };
 }
 
-/** Load the rules into the prompt cache before the first box is read (max_tokens 0 = nothing generated). */
+/** Load the rules into the prompt cache before the first box is read (max_tokens 0 = nothing generated). 9 DEC 2026: as the
+ *  reads use it — effort medium (a label read's), in standard AND fast mode (a read a worker waits on: callClaude_), since
+ *  a cache entry is only used by requests of the same speed and effort. Fast only where callClaude_ would use it. No retry
+ *  (best effort: the first read warms it anyway). */
 function warm_(req) {
   if (!req.system) return { ok: true };
-  const body = {
-    model: model_(), max_tokens: 0,
+  const body = () => ({
+    model: model_(), max_tokens: 0, output_config: { effort: 'medium' },
     system: [{ type: 'text', text: String(req.system), cache_control: { type: 'ephemeral' } }],
     messages: [{ role: 'user', content: 'ok' }],
-  };
-  try { const j = post_(body); return { ok: true, usage: j.usage || null }; } catch (e) { return { ok: false, error: String(e.message || e) }; }
+  });
+  const fast = (PROPS.getProperty('SPEED') || 'fast') === 'fast' && /opus/.test(model_()) && !CacheService.getScriptCache().get('fastOff');
+  const one = b => { try { const j = post_(b, true); return { ok: true, usage: j.usage || null }; } catch (e) { return { ok: false, error: String(e.message || e) }; } };
+  const quick = fast ? one(Object.assign(body(), { speed: 'fast' })) : null, std = one(body());   // (fast first: a worker waits on it)
+  return quick ? Object.assign({}, std, { ok: std.ok && quick.ok, fast: quick }) : std;
 }
 
 /* ---------------- Sheet ---------------- */
@@ -439,10 +497,15 @@ function dupMsg_(info, what) {
     return 'ALREADY LOGGED in ' + logName_(i.tab) + ', row ' + i.row + (i.name ? ' (' + i.name + (i.day ? ', ' + capsDay_(i.day) : '') + ')' : '') + ': ' + t;
   }).join('; ') + '. ' + what + ' Check the tracking number.';
 }
+/* 9 DEC 2026 (speed): what a request reads of the sheet that can't change under it is read once per request (reqReset_):
+   the spreadsheet and its tabs, the watch list's place, and column B (findEnd_ wide, colB_). Each check is as before. */
+let ssMemo_ = null, shMemo_ = {}, stopMemo_ = null, bMemo_ = {};
+function reqReset_() { idsMemo_ = null; ssMemo_ = null; shMemo_ = {}; stopMemo_ = null; bMemo_ = {}; }
 function sheetOf_(tab) {
-  const sh = SpreadsheetApp.openById(prop('SHEET_ID')).getSheetByName(tab);
+  if (shMemo_[tab]) return shMemo_[tab];
+  const sh = (ssMemo_ || (ssMemo_ = SpreadsheetApp.openById(prop('SHEET_ID')))).getSheetByName(tab);
   if (!sh) throw new Error('Tab "' + tab + '" not found in the sheet.');
-  return sh;
+  return (shMemo_[tab] = sh);
 }
 function sheet_() { return sheetOf_(mainTab_()); }
 const key_ = (name, tab) => isMain_(tab) ? name : name + ':' + tab;
@@ -480,20 +543,25 @@ function watchRange_(sh) {
   } catch (e) {}
   return r;
 }
-function watchStop_() { let w = null; try { w = watchRange_(sheet_()); } catch (e) {} return (w ? w.getRow() : (+prop('WATCH_START') || 999999)) - 1; }
+function watchStop_() {                               // (once per request: the backend never moves rows)
+  if (stopMemo_ !== null) return stopMemo_;
+  let w = null; try { w = watchRange_(sheet_()); } catch (e) {} return (stopMemo_ = (w ? w.getRow() : (+prop('WATCH_START') || 999999)) - 1);
+}
 
 /** Last row with something in column B (above the watch-list block on the main tab), plus the column values
  *  read on the way. Starts from the log's stored NEXT_ROW; a log the app never wrote to is searched upwards
  *  from its last usable row. */
-function findEnd_(sh, tab) {
+function findEnd_(sh, tab, wide) {
   tab = tab || mainTab_();
   const stop = stopOf_(sh, tab), hint = +prop(key_('NEXT_ROW', tab)) || 0;
+  // wide (a send, a repeat check): column B from row 2 comes in the same read, for dupesAll_ (colB_): one read, not two
+  const readB = (lo, hi) => wide ? colB_(sh, tab, hi).slice(lo - 2, hi - 1) : sh.getRange('B' + lo + ':B' + hi).getDisplayValues();
   if (hint) {
     let from = Math.min(Math.max(2, hint - 1), stop);
     for (let hop = 0; hop < 60; hop++) {
       const to = Math.min(from + 300, stop);
       if (to < from) break;
-      const vals = sh.getRange('B' + from + ':B' + to).getDisplayValues();
+      const vals = readB(from, to);
       let last = -1;
       vals.forEach((r, i) => { if (String(r[0]).trim() !== '') last = i; });
       if (last < 0) break;
@@ -503,7 +571,7 @@ function findEnd_(sh, tab) {
     let hi = Math.min(Math.max(2, hint - 2), stop);
     for (let i = 0; i < 100 && hi >= 2; i++) {
       const lo = Math.max(2, hi - 59);
-      const vals = sh.getRange('B' + lo + ':B' + hi).getDisplayValues();
+      const vals = readB(lo, hi);
       let last = -1;
       vals.forEach((r, k) => { if (String(r[0]).trim() !== '') last = k; });
       if (last >= 0) return { L: lo + last, vals: vals.slice(0, last + 1), from: lo };
@@ -512,7 +580,7 @@ function findEnd_(sh, tab) {
   }
   for (let hi = stop; hi >= 2;) {                                     // no usable hint: look up from the bottom
     const lo = Math.max(2, hi - 299);
-    const vals = sh.getRange('B' + lo + ':B' + hi).getDisplayValues();
+    const vals = readB(lo, hi);
     let last = -1;
     vals.forEach((r, k) => { if (String(r[0]).trim() !== '') last = k; });
     if (last >= 0) {
@@ -523,6 +591,13 @@ function findEnd_(sh, tab) {
   }
   throw new Error('Couldn’t find the end of the log.');
 }
+/** Column B of a tab as shown, rows 2 … hi (index i is row i + 2): read once per request, then only extended (the part not
+ *  read yet). Only a request's repeat check reads it (findEnd_ wide, dupesAll_), before that request writes anything. */
+function colB_(sh, tab, hi) {
+  const m = bMemo_[tab] || (bMemo_[tab] = { to: 1, vals: [] });
+  if (hi > m.to) { m.vals = m.vals.concat(sh.getRange('B' + (m.to + 1) + ':B' + hi).getDisplayValues()); m.to = hi; }
+  return m.vals;
+}
 function lastSep_(vals, from) {
   for (let i = vals.length - 1; i >= 0; i--) { const d = dayOf_(vals[i][0]); if (d) return { row: from + i, day: d }; }
   return null;
@@ -530,12 +605,15 @@ function lastSep_(vals, from) {
 /** First of n consecutive rows with free A–G and no photo formulas. An old link can belong to a delivery the office
  *  intends to restore. Leave it there; clearing it separately by row number can hit a live row moved by hand.
  *  v11 holds: nor a row a hold keeps (heldIn_): a held row emptied or cleared by hand stays as it is until it is released. */
-function nextFree_(sh, row, n, stop, tab) {
+function nextFree_(sh, row, n, stop, tab, near) {
   while (row + n - 1 <= stop) {
     let hit = -1;
     sh.getRange(row, idCfg_().photo, n, 15).getFormulas().forEach((r, i) => { if (r.some(Boolean)) hit = i; });
-    if (hit < 0) sh.getRange(row, 1, n, 7).getDisplayValues().forEach((r, i) => { if (!freeRow_(r, tab)) hit = i; });
+    if (hit < 0 && !near) sh.getRange(row, 1, n, 7).getDisplayValues().forEach((r, i) => { if (!freeRow_(r, tab)) hit = i; });
     if (hit < 0) hit = heldIn_(sh, row, n, tab);
+    // near(row, n) (a send, 9 DEC 2026): A–G from its one read of the rows around them (cutStart_), made last, right before
+    // the write (the first rows that pass every check are the same whatever order the checks run in)
+    if (hit < 0 && near) near(row, n).forEach((r, i) => { if (!freeRow_(r, tab)) hit = i; });
     if (hit < 0) return row;
     row += hit + 1;
   }
@@ -552,7 +630,7 @@ function dayRows_(req, who) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('Bad day.');
   const tab = tabOf_(who), b = dayBlock_(sheetOf_(tab), tab, day), on = ids_(), held = on ? holds_(tab) : {};
   const rows = b.rows.map(r => !on ? { row: r.row, cells: r.cells, pics: r.pics } : r.bid && held[r.bid] ? Object.assign({}, r, { hold: pub_(held[r.bid]) }) : r);
-  return { rows, tab, from: b.from, v: VERSION, ids: on ? 1 : 0, hold: 1 };
+  return { rows, tab, from: b.from, v: VERSION, ids: on ? 1 : 0, hold: 1, many: 1 };
 }
 /** A day's block of rows → {rows: [{row, cells: A–H as shown, pics, bid}], from} (bid read only with box codes on). */
 function dayBlock_(sh, tab, day) {
@@ -1237,7 +1315,7 @@ function dupesAll_(trackings, ownTab, ownSh, ownL) {
   tabs.forEach(tab => {
     let sh = ownSh, L = ownL;
     if (tab !== ownTab) {
-      try { sh = sheetOf_(tab); L = findEnd_(sh, tab).L; }
+      try { sh = sheetOf_(tab); L = findEnd_(sh, tab, true).L; }
       catch (e) {                                   // a missing or empty log is skipped; any other error (Google busy)
         if (/not found in the sheet|find the end of the log/i.test(String(e && e.message))) return;   // stops the send:
         throw e;                                    // a repeat must never slip through because a check failed
@@ -1245,7 +1323,7 @@ function dupesAll_(trackings, ownTab, ownSh, ownL) {
     }
     const lo = 2, seen = {}, colKey = tab + ':' + L;
     let B = columns.get(colKey);
-    if (!B) { B = L >= 2 ? sh.getRange('B2:B' + L).getDisplayValues() : []; columns.set(colKey, B); }
+    if (!B) { B = L >= 2 ? colB_(sh, tab, L).slice(0, L - 1) : []; columns.set(colKey, B); }
     B.forEach((r, i) => { const k = dupKey_(r[0]); if (k && want[k]) seen[k] = i; });
     Object.keys(seen).forEach(k => {
       const i = seen[k], row = lo + i, r = sh.getRange(row, 1, 1, 8).getDisplayValues()[0];
@@ -1260,7 +1338,7 @@ function dupesAll_(trackings, ownTab, ownSh, ownL) {
 }
 function findDupes_(trackings, who) {
   const tab = tabOf_(who), sh = sheetOf_(tab);
-  return dupesAll_(trackings, tab, sh, findEnd_(sh, tab).L);
+  return dupesAll_(trackings, tab, sh, findEnd_(sh, tab, true).L);
 }
 
 /** A day's separator row (the date in B and H) on the first free row after L → its row number. A separator is no box's
@@ -1305,11 +1383,12 @@ function appendRows_(rows, checkDupes, who, cv) {
   lock.waitLock(30000);
   try {
     const tab = tabOf_(who), sh = sheetOf_(tab), stop = stopOf_(sh, tab), main = isMain_(tab), c = cache_();
-    const end = findEnd_(sh, tab), idsOn = ids_(), old = !(cv >= 40), gone = [], twoRows = {}, elsewhere = {};
+    const end = findEnd_(sh, tab, true), idsOn = ids_(), old = !(cv >= 40), gone = [], twoRows = {}, elsewhere = {};
     const again = [];                                                  // [{id, row}] written by an earlier try
     const said = () => idsOn && !old ? idsAnswer_(gone, twoRows, elsewhere) : {};   // (an older app: v10's answer shapes)
-    const todo = idsOn ? againIds_(rows, who, tab, sh, c, again, gone, twoRows, elsewhere, old) : rows.filter(r => {
-      const p = JSON.parse(c.get('sent:' + r.id) || 'null');
+    const sent = c.getAll(Array.from(new Set(rows.map(r => 'sent:' + r.id).concat(rows.map(r => 'sent:' + String(r.id || ''))))));   // (one cache read for the send)
+    const todo = idsOn ? againIds_(rows, who, tab, sh, c, again, gone, twoRows, elsewhere, old, sent) : rows.filter(r => {
+      const p = JSON.parse(sent['sent:' + r.id] || 'null');
       if (p && p.tab === tab && p.row >= 2) {        // its row must still hold exactly what was written there (A–G),
         const was = sh.getRange(p.row, 1, 1, 7).getDisplayValues()[0];   // not just the same text: "DELIVERED BY VENDOR"
         const same = p.fp && p.rq                                        // is on many rows, and rows get moved by hand;
@@ -1344,14 +1423,17 @@ function appendRows_(rows, checkDupes, who, cv) {
       const newer = !main && sep && day < sep.day ? sep.day : null;
       if (!sep || day > sep.day || newer) { L = sepRow_(sh, L, day, stop, tab); sep = { row: L, day }; }
       const k = group.length;
-      L = nextFree_(sh, L + 1, k, stop, tab) - 1;
+      const stamps = group.map(g => BOXID_RE_.test(String(g.id || '')) ? stampOf_(String(g.id), who) : '');   // (codes: each row its box's)
+      // box codes: the rows around the free rows are read once (cutStart_), and nextFree_ checks their A–G in that read
+      let near = null;
+      const around = (row, n) => { near = cutStart_(sh, row - 1, n, stamps); return near.cells.slice(row - near.from, row - near.from + n); };
+      L = nextFree_(sh, L + 1, k, stop, tab, idsOn ? around : null) - 1;
       const vals = group.map(g => {
         const c = g.cells;
         const pcs = Number(c[2]) || 1, wt = c[3] === '' || c[3] == null || isNaN(Number(c[3])) ? (c[3] || '') : Number(c[3]);
         return [caps_(c[0]), String(c[1] || ''), pcs, wt, caps_(c[4]), c[5], String(c[6] || ''), dateOf_(day)];
       }), w7 = vals.map(v => v.slice(0, 7).map(x => String(x == null ? '' : x)));
-      const stamps = group.map(g => BOXID_RE_.test(String(g.id || '')) ? stampOf_(String(g.id), who) : '');   // (codes: each row its box's)
-      let near = null, wroteCells = false;
+      let wroteCells = false;
       if (idsOn) {
         // A send cut off part-way (an error, or a row inserted or deleted by hand while it was written) leaves a mark
         // (pend: the row it was writing, and what): its retry is written when nothing of it reached the sheet, and gets
@@ -1362,7 +1444,7 @@ function appendRows_(rows, checkDupes, who, cv) {
       }
       try {
         if (idsOn) {
-          near = cutStart_(sh, L, k, stamps);
+          if (!near || near.L !== L) near = cutStart_(sh, L, k, stamps);
           if (near.cells.slice(L + 1 - near.from, L + 1 - near.from + k).some(r => !freeRow_(r, tab)))
             throw new Error('The sheet changed while finding empty rows for this send. Try again.');
         }
@@ -1381,7 +1463,10 @@ function appendRows_(rows, checkDupes, who, cv) {
         } catch (e2) {}
         throw e;
       }
-      const back = sh.getRange(L + 1, 1, k, 8).getDisplayValues(), backIds = idsOn ? sh.getRange(L + 1, idCol_(), k, 1).getValues() : [];
+      // read back in one read, A … the code column as shown; a code not shown as written is read again as a value (as before)
+      const wideBack = sh.getRange(L + 1, 1, k, idsOn ? Math.max(8, idCol_()) : 8).getDisplayValues(), back = wideBack.map(r => r.slice(0, 8));
+      let backIds = idsOn ? wideBack.map(r => [r[idCol_() - 1]]) : [];
+      if (idsOn && backIds.some((x, i) => String(x[0] == null ? '' : x[0]).trim() !== stamps[i])) backIds = sh.getRange(L + 1, idCol_(), k, 1).getValues();
       const bad = group.findIndex((g, i) => !writtenBox_(back[i], w7[i], g.day) || (idsOn && String(backIds[i][0] == null ? '' : backIds[i][0]).trim() !== stamps[i]));
       if (bad >= 0) {
         if (idsOn) cutOff_(sh, tab, c, near, group, stamps, w7);
@@ -1396,7 +1481,9 @@ function appendRows_(rows, checkDupes, who, cv) {
     }
     PROPS.setProperty(key_('NEXT_ROW', tab), String(L + 1));
     PROPS.setProperty(key_('LAST_SEP', tab), JSON.stringify(sep));
-    placed.forEach(p => c.put('sent:' + p.id, JSON.stringify(Object.assign({ tab, row: p.row, fp: fps[p.id], rq: rqs[p.id] }, p.stamp ? { stamped: true } : {})), 21600));   // a lost answer: see above
+    const marks = {};
+    placed.forEach(p => { marks['sent:' + p.id] = JSON.stringify(Object.assign({ tab, row: p.row, fp: fps[p.id], rq: rqs[p.id] }, p.stamp ? { stamped: true } : {})); });
+    if (placed.length) c.putAll(marks, 21600);                          // a lost answer: see above (one cache write)
     return Object.assign({ placed: placed.concat(again), nextRow: L + 1, tab }, said());
   } finally {
     lock.releaseLock();
@@ -1474,7 +1561,7 @@ function pendCut_(sh, tab, c, near, group, stamps, w7, d, wrote) {
  *  old: an app before round 8 (no cv 40) knows only placed, dupes and error, so it gets v10's answers: again is {id, row}
  *  (and its code); a box whose code is on an emptied row, or whose cache entry no longer matches, is written again as a
  *  new row (v10 wrote it again too); two rows with its code, or its row in another log, are an error it shows. */
-function againIds_(rows, who, tab, sh, c, again, gone, twoRows, elsewhere, old) {
+function againIds_(rows, who, tab, sh, c, again, gone, twoRows, elsewhere, old, sent) {
   let ids = readIds_(sh, tab);
   const col = idCol_(), ownOf = id => BOXID_RE_.test(id) ? rowsOfBox_(ids, id) : [];
   if (old) rows.forEach(r => {                         // (before anything is changed for any box of the send)
@@ -1484,7 +1571,7 @@ function againIds_(rows, who, tab, sh, c, again, gone, twoRows, elsewhere, old) 
   let others = null;
   return rows.filter(r => {
     const id = String(r.id || ''), own = ownOf(id);
-    const p = r.fresh ? null : JSON.parse(c.get('sent:' + id) || 'null'), mine = p && p.tab === tab && p.row >= 2;
+    const p = r.fresh ? null : JSON.parse((sent ? sent['sent:' + id] : c.get('sent:' + id)) || 'null'), mine = p && p.tab === tab && p.row >= 2;
     if (own.length >= 2) { twoRows[id] = own.map(n => ({ row: n, stamp: ids[n - 2], cells: sh.getRange(n, 1, 1, 7).getDisplayValues()[0] })); return false; }
     if (own.length === 1) {
       const n = own[0], live = sh.getRange(n, 1, 1, 8).getDisplayValues()[0], s = ids[n - 2];
@@ -1637,6 +1724,7 @@ function savePhotos_(req, who) {
 
 /** Run once from the editor (select setup → Run) to approve access and check the key and the sheet. */
 function setup() {
+  reqReset_();                                           // (the editor's run: nothing read before counts)
   const sh = sheet_();
   Logger.log('Sheet OK: ' + sh.getParent().getName() + ' → ' + sh.getName());
   Logger.log('API key set: ' + !!PROPS.getProperty('ANTHROPIC_API_KEY'));
