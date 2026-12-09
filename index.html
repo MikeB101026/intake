@@ -2837,7 +2837,7 @@ const appendMs = () => idMode() ? SEND_MS : undefined;
    it goes again by itself after BUSY_SEND_MS (twice as long each time in a row, at most 2 minutes) — a tapped one too. */
 const BACKEND_BUSY = /^The backend is busy\b|^Lock timeout\b|too many simultaneous invocations/i;
 const preWrite = e => BACKEND_BUSY.test(e.message || '') || NOT_LINKED.test(e.message || '') || !!e.code || !!(e.info && e.info.dupes);
-let BUSY_SEND_MS = 10000;
+let BUSY_SEND_MS = 10000, BUSY_GIVE_UP_MS = 600000;
 async function busySend(list, e, automatic) {
   for (const b of list) {
     if (HOLD_SEND.has(b.id)) {                          // a held box's send: kept, with why it isn't in yet (autoSend sends it)
@@ -2935,7 +2935,9 @@ async function sendFailed(list, e, automatic, retry) {
   // question on a tap, held on auto-send) when the backend has no box codes. An earlier try's mark stays. Any other error
   // may have come part-way through the write: its mark stays.
   if (e.backend && retry && preWrite(e)) await triedNothing(list.filter(b => !retry.has(b.id)).map(b => b.id));
-  if (e.backend && BACKEND_BUSY.test(e.message || '')) return busySend(list, e, automatic);   // nothing written: it just goes again
+  // Busy for BUSY_GIVE_UP_MS in a row (owner, Dec 9 2026: stop after 10 min): no more going again by itself, the boxes wait for a tap.
+  if (e.backend && BACKEND_BUSY.test(e.message || '') && S.busySince && Date.now() - S.busySince >= BUSY_GIVE_UP_MS) { S.busySince = 0; S.busySends = 0; S.busyUntil = 0; barMsg(''); e = Object.assign(new Error('The backend was busy for 10 minutes — tap Send to try again.'), { backend: true }); }
+  if (e.backend && BACKEND_BUSY.test(e.message || '')) { S.busySince = S.busySince || Date.now(); return busySend(list, e, automatic); }   // nothing written: it just goes again
   // A box on hold sent by its hold that got no answer: its hold's send is kept, and the next sheet check that answers sends
   // it (sendOffline) — never a loop meanwhile; its card says why it isn't in yet. Refused: the operator decides (Send).
   for (const b of list) if (HOLD_SEND.has(b.id)) {
@@ -3153,7 +3155,7 @@ async function noteAnswer(r, rows) {
   return { done, lostSave, checked };
 }
 async function finishSend(list, r, rows) {
-  S.autoSendFails = 0; S.autoOne = false; S.busySends = 0; S.busyUntil = 0;
+  S.autoSendFails = 0; S.autoOne = false; S.busySends = 0; S.busyUntil = 0; S.busySince = 0;
   if (r.tab) seeTab(r.tab);
   const { lostSave, checked } = await noteAnswer(r, rows), placed = (r.placed || []).filter(p => !checked.has(p.id));   // (found again on a row that holds something else now: its card asks)
   for (const b of list) S.sending.delete(b.id);
