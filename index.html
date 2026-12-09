@@ -548,7 +548,7 @@ const S = {
   readQ: [], reading: null, watch: null, plan: null, busy: false, lb: null,
   cfg: { url: ls.get('backendUrl') || '', token: ls.get('backendToken') || '' },
   sharp: ls.get('sharp2') !== '0', autoSort: ls.get('autoSort') !== '0',
-  autoSend: ls.get('autoSend') !== '0', alwaysHigh: ls.get('alwaysHigh') === '1', autoPrint: ls.get('autoPrint') === '1', noTotals: ls.get('noTotals') === '1',
+  autoSend: ls.get('autoSend') !== '0', alwaysHigh: ls.get('alwaysHigh') === '1', autoPrint: ls.get('autoPrint2') !== '0', noTotals: ls.get('noTotals') === '1',
   autoPrintN: Math.min(20, Math.max(1, parseInt(ls.get('autoPrintN'), 10) || 1)), pp: null,
   nextRowSeen: +ls.get('nextRowSeen') || 0,
   bv: 0, sortP: new Map(), held: new Set(), sending: new Set(), linking: null, printing: new Set()
@@ -1589,7 +1589,7 @@ async function planSend(only, auto) {
     let hits;
     if (await backendV() >= 3) {                      // v3+ backend: repeat check + write in one round trip (an early v2 ignored checkDupes)
       const rows = rowsOf(list), r = await api('append', { rows, checkDupes: true });
-      if (!r.dupes) return await finishSend(list, r.placed, r.nextRow, rows);
+      if (!r.dupes) return await finishSend(list, r.placed, r.nextRow, rows, r);
       hits = r.dupes;
     } else hits = (await api('dupes', { trackings: list.map(b => b.row.tracking) })).hits;
     hits = Object.fromEntries(Object.entries(hits || {}).filter(([t]) => trkId(t)));   // a vendor name with no number is not a repeat
@@ -1618,7 +1618,33 @@ async function planSend(only, auto) {
     S.busy = false; S.plan = { list, dupes }; renderPlan(); barMsg(''); render();
   } catch (e) { sendFailed(list, e); }
 }
-const rowsOf = list => list.map(b => ({ id: b.id, day: b.day, cells: cells(b).slice(0, 7) }));
+const rowsOf = list => list.map(b => Object.assign({ id: b.id, day: b.day, cells: cells(b).slice(0, 7) }, sendPrint(b)));
+/* 9 DEC 2026 (fast labels): printing automatically, a box's labels ride along in its Send (the jobs pcPrint would queue);
+   the backend queues them once its repeat check has passed, before the row is written, and answers which boxes it
+   labeled. finishSend prints the others after the answer, as before (an older backend labels none). */
+function sendPrint(b) {
+  const n = pcsOf(b);
+  if (!S.autoPrint || !caps(b.row.customer) || n > PRINT_MAX) return {};
+  return { print: n > 1 ? printJobs(b, n, true, 1, n, Math.min(5, S.autoPrintN)) : printJobs(b, Math.min(PRINT_MAX, S.autoPrintN), false) };
+}
+/* (fast labels) the placed boxes' labels as the Send carried them */
+const labelSets = (placed, rows) => placed.map(p => ({ b: S.boxes.get(p.id), jobs: ((rows || []).find(r => r.id === p.id) || {}).print || [] })).filter(x => x.b && x.jobs.length);
+/* (fast labels) printLabel's notice for labels that went with the Send while the laptop's print helper isn't running */
+function labelsWaiting(placed, rows) {
+  const sets = labelSets(placed, rows);
+  if (!sets.length) return;
+  const n = sets.reduce((s, x) => s + x.jobs.reduce((t, j) => t + j.copies, 0), 0), one = sets.length === 1 ? sets[0] : null;
+  const k = one && (one.jobs.some(j => j.piece !== pieceOf(one.b)) ? one.jobs.length : n), name = one && caps(one.b.row.customer);
+  const what = !one ? `Labels for ${sets.map(x => caps(x.b.row.customer)).join(', ')}` : k === 1 ? `Label for ${name}` : `${k} labels for ${name}`;
+  notice(`${what} ${n === 1 ? 'is' : 'are'} waiting — the label printer on the laptop isn’t running. ${n === 1 ? 'It prints' : 'They print'} as soon as it starts.`, true);
+}
+/* (fast labels) boxes the backend answered full: too many labels wait, so none of the set went in (never part of it) */
+function labelsFull(placed, rows) {
+  const sets = labelSets(placed, rows);
+  if (!sets.length) return;
+  const n = sets.reduce((s, x) => s + x.jobs.reduce((t, j) => t + j.copies, 0), 0);
+  notice(`${n === 1 ? 'Label' : 'Labels'} for ${sets.map(x => caps(x.b.row.customer)).join(', ')} didn’t go to the printer: too many labels are waiting for the label printer on the laptop. Start it, then print ${n === 1 ? 'it' : 'them'} with Print label on the card.`, true);
+}
 /* A repeat that is really this box's own earlier send (the row went in, the reply got lost): the box was sent
    before, the row sits below where the sheet ended at that send, and no other box here owns that row. */
 function isOwnLostRow(b, row) {
@@ -1646,10 +1672,10 @@ async function executeSend(list) {
   if (!list.length) return;
   S.busy = true; S.plan = null; for (const b of list) S.sending.add(b.id); renderPlan(); render();
   barMsg(`Writing ${list.length} row${list.length === 1 ? '' : 's'}…`);
-  try { const rows = rowsOf(list), r = await api('append', { rows }); await finishSend(list, r.placed, r.nextRow, rows); }
+  try { const rows = rowsOf(list), r = await api('append', { rows }); await finishSend(list, r.placed, r.nextRow, rows, r); }
   catch (e) { sendFailed(list, e); }
 }
-async function finishSend(list, placed, nextRow, rows) {
+async function finishSend(list, placed, nextRow, rows, ans) {   // (ans: the append's answer: labeled, printerOnline)
   S.autoSendFails = 0;
   const end = Math.max(+nextRow || 0, ...placed.map(p => +p.row + 1));   // where the sheet ends now (see isOwnLostRow)
   if (end > (S.nextRowSeen || 0)) { S.nextRowSeen = end; ls.set('nextRowSeen', String(end)); }
@@ -1664,7 +1690,10 @@ async function finishSend(list, placed, nextRow, rows) {
   notice(`✓ Box ${seqs} is in the sheet (${where}). Photos are saving in the background.`);
   setTimeout(() => { if ($('#notice').textContent.startsWith('✓')) notice(null); }, 6000);
   for (const p of placed) queueLinks(p.id);
-  if (S.autoPrint) for (const p of placed) { const b = S.boxes.get(p.id); if (b) pcPrint(b); }   // setting: label(s) print as each box goes in
+  const labeled = (ans && ans.labeled) || [], full = (ans && ans.full) || [];   // (fast labels: the boxes whose labels went with the Send never print again; full: none went, too many wait)
+  if (S.autoPrint) for (const p of placed) { const b = S.boxes.get(p.id); if (b && !labeled.includes(p.id) && !full.includes(p.id)) pcPrint(b); }   // setting: label(s) print as each box goes in
+  if (ans && ans.printerOnline === false) labelsWaiting(placed.filter(p => labeled.includes(p.id)), rows);
+  labelsFull(placed.filter(p => full.includes(p.id)), rows);
   render();
   autoSend();
 }
@@ -2243,7 +2272,7 @@ $('#setSharp').addEventListener('change', e => { S.sharp = e.target.checked; ls.
 $('#setAutoSort').addEventListener('change', e => { S.autoSort = e.target.checked; ls.set('autoSort', S.autoSort ? '1' : '0'); });
 $('#setAutoSend').addEventListener('change', e => { S.autoSend = e.target.checked; ls.set('autoSend', S.autoSend ? '1' : '0'); if (S.autoSend) autoSend(); });
 $('#setHigh').addEventListener('change', e => { S.alwaysHigh = e.target.checked; ls.set('alwaysHigh', S.alwaysHigh ? '1' : '0'); });
-$('#setAutoPrint').addEventListener('change', e => { S.autoPrint = e.target.checked; ls.set('autoPrint', S.autoPrint ? '1' : '0'); });
+$('#setAutoPrint').addEventListener('change', e => { S.autoPrint = e.target.checked; ls.set('autoPrint2', S.autoPrint ? '1' : '0'); });   // (9 DEC 2026: its own key, on unless turned off here)
 $('#setTotals').addEventListener('change', e => { S.noTotals = !e.target.checked; ls.set('noTotals', S.noTotals ? '1' : '0'); });
 function apShow() { $('#apN').textContent = String(S.autoPrintN); $('#apMinus').disabled = S.autoPrintN <= 1; $('#apPlus').disabled = S.autoPrintN >= 20; }
 function apSet(n) { S.autoPrintN = Math.min(20, Math.max(1, n)); ls.set('autoPrintN', String(S.autoPrintN)); apShow(); }
