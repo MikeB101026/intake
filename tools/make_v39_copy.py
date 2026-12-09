@@ -119,7 +119,7 @@ const startsBox = () => !oldSaves && !(inProgress() || { photos: [] }).photos.le
 // go: what the tap does (opens the camera, the phone's camera or gallery; NEXT BOX: finishes the box being shot).
 function askPieces(go, next) {
   if (!next && !startsBox()) return go();
-  if (!next) PC.n = 0;                                 // (a count given for a box that never started: gone)
+  PC.n = 0;                                            // (a count given for a box that never started: gone; Cancel = 1)
   if (!S.askPieces) return go && go();
   const e = inProgress();                              // (NEXT BOX: the next box, if a shot already started it)
   PC.go = go; PC.after = !!next; PC.open = true;
