@@ -29,7 +29,7 @@ try {
   quiet(() => {
     // A. the row found before the upload is the row written
     {
-      const be = mk(plant(["  oneRow_(sh, tab, stamp);     ", "  const R_pre = oneRow_(sh, tab, stamp);     "], ["    const R = oneRow_(sh, tab, stamp), live = sh.getRange(R, 1, 1, 8).getDisplayValues()[0];\n    if (empty_(live, tab)) refuse_('CLEARED'", "    const R = (oneRow_(sh, tab, stamp), R_pre), live = sh.getRange(R, 1, 1, 8).getDisplayValues()[0];\n    if (empty_(live, tab)) refuse_('CLEARED'"].map(x => x.replace(/\n/g, SRC.includes('\r\n') ? '\r\n' : '\n'))));
+      const be = mk(plant(["  oneRow_(sh, tab, stamp);     ", "  const R_pre = oneRow_(sh, tab, stamp);     "], ["    const R = oneRow_(sh, tab, stamp), live = sh.getRange(R, 1, 1, 8).getDisplayValues()[0];\n    tick_('check');\n    if (empty_(live, tab)) refuse_('CLEARED'", "    const R = (oneRow_(sh, tab, stamp), R_pre), live = sh.getRange(R, 1, 1, 8).getDisplayValues()[0];\n    tick_('check');\n    if (empty_(live, tab)) refuse_('CLEARED'"].map(x => x.replace(/\n/g, SRC.includes('\r\n') ? '\r\n' : '\n'))));
       const sh = be.sh, other = G.device(be);
       const o = be.call({ op: 'append', token: other.token, checkDupes: true, cv: 39, rows: [{ id: 'otherbox1', day, cells: twin }] }).placed[0];
       const m = be.call({ op: 'append', checkDupes: true, cv: 39, rows: [{ id: 'minebox01', day, cells: twin }] }).placed[0];
