@@ -81,7 +81,7 @@ try {
     }
     // E. a photo save that rewrites A–G of its own row
     {
-      const be = mk(plant(["    changed.forEach(i => sh.getRange(R, col + i).setValue(cells[i]));\n    SpreadsheetApp.flush();\n    moved_(sh, R, stamp, 'written');\n    const linkIds".replace(/\n/g, SRC.includes('\r\n') ? '\r\n' : '\n'), "    changed.forEach(i => sh.getRange(R, col + i).setValue(cells[i]));\n    sh.getRange(R, 1, 1, 7).setValues([expect]);\n    SpreadsheetApp.flush();\n    moved_(sh, R, stamp, 'written');\n    const linkIds"]));
+      const be = mk(plant(["    changed.forEach(i => sh.getRange(R, col + i).setValue(cells[i]));\n    SpreadsheetApp.flush();\n    tick_('write');\n    moved_(sh, R, stamp, 'written');\n    const linkIds".replace(/\n/g, SRC.includes('\r\n') ? '\r\n' : '\n'), "    changed.forEach(i => sh.getRange(R, col + i).setValue(cells[i]));\n    sh.getRange(R, 1, 1, 7).setValues([expect]);\n    SpreadsheetApp.flush();\n    tick_('write');\n    moved_(sh, R, stamp, 'written');\n    const linkIds"]));
       const sh = be.sh, a = be.call({ op: 'append', checkDupes: true, cv: 39, rows: [{ id: 'minebox05', day, cells: num('0E01') }] }).placed[0];
       sh.set(a.row, 4, 9); sh.set(a.row, 1, 'JOHN SMYTHE');          // the office fixes the weight and the name by hand
       const n0 = be.violations.length;
