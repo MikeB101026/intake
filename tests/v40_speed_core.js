@@ -11,7 +11,7 @@ const checks=[
   ['sheet timer remains 30 seconds and hidden pages skip it', /setInterval\(syncDay, 30000\)/.test(html) && /async function syncDay\(\) \{\s*if \((?:!S\.ready \|\| )?syncBusy \|\| S\.busy \|\| document\.hidden/.test(html)],   // (fix5 platform: also waits for S.ready)
   ['backend version failures do not assume version one', /api\('ping'\)\.catch\(\(\) => new Promise\(r => setTimeout\(r, 500\)\)\.then\(\(\) => api\('ping'\)\)\)[\s\S]*?Couldn.t check the backend version/.test(html)],
   ['only changed cards are replaced during list rendering', /if \(!el \|\| \(sig\.get\(b\.id\) !== html && !\(focus && el\.contains\(focus\) && focus\.matches\('input,textarea'\)\)\)\)/.test(html)]
-  ,['item reads use three slots and prioritize waiting work', /let itemReadActive = 0[^;]*; const itemReadWait = \[\][\s\S]*?itemReadActive >= 3[\s\S]*?waiting \? itemReadWait\.unshift/.test(html)]
+  ,['item reads use five slots and prioritize waiting work', /let itemReadActive = 0[^;]*ITEM_SLOTS = 5; const itemReadWait = \[\][\s\S]*?itemReadActive >= ITEM_SLOTS[\s\S]*?waiting \? itemReadWait\.unshift/.test(html)]   // (owner, Dec 9 2026: 5, was 3)
 ];
 let ok=true;for(const [name,pass] of checks){if(!pass){ok=false;console.log('FAIL '+name);}}
 console.log(ok?'PASS v40_speed_core':'FAIL v40_speed_core');process.exit(ok?0:1);

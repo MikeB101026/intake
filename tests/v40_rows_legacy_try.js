@@ -32,7 +32,8 @@ const NAME = 'v40_rows_legacy_try';
     const a = await I.st(T.t, 'legacya1'), b = await I.st(T.t, 'legacyb1'), c = await I.st(T.t, 'legacyc1');
     if (a.row !== rowsOf(VA)[0] || a.state !== 'ok' || !a.rid.startsWith('legacya1.')) fail('A: ' + JSON.stringify({ row: a.row, state: a.state, rid: a.rid }));
     if (b.row !== rowsOf(NB)[0] || b.state !== 'ok' || T.sh.id(b.row) !== b.rid) fail('B: ' + JSON.stringify({ row: b.row, state: b.state, rid: b.rid, code: T.sh.id(rowsOf(NB)[0]) }));
-    if (c.row || !/may already be in the sheet/.test(await G.noticeText(T.t))) fail('C (held): ' + JSON.stringify({ row: c.row, notice: await G.noticeText(T.t) }));
+    // (its message is in the flag; the ✓ of A and B, sent in the same automatic request, may show over it for 6 s)
+    if (c.row || !(await T.t.ev('FLAG.errs.some(e => /may already be in the sheet/.test(e.msg))'))) fail('C (held): ' + JSON.stringify({ row: c.row, notice: await G.noticeText(T.t) }));
     for (const x of [VA, NB, VC]) if (rowsOf(x).length !== 1) fail(`${x[0]} written ${rowsOf(x).length} times`);
     // C: a tap on Send asks first; Cancel writes nothing; then "Already in the sheet: attach…"
     await G.setLs(T.t, { autoSend: '0' }); await T.t.ev('(S.autoSend = false, 1)');
