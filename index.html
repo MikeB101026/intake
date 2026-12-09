@@ -264,6 +264,8 @@ button{cursor:pointer}
 .pp .row-actions .btn{flex:1}
 #ppGo{flex:2}   /* "Print 1 / 12 … 12 / 12 · 3 of each (36 labels)" fits a phone in two lines */
 .pace-in{max-height:85vh}
+.tm-list{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:6px;font-size:15px;line-height:1.35;overflow-wrap:anywhere}
+.tm-text{width:100%;box-sizing:border-box;min-height:120px;max-height:30vh;font:12px/1.3 var(--f-mono);border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);padding:8px}
 .pw{display:flex;flex-direction:column;gap:8px;font-size:16px;line-height:1.35;overflow:auto;min-height:0}
 .pw-n{font:700 22px/1 var(--f-display);letter-spacing:.03em;text-transform:uppercase}
 .pw-n b{font-size:44px;margin-right:2px}
@@ -436,6 +438,8 @@ button{cursor:pointer}
       <div class="muted feat-note" id="oneReadNote">On: the next box starts reading when the one being read takes over 1 minute. Off: up to 3 boxes read at once (faster when many wait). Either way, boxes go into the sheet in order.</div>
       <label class="check"><input type="checkbox" id="setPrintEach"> Labels of each number in the print pop-up</label>
       <label class="check"><input type="checkbox" id="setOldVersion"> Open old version (v39) button</label>
+      <label class="check"><input type="checkbox" id="setShowTimes"> Show step timings</label>
+      <div class="muted feat-note" id="showTimesNote">A Timings button on each card (under MORE): how long each step took on this phone — reading, sending, photos, labels. Copy timings copies the last 20 boxes to paste into a message.</div>
     </div>
     <div class="more-label" id="devicesHeading">DEVICES</div>
     <div class="link-box" id="linkOther" hidden>
@@ -495,6 +499,17 @@ button{cursor:pointer}
     <b id="paceTitle">My work · today · this device</b>
     <div class="pw" id="paceBody"></div>
     <div class="row-actions"><button type="button" class="btn primary" id="paceClose">Close</button></div>
+  </div>
+</div>
+<!-- step timings of one box (Settings → FEATURES "Show step timings"; owner, Dec 9 2026) -->
+<div class="pp" id="tmDlg" hidden role="dialog" aria-modal="true" aria-labelledby="tmTitle">
+  <div class="pp-in pace-in">
+    <b id="tmTitle">Timings</b>
+    <div class="muted">Seconds on this phone, from the box’s first photo (after Finish: “Finish + …”). Backend: its own time; the rest of a request is the network and Google.</div>
+    <div class="pw" id="tmBody"></div>
+    <div class="muted" id="tmCopied" aria-live="polite" hidden></div>
+    <textarea id="tmText" class="tm-text" readonly hidden aria-label="Timings to copy"></textarea>
+    <div class="row-actions"><button type="button" class="btn" id="tmCopy">Copy timings</button><button type="button" class="btn primary" id="tmClose">Close</button></div>
   </div>
 </div>
 <!-- piece count of the box about to start (askPieces; Settings → FEATURES) -->
@@ -804,6 +819,8 @@ let resolveReady;
 const READY = new Promise(r => { resolveReady = r; });
 // Settings → FEATURES (owner, Dec 8 2026: "have all of them be able to be enabled or disabled"): on unless turned off, per phone.
 Object.assign(S, { askPieces: ls.get('askPieces') !== '0', errFlag: ls.get('errFlag') !== '0', printEach: ls.get('printEach') !== '0', oldVersion: ls.get('oldVersion') !== '0', oneRead: ls.get('oneRead') !== '0' });
+// Show step timings (owner, Dec 9 2026): on in the TEST build, off in the live app, until changed here (the timings are kept either way)
+S.showTimes = ls.get('showTimes') == null ? APP_ID !== 'intake' : ls.get('showTimes') !== '0';
 const photoUrl = id => {
   if (S.urls.has(id)) return S.urls.get(id);
   const p = S.photos.get(id);
@@ -1031,9 +1048,11 @@ try {
   document.addEventListener('visibilitychange', () => { try { if (PACE.off) return; if (document.hidden) { if (PACE.unsaved) paceSave(); } else paceSoon(); } catch (e) {} });
   window.addEventListener('pagehide', () => { try { if (!PACE.off && PACE.unsaved) paceSave(); } catch (e) {} });
   $('#paceBtn').addEventListener('click', paceOpen);
+  $('#tmClose').addEventListener('click', tmClose); $('#tmCopy').addEventListener('click', tmCopy);
+  $('#tmDlg').addEventListener('click', e => { if (e.target === e.currentTarget) tmClose(); });
   $('#paceClose').addEventListener('click', paceClose);
   $('#paceDlg').addEventListener('click', e => { if (e.target === e.currentTarget) paceClose(); });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') paceClose(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { paceClose(); tmClose(); } });
 } catch (e) { paceFail(); }
 
 async function saveBox(b) { b.updatedAt = Date.now(); S.boxes.set(b.id, b); trkIdx = null; paceDirty(); await putBox(b); render(); }
@@ -1044,13 +1063,14 @@ async function patchBox(id, fn) { return withBoxWrite(id, async () => { const b 
 // may lack that row (syncDay).
 let rowWrites = 0;
 const NEW_OPS = /^(photosId|updateId|claim|locate)$/;
-async function api(op, payload, ms) {
+async function api(op, payload, ms, tag) {
   if (!S.cfg.url || !S.cfg.token) throw new Error('This device isn’t connected. Tap Link this device at the top.');
-  const tok = S.cfg.token, writes = op === 'append' || op === 'updateId' || op === 'claim' || op === 'hold';
+  const tok = S.cfg.token, writes = op === 'append' || op === 'updateId' || op === 'claim' || op === 'hold', s0 = Date.now();   // (s0: step timings, tmReq)
   let j;
   if (writes) rowWrites++;
-  try { j = await post(S.cfg.url, Object.assign({ op, token: tok }, payload || {}), ms); }
+  try { j = await post(S.cfg.url, Object.assign({ op, token: tok }, payload || {}), ms); tmReq(op, payload || {}, s0, Date.now(), j, null, tag); }
   catch (e) {
+    tmReq(op, payload || {}, s0, Date.now(), e.info || null, e, tag);
     if (e.backend && NOT_LINKED.test(e.message) && tok === S.cfg.token && !S.notLinked) { S.notLinked = e.message; render(); }
     // A backend below "v11 with box codes" (rolled back while the app is open, or codes not set up): WAIT mode at once.
     if (e.backend && NEW_OPS.test(op) && (e.code === 'NO_IDS' || /^Unknown request\./.test(e.message)) && S.ids) { S.ids = 0; render(); }
@@ -1098,6 +1118,159 @@ async function post(url, body, ms) {
   finally { clearTimeout(tm); }
   if (j.error) { const e = new Error(j.error); e.backend = true; e.code = j.code || ''; e.info = j; throw e; }   // the backend answered: no signal won't fix it (code: a refusal the app acts on)
   return j;
+}
+/* ================= step timings (owner, Dec 9 2026: "measure on real phones") =================
+   Each box keeps when each of its steps started and ended on this phone (wall clock): photos saved, sorts, label read,
+   tracking check, inside reads (and their wait for a slot), merge, high re-read, full read, Claude busy, the read line,
+   Ready / Check, auto-send's waits and why, each send (how many boxes it carried), photo saves and prints. Each request
+   also keeps its round trip and, when the backend says it (ms, t: backend v11 with step times), the backend's own time.
+   On this phone only (the last TM_MAX boxes, in localStorage), never sent anywhere. Settings → FEATURES "Show step timings"
+   puts a Timings button on each card (on in the TEST build, off in the live app); Copy timings copies the last 20 boxes.
+   Every mark is wrapped: timing never stops the app. */
+const TM_MAX = 30, TM_EV = 160;
+const TM = { boxes: new Map(), sheet: [], saveT: 0, open: null };
+try { const o = JSON.parse(ls.get('stepTimes') || 'null'); if (o && Array.isArray(o.boxes)) for (const r of o.boxes) if (r && r.id && Array.isArray(r.ev)) TM.boxes.set(r.id, r); if (o && Array.isArray(o.sheet)) TM.sheet = o.sheet.slice(-10); } catch (e) {}
+function tmSave() { clearTimeout(TM.saveT); TM.saveT = setTimeout(() => { try { ls.set('stepTimes', JSON.stringify({ boxes: [...TM.boxes.values()], sheet: TM.sheet })); } catch (e) {} }, 1000); }
+function tmRec(id, make = true) {
+  if (!id || typeof id !== 'string') return null;
+  let r = TM.boxes.get(id);
+  if (!r && make) {
+    const b = S.boxes.get(id); if (!b) return null;
+    r = { id, seq: b.seq, day: b.day, t0: 0, fin: 0, how: '', ev: [] }; TM.boxes.set(id, r);
+    if (TM.boxes.size > TM_MAX) TM.boxes.delete(TM.boxes.keys().next().value);   // (the oldest box first)
+  }
+  return r;
+}
+// one step of box id: s → e (ms since 1970; e 0: still running), x: what it was
+function tmAdd(id, k, s, e, x) {
+  try {
+    const r = tmRec(id); if (!r) return null;
+    const ev = Object.assign({ k, s, e }, x || {});
+    if (r.ev.length < TM_EV) r.ev.push(ev);
+    if (k === 'photo' && (!r.t0 || s < r.t0)) r.t0 = s;
+    tmSave(); return ev;
+  } catch (e2) { return null; }
+}
+// a step starting now: → its end (x: more about it)
+function tmGo(id, k, x) { const ev = tmAdd(id, k, Date.now(), 0, x); return y => { try { if (ev) { ev.e = Date.now(); Object.assign(ev, y || {}); tmSave(); } } catch (e) {} }; }
+// Finish, NEXT BOX, DONE, a card button that ends the box in progress, or the app finishing one left open
+function tmFin(id, how) { try { const r = tmRec(id); if (r && !r.fin) { r.fin = Date.now(); r.how = how; tmSave(); } } catch (e) {} }
+// A request's round trip, and the backend's own time when it says it. tag: {id, k, s, x} (a Claude call, a print).
+function tmReq(op, payload, s, e, j, err, tag) {
+  try {
+    const be = j && typeof j.ms === 'number' ? { be: j.ms } : {}, t = j && j.t && typeof j.t === 'object' ? { t: j.t } : {};
+    const x = Object.assign({ rt: e - s }, be, t, err ? { err: String(err.message || err).slice(0, 80) } : {});
+    if (op === 'dayRows') { TM.sheet = TM.sheet.concat(Object.assign({ s }, x)).slice(-10); tmSave(); return; }
+    if (op === 'claude' && tag) {
+      const sp = j && j.usage && j.usage.speed, w = payload && payload.waiting;
+      return tmAdd(tag.id, tag.k, tag.s || s, e, Object.assign({ q: s - (tag.s || s), eff: payload.fast ? 'quick' : payload.effort, ask: payload.fast ? '' : w ? 'fast' : 'std' },
+        j && j.fast ? { fast: j.fast } : {}, sp ? { sp } : {}, j && Array.isArray(j.calls) && j.calls.length > 1 ? { calls: j.calls.map(c => `${c.speed} ${c.code} ${c.ms}${c.why ? ' ' + c.why.slice(0, 60) : ''}`) } : {}, tag.x || {}, x));
+    }
+    const ids = op === 'append' ? (payload.rows || []).map(r => r.id) : [tag && tag.id || payload.boxId || (payload.stamp ? idPart(payload.stamp) : '')];
+    const k = { append: 'append', photosId: 'photos', printAdd: 'print', printAddMany: 'print', claim: 'claim', updateId: 'update', hold: 'hold' }[op];
+    if (!k) return;
+    const n = op === 'append' ? ids.length : op === 'photosId' ? (payload.photos || []).length : op === 'printAddMany' ? (payload.jobs || []).length : 0;
+    for (const id of ids) if (id && S.boxes.has(id)) tmAdd(id, k, s, e, Object.assign(n ? { n } : {}, op === 'claim' ? { mode: payload.mode } : {}, x));
+  } catch (e2) {}
+}
+/* Auto-send's waits: a box Ready and not in the sheet yet, and why it isn't going, from when that reason is first seen until
+   it changes or its send starts (autoSend asks at each turn; planSend when it sends). */
+function tmWhy(b) {
+  if (S.sending.has(b.id)) return '';
+  const f = readFirst(b); if (f) return `in order: ${boxName(f)} still reading`;
+  if (Date.now() < (S.busyUntil || 0)) return 'backend busy: going again by itself';
+  if (S.busy) return 'another send on its way';
+  if (S.plan) return 'a repeat waits for a tap';
+  if (S.notLinked) return 'device not linked';
+  if (S.autoSendPaused) return 'auto-send paused';
+  if (!S.autoSend && !S.sendAfter.has(b.id)) return 'auto-send off: waits for a tap';
+  if (S.held.has(b.id) || countHeld(b) || reasons(b).length || watchHits(b).length || hasPendingEdit(b.id) || camOn(b.id)) return 'waits for a look or a tap';
+  if (!Array.isArray(S.watch)) return 'watch list loading';
+  return 'waiting';
+}
+function tmWaits() {
+  try {
+    const now = Date.now();
+    for (const r of TM.boxes.values()) {
+      const b = S.boxes.get(r.id), why = b && !b.sheetRow && b.id !== S.current && viewStatus(b) === 'ready' ? tmWhy(b) : '';
+      if ((r.wait && r.wait.why === why) || (!r.wait && !why)) continue;
+      if (r.wait) { if (r.ev.length < TM_EV && now - r.wait.s >= 50) r.ev.push({ k: 'wait', s: r.wait.s, e: now, why: r.wait.why }); delete r.wait; }   // (not the instant before its send)
+      if (why) r.wait = { s: now, why };
+      tmSave();
+    }
+  } catch (e) {}
+}
+// ---- showing them ----
+const tmS = ms => (ms / 1000).toFixed(1);
+const tmAt = (r, s) => r.fin && s >= r.fin - 50 ? `Finish + ${tmS(s - r.fin)} s` : `${tmS(s - (r.t0 || s))} s`;
+const TM_NAME = { sort: 'Sort', label: 'Label read', high: 'High re-read of the label', check: 'Tracking check', item: 'Inside read', merge: 'Merge', full: 'Full read', fullmore: 'Full read, more inside photos',
+  queue: 'Waited in the read line', sortwait: 'Waited for the sort', read: 'Reading (start to end)', busy: 'Claude busy: tries again in', ready: 'Box', wait: 'Auto-send waited', labels: 'Waited for labels to go out first',
+  bbusy: 'Backend busy: sends again in', append: 'Sent to the sheet', photowait: 'Photo save waited for a send', photos: 'Photo save', print: 'Label print request', claim: 'Claim', update: 'Update', hold: 'Hold' };
+const TM_STEP = { before: 'start', lock: 'lock wait', open: 'open sheet', end: 'find end', cache: 'cache', again: 'retry check', repeat: 'repeat check', holds: 'holds', sep: 'date row', free: 'free rows', write: 'write', back: 'read-back', props: 'save place', row: 'find row', drive: 'Drive upload', keep: 'Drive links', check: 'row check', read: 'read rows', api: 'Claude', tries: 'tries', waits: 'other', rest: 'rest' };
+function tmReqText(ev) {
+  const p = [];
+  if (ev.be != null) p.push(`backend ${tmS(ev.be)} s`);
+  if (ev.t) p.push(Object.entries(ev.t).filter(([k, v]) => v && k !== 'tries').map(([k, v]) => `${TM_STEP[k] || k} ${tmS(v)}`).join(', '));
+  if (ev.rt != null && ev.be != null) p.push(`network and Google ${tmS(Math.max(0, ev.rt - ev.be))} s`);
+  if (ev.q > 30) p.push(`photos ready ${tmS(ev.q)} s`);
+  return p.filter(Boolean).join(' · ');
+}
+function tmLines(r) {
+  const L = [], ev = r.ev.slice().sort((a, c) => a.s - c.s), photos = ev.filter(x => x.k === 'photo'), dur = x => x.e ? `${tmS(x.e - x.s)} s` : 'still running';
+  if (photos.length) L.push(`Photos saved: ${photos.length} (first ${tmAt(r, photos[0].e)}, last ${tmAt(r, photos[photos.length - 1].e)})`);
+  if (r.fin) L.push(`${r.how || 'Finish'} tapped at ${tmS(r.fin - (r.t0 || r.fin))} s`);
+  for (const x of ev) {
+    if (x.k === 'photo') continue;
+    // (sp: the speed Claude says it ran at, usage.speed — any backend; fast: what the backend did, backend with step times)
+    const fast = x.ask === 'fast' ? (x.fast === 'fell' ? 'fast asked, FELL BACK to standard' : x.sp === 'standard' ? 'fast asked, ran at STANDARD speed' : x.fast === 'used' || x.sp === 'fast' ? 'fast' : x.fast === 'off' ? 'fast off' : 'fast asked') : x.ask === 'std' ? (x.fast === 'off' ? 'standard (fast off)' : 'standard') : x.ask === '' ? 'quick model' : '';
+    const how = [x.eff && x.eff !== 'quick' ? x.eff : '', fast, x.early ? 'early, while shooting' : '', x.n != null && /sort|append|photos|print/.test(x.k) ? `${x.n} ${x.k === 'append' ? 'box' + (x.n === 1 ? '' : 'es') : x.k === 'print' ? 'label' + (x.n === 1 ? '' : 's') : 'photo' + (x.n === 1 ? '' : 's')}` : '', x.at ? x.at : '', x.photo ? `photo ${x.photo}` : '', x.part ? `part ${x.part}` : '', x.mode || ''].filter(Boolean).join(', ');
+    let line;
+    if (x.k === 'ready') line = `Box ${x.v === 'ready' ? 'Ready' : x.v === 'check' ? 'on Check' : x.v === 'error' ? 'on Error' : x.v || 'read'} at ${tmAt(r, x.s)}`;
+    else if (x.k === 'wait') line = `Auto-send waited ${dur(x)}: ${x.why} (at ${tmAt(r, x.s)})`;
+    else if (x.k === 'busy' || x.k === 'bbusy') line = `${TM_NAME[x.k]} ${tmS(x.e - x.s)} s${x.n ? ` (try ${x.n})` : ''} (at ${tmAt(r, x.s)})`;
+    else line = `${TM_NAME[x.k] || x.k}${how ? ` (${how})` : ''}: ${dur(x)} (at ${tmAt(r, x.s)})${x.wait > 30 ? ` · waited ${tmS(x.wait)} s for a slot` : ''}`;
+    const req = tmReqText(x); if (req) line += ' · ' + req;
+    if (x.calls) line += ' · tries: ' + x.calls.join(' / ');
+    if (x.err) line += ' · FAILED: ' + x.err;
+    L.push(line);
+  }
+  if (r.wait) L.push(`Auto-send waiting now: ${r.wait.why} (since ${tmAt(r, r.wait.s)})`);
+  return L;
+}
+// The text Copy timings copies: the last 20 boxes, one step a line, seconds; F+ after Finish (or NEXT BOX).
+function tmText() {
+  const recs = [...TM.boxes.values()].filter(r => r.ev.length).slice(-20), at = (r, s) => r.fin && s >= r.fin - 50 ? 'F+' + tmS(s - r.fin) : tmS(s - (r.t0 || s));
+  const out = [`STEP TIMINGS · ${new Date().toLocaleString()} · ${APP_ID} · backend v${S.bv || '?'} · ${navigator.userAgent.replace(/^Mozilla\/5\.0 \(|\).*$/g, '').slice(0, 60)}`];
+  for (const r of recs) {
+    const ev = r.ev.slice().sort((a, c) => a.s - c.s), ph = ev.filter(x => x.k === 'photo');
+    out.push(`#${r.seq} ${r.day} ${r.t0 ? new Date(r.t0).toTimeString().slice(0, 8) : ''} · ${ph.length} photos${ph.length ? ' ' + at(r, ph[0].e) + '-' + at(r, ph[ph.length - 1].e) : ''}${r.fin ? ` · ${r.how || 'Finish'} @${tmS(r.fin - (r.t0 || r.fin))}` : ''}`);
+    for (const x of ev) {
+      if (x.k === 'photo') continue;
+      const extra = [x.eff, x.ask ? x.ask + (x.fast ? ':' + x.fast : '') : '', x.sp ? 'sp:' + x.sp : '', x.early ? 'early' : '', x.at, x.n != null ? 'n' + x.n : '', x.photo ? 'p' + x.photo : '', x.part ? 'part' + x.part : '', x.mode, x.v, x.why,
+        x.wait > 30 ? 'slot' + tmS(x.wait) : '', x.q > 30 ? 'enc' + tmS(x.q) : '', x.rt != null ? 'rt' + tmS(x.rt) : '', x.be != null ? 'be' + tmS(x.be) : '',
+        x.t ? Object.entries(x.t).filter(([k, v]) => v && k !== 'tries').map(([k, v]) => k + tmS(v)).join(' ') : '', x.calls ? 'calls[' + x.calls.join(' / ') + ']' : '', x.err ? 'ERR ' + x.err : ''].filter(Boolean).join(' ');
+      out.push(` ${x.k} ${at(r, x.s)}${x.e && x.e !== x.s ? '+' + tmS(x.e - x.s) : x.e ? '' : '+…'}${extra ? ' ' + extra : ''}`);
+    }
+    if (r.wait) out.push(` wait ${at(r, r.wait.s)}+… ${r.wait.why}`);
+  }
+  if (TM.sheet.length) out.push('sheet checks: ' + TM.sheet.map(x => `rt${tmS(x.rt)}${x.be != null ? ' be' + tmS(x.be) : ''}${x.err ? ' ERR' : ''}`).join(', '));
+  return out.join('\n');
+}
+function tmOpen(id) {
+  const r = TM.boxes.get(id), b = S.boxes.get(id); if (!r) return;
+  TM.open = id;
+  $('#tmTitle').textContent = `Timings · box #${b ? b.seq : r.seq}`;
+  const L = tmLines(r);
+  $('#tmBody').innerHTML = L.length ? `<ol class="tm-list">${L.map(l => `<li>${esc(l)}</li>`).join('')}</ol>` : '<div class="muted">Nothing timed yet for this box.</div>';
+  $('#tmCopied').hidden = true; $('#tmText').hidden = true; $('#tmDlg').hidden = false;
+}
+function tmClose() { TM.open = null; $('#tmDlg').hidden = true; }
+async function tmCopy() {
+  const txt = tmText(), ta = $('#tmText');
+  ta.value = txt; ta.hidden = false;                  // (shown too: select it by hand if copying is blocked)
+  let ok = false;
+  try { await navigator.clipboard.writeText(txt); ok = true; } catch (e) { try { ta.select(); ok = document.execCommand('copy'); } catch (e2) {} }
+  $('#tmCopied').textContent = ok ? 'Copied — paste it into the chat.' : 'Couldn’t copy by itself: press on the text below, Select all, Copy.'; $('#tmCopied').hidden = false;
 }
 /* Picture sizes per job (smaller = faster): labels 1568 px (Claude's full detail), contents 800 px, sorting 512 px. */
 const SIZE = { label: 1568, inside: 800, sort: 512 };   // contents only need the product to be recognisable
@@ -1164,13 +1337,13 @@ function seeTab(tab) { if (tab && tab !== S.tabLive) { S.tabLive = tab; ls.set('
    box behind it. Long enough for a careful high-effort read (a timed-out read may still be paid for); a sort or merge
    (the quick model) answers in seconds. */
 let READ_MS = 180000, QUICK_MS = 60000;
-/** o: {prompt, images:[{blob, max}], effort, careful, fast, system, timeout} */
+/** o: {prompt, images:[{blob, max}], effort, careful, fast, system, timeout, tm: {id, k, x} (step timings: whose step)} */
 async function claude(o) {
-  const v = await backendV();
+  const s0 = Date.now(), v = await backendV();
   const images = await Promise.all((o.images || []).map(x => toApiB64(x.blob, x.max)));
   const body = { prompt: o.prompt, images, effort: o.effort || 'low', careful: !!o.careful, fast: !!o.fast, waiting: !!o.waiting };
   if (o.system) { if (v >= 2) body.system = o.system; else body.prompt = o.system + '\n\n' + o.prompt; }   // old backend: rules inline
-  const j = await api('claude', body, o.timeout || (o.fast ? QUICK_MS : READ_MS));
+  const j = await api('claude', body, o.timeout || (o.fast ? QUICK_MS : READ_MS), o.tm ? Object.assign({ s: s0 }, o.tm) : null);
   return parseJson(j.text);
 }
 function warmCache() { backendV().then(v => { if (v >= 2) api('warm', { system: SYS }).catch(() => {}); }).catch(() => {}); }
@@ -1467,7 +1640,7 @@ const keepOld = b => !b.sheetRow && b.photos.length > 0 && Date.now() - lastTouc
 function retireOld() {
   const b = S.current && S.boxes.get(S.current);
   if (!b || b.sheetRow || b.day === TODAY() || !b.photos.length || keepOld(b)) return;
-  patchBox(b.id, x => { x.leftOpen = true; });       // finished by the app, not by a tap
+  patchBox(b.id, x => { x.leftOpen = true; }); tmFin(b.id, 'Left open (finished by the app)');   // finished by the app, not by a tap
   saveCurNote(); flushSort(b.id); queueRead(b.id);   // as "Finish this box", but nobody waits on this read: normal speed
   S.current = null; ls.set('curBox', '');
   // QUICK CAM's PIECES showed this box's count: it is the next box's now (1 again, blinks), so + never changes this one
@@ -1494,6 +1667,7 @@ function followToday() {
    saved and the next photo starts a new box. Returns true when it was the box in progress. */
 function releaseCurrent(id) {
   if (!id || id !== S.current) return false;
+  tmFin(id, 'A card button');
   flushSort(id, true);
   saveCurNote();
   S.current = null; ls.set('curBox', ''); camBoxLabel();
@@ -1504,7 +1678,7 @@ function releaseCurrent(id) {
 function finishCurrent(waiting = true) {
   saveCurNote();                                     // a note still being typed goes with the box (sets b.note at once)
   const b = S.current && S.boxes.get(S.current);
-  if (b) flushSort(b.id, waiting);
+  if (b) { tmFin(b.id, waiting ? 'Finish' : 'NEXT BOX'); flushSort(b.id, waiting); }
   if (b && b.photos.length && !b.sheetRow) queueRead(b.id, { waiting });
   // An empty box (its photos were not saved: phone full) stays in progress, so NEXT BOX never leaves empty cards behind.
   if (!(b && !b.photos.length && !b.note && !b.sheetRow && b.day === TODAY())) { S.current = null; ls.set('curBox', ''); }
@@ -1913,11 +2087,11 @@ const okBox = b => Array.isArray(b) && b.length === 4 && b.every(x => isFinite(+
 /* Two label photos are the same label when the END of the tracking number matches: the last 5 characters (30 NOV 2026:
    two different packages ended in the same 4 and went into one box). A photo sorted before that kept 4: then 4 are compared. */
 const sameTail = (a, b) => { const n = Math.min(a.length, b.length); return n >= 4 && a.slice(-n) === b.slice(-n); };
-async function classify(blobs) {
+async function classify(blobs, tm) {
   const out = [];
   for (let i = 0; i < blobs.length; i += 20) {
     const chunk = blobs.slice(i, i + 20);
-    const r = await claude({ prompt: CLASSIFY(chunk.length), images: chunk.map(blob => ({ blob, max: SIZE.sort })), effort: 'low', fast: true });
+    const r = await claude({ prompt: CLASSIFY(chunk.length), images: chunk.map(blob => ({ blob, max: SIZE.sort })), effort: 'low', fast: true, tm: tm && Object.assign({}, tm, { x: Object.assign({ n: chunk.length }, tm.x) }) });
     const arr = Array.isArray(r) ? r : (r && (r.images || r.photos)) || [];
     chunk.forEach((_, j) => {
       const e = arr.find(x => x && +x.n === j + 1) || arr[j] || {};
@@ -1941,18 +2115,21 @@ function preSort(p) {
   const key = p.box || 'pending', batch = sortBatches.get(key) || { photos: [], timer: 0, done: null };
   if (!batch.done) { batch.done = new Promise(resolve => { batch.resolve = resolve; }); batch.first = Date.now(); }
   // 1.2 s after the last shot, but a long fast burst still sorts (and reads ahead) every 8 photos or 3 s
-  clearTimeout(batch.timer); batch.timer = setTimeout(() => flushSort(key), Math.max(0, Math.min(1200, batch.first + 3000 - Date.now())));
+  clearTimeout(batch.timer); batch.timer = setTimeout(() => flushSort(key, false, 'batch'), Math.max(0, Math.min(1200, batch.first + 3000 - Date.now())));
   batch.photos.push(p); S.sortP.set(p.id, batch.done); sortBatches.set(key, batch);
-  if (batch.photos.length >= 8) flushSort(key);
+  // A box's first photo is sorted at once, alone (owner, Dec 9 2026: as v39 sorted every photo): a label shot first starts
+  // its read while the rest are shot, instead of 1.2 s after the last shot. The photos after it go in batches as above.
+  const bx = p.box && S.boxes.get(p.box);
+  if (batch.photos.length >= 8 || (batch.photos.length === 1 && bx && bx.photos[0] === p.id)) flushSort(key, false, batch.photos.length >= 8 ? 'batch' : 'first photo');
 }
-function flushSort(id, waiting = false) {
+function flushSort(id, waiting = false, at = 'finish') {
   const batch = sortBatches.get(id);
   if (!batch) return;
   sortBatches.delete(id); clearTimeout(batch.timer);
   (async () => {
     const photos = batch.photos.filter(x => !x.kind && S.photos.has(x.id));
     try {
-      const kinds = await classify(photos.map(x => x.blob));
+      const kinds = await classify(photos.map(x => x.blob), S.boxes.has(id) ? { id, k: 'sort', x: { at } } : null);
       for (let i = 0; i < photos.length; i++) {
         const x = photos[i];
         if (x.kind || !S.photos.has(x.id)) continue;
@@ -2007,6 +2184,7 @@ async function attachToBox(boxId, photos) {
       await putBox(next);
     }
     S.boxes.set(boxId, next); trkIdx = null; paceDirty(); render();
+    { const now = Date.now(); for (const p of fresh) tmAdd(boxId, 'photo', /^(camera|native)$/.test(p.src) && p.t <= now && now - p.t < 60000 ? p.t : now, now); }   // (step timings: from the tap)
     // + Camera on a sent box: its shots go to Drive together at DONE, not one save per shot
     if (next.sheetRow && fresh.length && !camOn(boxId)) queueLinks(boxId);
     // A photo for a box in the sheet (not while the camera is open or starting on its card: DONE/Close reads it) is read
@@ -2106,6 +2284,7 @@ function busyLater(id, opts) {
   const was = S.busyRead.get(id) || { n: 0 }; clearTimeout(was.t);
   if (was.n >= BUSY_WAITS.length) { S.busyRead.set(id, { n: was.n }); return; }   // (its tries are used: Read again)
   const ms = BUSY_WAITS[was.n], r = { n: was.n + 1, at: Date.now() + ms, opts: Object.assign({}, opts) };
+  tmAdd(id, 'busy', Date.now(), r.at, { n: r.n });
   r.t = setTimeout(() => { if (S.busyRead.get(id) !== r) return; r.at = 0; if (S.boxes.has(id)) queueRead(id, r.opts, true); else { S.busyRead.delete(id); autoSend(); } }, ms);
   S.busyRead.set(id, r);
 }
@@ -2136,7 +2315,7 @@ function queueRead(id, opts, busy) {
       S.again.set(id, more ? mergeReadOpts(more, opts) : Object.assign({}, opts));
     }
   }
-  else S.readQ.push({ id, opts });
+  else S.readQ.push({ id, opts, at: Date.now() });   // (at: step timings, its wait in the read line)
   patchBox(id, b => {
     if (b.status !== 'sent') b.status = 'queued'; b.readError = ''; delete b.camUnread;   // (the read its + Camera shots are owed)
     if (b.sheetRow) b.readPending = mergeReadOpts(Object.assign({ noteOnly: true }, b.readPending), Object.assign({ noteOnly: !!opts.noteOnly }, opts.effort && { effort: opts.effort }, opts.careful && { careful: true }));
@@ -2196,7 +2375,9 @@ function readProg() {
 function pump() {
   while (S.active.size < readSlots() && S.readQ.length) {
     const job = S.readQ.shift();
+    if (job.at && Date.now() - job.at >= 50) tmAdd(job.id, 'queue', job.at, Date.now());
     S.active.add(job.id); S.readOpts.set(job.id, job.opts); S.readNote.delete(job.id); S.readStart.delete(job.id); S.readAt.set(job.id, Date.now());   // (its seconds start with this read)
+    const tmEnd = tmGo(job.id, 'read', { at: job.opts.waiting ? 'someone waits' : 'nobody waits' });
     readBox(job.id, job.opts).catch(() => false).then(again => {
       S.active.delete(job.id); S.readOpts.delete(job.id); S.readNote.delete(job.id); S.readStart.delete(job.id); S.readAt.delete(job.id);
       const pb = S.boxes.get(job.id);
@@ -2205,6 +2386,7 @@ function pump() {
       if (more && more.noteEdit && pb && pb.read && !pb.readError && (pb.read.note || '') === (pb.note || '')) more = null;
       const next = again && more ? mergeReadOpts(Object.assign({}, job.opts), more) : Object.assign({}, job.opts, more || {});
       if ((again || more) && !S.readQ.some(j => j.id === job.id)) S.readQ.unshift({ id: job.id, opts: next });
+      { const v = pb ? viewStatus(pb) : ''; tmEnd({ v }); if (pb && !pb.sheetRow && !S.readQ.some(j => j.id === job.id)) tmAdd(job.id, 'ready', Date.now(), Date.now(), { v }); }   // (step timings)
       if (pb && !S.readQ.some(j => j.id === job.id) && BUSY_READ.test(pb.readError || '')) busyLater(job.id, job.opts);   // Claude busy: it goes again by itself
       // A box in the sheet: the read it was owed is done (still owed: another one follows, its photos are loading, the
       // device isn't linked — also one unlinked since, whose access code the backend refuses: relinked — or it couldn't
@@ -2268,7 +2450,7 @@ async function readBox(id, opts) {
   const undecided = ph.filter(p => !p.kind);
   if (undecided.length) {
     try {
-      const kinds = await classify(undecided.map(p => p.blob));
+      const kinds = await classify(undecided.map(p => p.blob), { id, k: 'sort', x: { at: 'in the read' } });
       for (let i = 0; i < undecided.length; i++) {
         if (undecided[i].kind || !S.photos.has(undecided[i].id)) continue;   // set by hand (or removed) while this sort ran
         Object.assign(undecided[i], { kind: kinds[i].kind, trk4: kinds[i].trk4, lbox: kinds[i].box });
@@ -2280,6 +2462,7 @@ async function readBox(id, opts) {
     }
   }
   ms.sort = Math.round(performance.now() - T0);
+  if (ms.sort > 50) tmAdd(id, 'sortwait', Date.now() - ms.sort, Date.now());
   const labels = ph.filter(p => p.kind === 'label'), items = ph.filter(p => p.kind !== 'label');
   const careful = !!opts.careful;
   // Medium effort first; anything unsure is read again at high automatically. "Read again" and the setting force high.
@@ -2371,14 +2554,15 @@ async function readBox(id, opts) {
 /* One full read at one effort level. The main read, the extra contents photos and the independent
    tracking check all run AT THE SAME TIME, so the check adds no waiting. */
 async function readOnce(b0, labels, items, effort, careful, waiting) {
+  waiting = waiting || AHEAD_FAST;                   // the full read goes at fast speed too, as the read ahead (owner, Dec 9 2026): same model, effort and photos
   const MAX = 20, pre = preOf(b0.id), note = readNoteOf(b0);
   const lb = labels.slice(0, MAX), firstN = Math.max(0, Math.min(items.length, MAX - lb.length));
   const mainP = claude({ system: SYS, prompt: mainPrompt(lb.length, firstN, note, capsDate(b0.day)), effort, careful, waiting,
-    images: [...lb.map(p => ({ blob: p.blob, max: SIZE.label })), ...items.slice(0, firstN).map(p => ({ blob: p.blob, max: SIZE.inside }))] });
+    images: [...lb.map(p => ({ blob: p.blob, max: SIZE.label })), ...items.slice(0, firstN).map(p => ({ blob: p.blob, max: SIZE.inside }))], tm: { id: b0.id, k: 'full' } });
   const extraP = [];
   for (let i = firstN; i < items.length; i += MAX) {
     const chunk = items.slice(i, i + MAX), off = i;
-    extraP.push(claude({ system: SYS, prompt: itemsPrompt(chunk.length, note), effort, careful, waiting, images: chunk.map(p => ({ blob: p.blob, max: SIZE.inside })) })
+    extraP.push(claude({ system: SYS, prompt: itemsPrompt(chunk.length, note), effort, careful, waiting, images: chunk.map(p => ({ blob: p.blob, max: SIZE.inside })), tm: { id: b0.id, k: 'fullmore', x: { part: extraP.length + 2 } } })
       .then(r => ({ r, off })));
   }
   // The check reads the label photo the sorter marked (tight crop at full resolution when it gave a box). The one the
@@ -2389,7 +2573,7 @@ async function readOnce(b0, labels, items, effort, careful, waiting) {
   const checkP = lp ? (async () => {
     const v0 = had && await had; if (v0) return v0;   // (a check that failed answers null: asked here)
     const img = await labelCrop(lp);
-    return claude({ prompt: VERIFY_PROMPT, images: [{ blob: img, max: SIZE.label }], effort, careful, waiting });
+    return claude({ prompt: VERIFY_PROMPT, images: [{ blob: img, max: SIZE.label }], effort, careful, waiting, tm: { id: b0.id, k: 'check' } });
   })().catch(() => null) : Promise.resolve(null);
   const [res, v, extras] = await Promise.all([mainP, checkP, Promise.all(extraP)]);
   if (!res || typeof res !== 'object') throw new Error('Claude answered in the wrong format. Tap Read again.');
@@ -2432,14 +2616,14 @@ function preOf(boxId) { let x = S.pre.get(boxId); if (!x) { x = { labelKey: '', 
 const labelKeyOf = (labels, effort, note) => labels.map(x => x.id).join(',') + '|' + effort + '|' + (note || '');
 function labelRead(pre, labels, effort, note, waiting, day) {
   waiting = waiting || AHEAD_FAST;
-  const lb = labels.slice(0, 6), lp = lb.find(p => p.lbox) || lb[0];
-  const mainP = claude({ system: SYS, prompt: LABEL_PROMPT(lb.length, capsDate(day || (S.boxes.get(labels[0] && labels[0].box) || {}).day || TODAY()), note), effort, waiting, images: lb.map(p => ({ blob: p.blob, max: SIZE.label })) });
+  const lb = labels.slice(0, 6), lp = lb.find(p => p.lbox) || lb[0], bid = labels[0] && labels[0].box, early = !(tmRec(bid, false) || {}).fin;   // (step timings)
+  const mainP = claude({ system: SYS, prompt: LABEL_PROMPT(lb.length, capsDate(day || (S.boxes.get(labels[0] && labels[0].box) || {}).day || TODAY()), note), effort, waiting, images: lb.map(p => ({ blob: p.blob, max: SIZE.label })), tm: { id: bid, k: effort === 'high' ? 'high' : 'label', x: early ? { early: 1 } : {} } });
   // The tracking check never sees the note, so a new note reuses it (a failed check is tried again next time). One per
   // effort: the high re-read of an unsure label never replaces the medium one.
   const ck = lb.map(p => p.id + ':' + (p.lbox || '')).join(','), c = pre.check[effort] || (pre.check[effort] = { key: '', p: null });
   if (c.key !== ck || !c.p) {
     c.key = ck;
-    const cp = c.p = (async () => claude({ prompt: VERIFY_PROMPT, images: [{ blob: await labelCrop(lp), max: SIZE.label }], effort, waiting }))()
+    const cp = c.p = (async () => claude({ prompt: VERIFY_PROMPT, images: [{ blob: await labelCrop(lp), max: SIZE.label }], effort, waiting, tm: { id: bid, k: 'check', x: early ? { early: 1 } : {} } }))()
       .catch(() => { if (c.p === cp) c.key = ''; return null; });
   }
   return Promise.all([mainP, c.p]).then(([res, v]) => ({ res, v }));
@@ -2458,10 +2642,11 @@ let itemReadActive = 0, ITEM_READ_MS = 45000, ITEM_SLOTS = 5; const itemReadWait
    the read ahead costs): same model, same effort. waiting still puts a finished box's reads first (itemReadsUp). */
 const AHEAD_FAST = true;
 async function itemRead(p, waiting) {
-  const me = { p, waiting };
+  const me = { p, waiting }, q0 = Date.now();
   if (itemReadActive >= ITEM_SLOTS || itemReadWait.length) await new Promise(resolve => { me.go = resolve; waiting ? itemReadWait.unshift(me) : itemReadWait.push(me); });
   else itemReadActive++;
-  try { return await claude({ system: SYS, prompt: ITEM_PROMPT, effort: 'low', waiting: me.waiting || AHEAD_FAST, timeout: ITEM_READ_MS, images: [{ blob: p.blob, max: SIZE.inside }] }); }
+  const bx = S.boxes.get(p.box), tm = { id: p.box, k: 'item', x: { photo: bx ? bx.photos.indexOf(p.id) + 1 : 0, wait: Date.now() - q0 } };   // (step timings: from its ask, slot wait included)
+  try { return await claude({ system: SYS, prompt: ITEM_PROMPT, effort: 'low', waiting: me.waiting || AHEAD_FAST, timeout: ITEM_READ_MS, images: [{ blob: p.blob, max: SIZE.inside }], tm }); }
   finally { const next = itemReadWait.shift(); if (next) next.go(); else itemReadActive--; }
 }
 /* The box was finished and someone waits on it: its item reads still waiting for a slot go first, at waiting speed. */
@@ -2517,7 +2702,7 @@ async function readAhead(b0, labels, items, waiting) {
     contents = clean(per[0]).map(c => ({ line: contentsLine(c), photos: [items[0].id] }));
   } else if (items.length) {
     const photosJson = JSON.stringify(per.map((r, i) => ({ n: i + 1, slip: !!(r && r.slip), items: clean(r).map(x => ({ item: caps(x.item), qty: parseInt(x.qty, 10) || 1 })) })));
-    const m = await claude({ system: SYS, prompt: MERGE_PROMPT(photosJson, note, paper.length ? JSON.stringify(paper) : ''), effort: 'low', fast: true, images: items.slice(0, 20).map(p => ({ blob: p.blob, max: SIZE.sort })) });
+    const m = await claude({ system: SYS, prompt: MERGE_PROMPT(photosJson, note, paper.length ? JSON.stringify(paper) : ''), effort: 'low', fast: true, images: items.slice(0, 20).map(p => ({ blob: p.blob, max: SIZE.sort })), tm: { id: b0.id, k: 'merge' } });
     contents = ((m && m.contents) || []).filter(c => c && c.item).map(c => {
       const ids = (Array.isArray(c.photos) ? c.photos : []).map(n => items[(parseInt(n, 10) || 0) - 1]).filter(Boolean).map(p => p.id);
       return { line: contentsLine(c), photos: ids.length ? ids : labelProof };
@@ -2744,7 +2929,7 @@ async function planSend(only, auto) {
     delete b.onHold.send;
     patchBox(b.id, x => { if (x.onHold) delete x.onHold.send; }).catch(() => {});
   }
-  S.busy = true; for (const b of list) { S.sending.add(b.id); S.sendAfter.delete(b.id); } render();
+  S.busy = true; for (const b of list) { S.sending.add(b.id); S.sendAfter.delete(b.id); } tmWaits(); render();
   barMsg(`Sending ${list.length} box${list.length === 1 ? '' : 'es'}…`);
   let retry = null;                                   // the boxes tried before this attempt (the others' try mark is this one's: sendFailed)
   try {
@@ -2774,7 +2959,7 @@ async function planSend(only, auto) {
     let hits, dupeInfo = null, responseTab = null;
     // The labels of boxes that just went in (auto-print) go out before this automatic send (owner, Dec 9 2026): a label
     // never waits behind the next send (LABELS_OUT; at most 15 s, a print that hangs never holds the sends up).
-    if (auto && LABELS_OUT.size) await Promise.race([Promise.all(LABELS_OUT), new Promise(r => setTimeout(r, 15000))]);
+    if (auto && LABELS_OUT.size) { const w0 = Date.now(); await Promise.race([Promise.all(LABELS_OUT), new Promise(r => setTimeout(r, 15000))]); for (const b of list) tmAdd(b.id, 'labels', w0, Date.now()); }
     if (await backendV() >= 3) {                      // v3+ backend: repeat check + write in one round trip (an early v2 ignored checkDupes)
       const rows = rowsOf(list, retry), r = await api('append', { rows, checkDupes: true, cv: SEND_CV }, appendMs());
       if (!r.dupes) return await finishSend(list, r, rows);
@@ -2849,6 +3034,7 @@ async function busySend(list, e, automatic) {
   S.busySends = (S.busySends || 0) + 1;
   const ms = Math.min(120000, BUSY_SEND_MS * 2 ** (S.busySends - 1)), secs = Math.round(ms / 1000);
   S.busy = false; S.busyUntil = Date.now() + ms - 50; barMsg(`The backend is busy — sending again in ${secs} s…`);   // (autoSend waits for it)
+  for (const b of list) tmAdd(b.id, 'bbusy', Date.now(), Date.now() + ms, { n: S.busySends });
   if (!automatic) notice(`The backend is busy. ${list.length === 1 ? `Box #${list[0].seq} goes` : 'They go'} again by itself in ${secs} s.`);
   render();
   clearTimeout(S.busySendT); S.busySendT = setTimeout(() => { if (/^The backend is busy/.test($('#barMsg').textContent)) barMsg(''); autoSend(); }, ms);
@@ -2978,6 +3164,7 @@ async function sendFailed(list, e, automatic, retry) {
    own date), plus the day on screen. */
 const dayBefore = k => { const [y, m, d] = k.split('-').map(Number); return dayKeyOf(new Date(y, m - 1, d - 1, 12)); };
 function autoSend() {
+  tmWaits();                                          // (step timings: a box Ready and why it isn't going)
   if (S.busy || S.plan || !S.cfg.url || S.notLinked) return;   // (not linked any more: nothing would go, every box would be held)
   if (Date.now() < (S.busyUntil || 0)) return;        // the backend was busy: its wait first (busySend's timer); a new tap still goes
   // Every box ready and waiting goes in ONE request, in order (owner, Dec 9 2026), up to AUTO_MAX of one day; after a
@@ -3288,7 +3475,7 @@ async function linkPhotos(b) {
       const lab = p.kind === 'label', label = lab ? `LABEL ${++nl}` : `INSIDE ${++ni}`;
       return toApiB64(p.blob, lab ? SIZE.label : SIZE.inside).then(b64 => ({ label, photoId: p.id, name: photoFileName(b.id, p.id), b64 }));
     }));
-    await sendGap();                                    // (the box as it is after it: below)
+    { const g0 = Date.now(); await sendGap(); if (Date.now() - g0 > 100) tmAdd(b.id, 'photowait', g0, Date.now()); }   // (the box as it is after it: below)
     const current = S.boxes.get(b.id);
     if (!current || current.rid !== rid || !canWrite(current)) return;
     const photos = prepared.filter(p => current.photos.includes(p.photoId));
@@ -3344,8 +3531,23 @@ async function linkPhotos(b) {
   } finally { S.linking = null; }
 }
 /* A photo save waits while a send is on its way, then goes (owner, Dec 9 2026): both take the backend's lock, and the rows
-   go into the sheet first. At most a minute: a send that hangs never holds the photos up for good. */
-async function sendGap() { for (const t0 = Date.now(); S.busy && S.sending.size && Date.now() - t0 < 60000;) await new Promise(r => setTimeout(r, 150)); }
+   go into the sheet first. At most a minute: a send that hangs never holds the photos up for good.
+   It doesn't START either while a send is about to go (owner, Dec 9 2026): a box Ready that auto-send sends next, a tapped
+   or held box Ready to go (as autoSend picks them), or boxes waiting out "the backend is busy" — so a photo save's locked
+   part never comes just before the next append. A box seen "about to go" for SOON_MS that still hasn't gone (something
+   else holds it) no longer holds the photos up. The photos go right after; none is dropped. */
+let SOON_MS = 20000; const SOON = new Map();       // box id -> when it was first seen about to go
+function sendSoon() {
+  if (S.busy && S.sending.size) return true;
+  if (S.busy || S.plan || !S.cfg.url || S.notLinked) return false;
+  const now = Date.now(), tapped = x => S.sendAfter.has(x.id) && !x.sheetRow && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && viewStatus(x) === 'ready' && !readFirst(x);
+  const held = x => !!x.onHold && x.onHold.send != null && x.onHold.due !== 'release' && holdSends(x);
+  const ids = [...(Array.isArray(S.watch) ? autoReady() : []), ...allBoxes().filter(x => tapped(x) || held(x))].map(x => x.id);
+  for (const id of [...SOON.keys()]) if (!ids.includes(id)) SOON.delete(id);
+  for (const id of ids) if (!SOON.has(id)) SOON.set(id, now);
+  return ids.length > 0 && (now < (S.busyUntil || 0) || ids.some(id => now - SOON.get(id) < SOON_MS));
+}
+async function sendGap() { for (const t0 = Date.now(); sendSoon() && Date.now() - t0 < 60000;) await new Promise(r => setTimeout(r, 150)); }
 const MOVED_ONCE = new Set();                          // boxes whose last save was answered MOVED once (it goes once more)
 const movedText = (b, row) => `A row was inserted or deleted in the sheet at the moment box #${b.seq} was written (row ${row}). Check rows ${Math.max(2, row - 1)}–${row + 1} (File → Version history).`;
 /* A write by code refused by the backend: nothing was written. The box's state says why, and nothing goes again by
@@ -3756,7 +3958,7 @@ async function printLabel(b, auto, n, numbered, from, to, each) {
       while (next < jobs.length && !stop) {
         const job = jobs[next++];
         try {
-          const q = api('printAdd', { name, piece: job.piece, copies: job.copies });
+          const q = api('printAdd', { name, piece: job.piece, copies: job.copies }, undefined, { id: b.id });
           if (next >= jobs.length && out) out();                 // (the last one is on its way)
           const r = await q;
           if (r.error || !r.ok) throw new Error(r.error || 'The backend didn’t take the label.');
@@ -3772,7 +3974,7 @@ async function printLabel(b, auto, n, numbered, from, to, each) {
        one by one as before, now and from then on. */
     if (many) {
       if (jobs.length > 3 && !auto) prog = notice(`Sending ${each > 1 ? labelsIn(jobs) : jobs.length} labels to the printer…`, false, false);
-      const q = api('printAddMany', { name, jobs: jobs.map(x => ({ piece: x.piece, copies: x.copies })) });
+      const q = api('printAddMany', { name, jobs: jobs.map(x => ({ piece: x.piece, copies: x.copies })) }, undefined, { id: b.id });
       if (out) out();
       try {
         const r = await q;
@@ -4666,6 +4868,7 @@ function cardHtml(b) {
     <button type="button" class="btn" data-act="printn" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>Print 1/N…</button>
     ${!held && !['otherlog', 'gone'].includes(b.rowState) && !(b.rowState === 'typed' && (b.stateInfo || {}).why) ? '<button type="button" class="btn hold" data-act="hold">Hold box</button>' : ''}
     ${b.undoUpdate && b.undoUpdate.until > Date.now() && canWrite(b) ? '<button type="button" class="btn" data-act="upd-undo">Undo update</button>' : ''}
+    ${S.showTimes && TM.boxes.has(b.id) ? '<button type="button" class="btn" data-act="timings">Timings</button>' : ''}
     </div></div>
     <div class="card-delete"><button type="button" class="btn danger" data-act="del">Delete box</button></div></div>`;
   if (S.confirmDel === b.id && !confirmDelPanel) h += deleteConfirmHtml(b);
@@ -5153,6 +5356,7 @@ document.addEventListener('click', e => {
     }); break;
     case 'print': openPrintPrompt(b); break;
     case 'printn': openPrintPrompt(b, true); break;
+    case 'timings': tmOpen(id); break;
     case 'lineqty': lineStep(id, +a.dataset.i, +a.dataset.d); break;
     case 'notephrase': {
       const f = card.querySelector('[data-field="note"]'), phrase = notePhrases[+a.dataset.phrase];
@@ -5479,7 +5683,7 @@ function flagFeature() {
   if (!S.errFlag) { FLAG.errs = FLAG.info ? [] : FLAG.errs.slice(0, 1); FLAG.shut = false; drawFlag(); }   // (turned off: the one on top stays)
 }
 // FEATURES: each one on or off, saved on this phone at once (S.askPieces …: read at the start, see S).
-const FEATS ={ askPieces: '#setAskPieces', errFlag: '#setErrFlag', printEach: '#setPrintEach', oldVersion: '#setOldVersion', oneRead: '#setOneRead' };
+const FEATS ={ askPieces: '#setAskPieces', errFlag: '#setErrFlag', printEach: '#setPrintEach', oldVersion: '#setOldVersion', oneRead: '#setOneRead', showTimes: '#setShowTimes' };
 function featShow() {
   for (const [k, sel] of Object.entries(FEATS)) $(sel).checked = S[k];
   document.body.classList.toggle('each-off', !S.printEach); document.body.classList.toggle('old-off', !S.oldVersion);
@@ -5489,6 +5693,7 @@ for (const [k, sel] of Object.entries(FEATS)) $(sel).addEventListener('change', 
   S[k] = e.target.checked; ls.set(k, S[k] ? '1' : '0');
   if (k === 'askPieces') PC.ans.clear();             // (an answer still waiting for its box: not used now)
   if (k === 'oneRead') pump();                         // (off: boxes waiting start now, up to READ_MAX)
+  if (k === 'showTimes') render();                     // (the cards' Timings button)
   featShow();
 });
 featShow();

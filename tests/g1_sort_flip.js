@@ -6,11 +6,11 @@ const L = require('./lib_g1.js');
 const NAME = 'g1_sort_flip';
 (async () => {
   let release; const hold = new Promise(r => { release = r; });
-  // v40 sorts a box's photos in one batched "classify" call (not one call per photo): that first call fails (weak
-  // signal), and the read's own sort (the second classify) is the one held.
+  // v40 sorts a box's photos in batched "classify" calls (the first photo at once, then the rest together): every one
+  // before Finish fails (weak signal), and the read's own sort is the one held.
   const ctl = { sortFail: true, n: 0, classifyAs: { L2: 'inside' }, hook: async kind => {
     if (kind !== 'classify') return;
-    if (!ctl.n++) { await L.sleep(50); return { error: 'Claude is busy (test).' }; }
+    if (ctl.n++, !ctl.fin) { await L.sleep(50); return { error: 'Claude is busy (test).' }; }
     ctl.held = (ctl.held || 0) + 1;                   // a classify held until release(): the race's other half
     await hold;
   } };
@@ -22,6 +22,7 @@ const NAME = 'g1_sort_flip';
     await L.phonePhoto(t, 'L2'); await L.phonePhoto(t, 'C');
     await L.waitFor(t, '!S.sortP.size', 10000);         // both per-photo sorts failed: no L / IN tags
     const [id, lab] = await t.ev('JSON.stringify([S.current, S.boxes.get(S.current).photos[0]])').then(JSON.parse);
+    ctl.fin = true;
     await t.page.click('#curFinish');
     await L.waitFor(t, `S.active.has(${JSON.stringify(id)})`, 10000);
     // the read's own sort call must be on its way (held) when the label is flipped, or there is no race to test

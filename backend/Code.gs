@@ -23,6 +23,11 @@
  * it needs once (the spreadsheet, the watch list's place, column B, the rows around the free rows, the read-back) and
  * makes every check as before. A busy API is asked once more after 1.5 s; warm warms standard and fast mode (effort medium).
  *
+ * v11 step times (9 DEC 2026, owner: measure on real phones): every answer also carries ms (this request's time here); a
+ * send, claim, photo save and sheet check carry t (ms per step: lock wait, sheet reads and writes, repeat check, free rows,
+ * read-back, cache), and a Claude call carries t.api (Claude's own time), fast ('used', 'fell' = the fast try failed and it
+ * went again at standard speed, 'off', 'no') and calls (each try). Additive: the phones still see v: 11.
+ *
  * v10: one log per person. A device is linked to a log (a tab): MAIN LOG (MBS) unless another one from the
  * Script property LOGS (default "MARC") is picked when it is linked; the main access code always writes to
  * MAIN LOG (MBS). append, dupes, dayRows, update and photos all work on the device's own tab; the watch list
@@ -145,7 +150,18 @@ function doPost(e) {
     return out(Object.assign({ error: String(err && err.message || err) }, err && err.info || {}));   // a coded refusal: {code, ...}
   }
 }
-function out(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+function out(o) { return ContentService.createTextOutput(JSON.stringify(timed_(o))).setMimeType(ContentService.MimeType.JSON); }
+/* Step times (owner, Dec 9 2026: measure on real phones): every answer says how long this request took here (ms), and one
+   that marked its steps (a send, a claim, a photo save, a sheet check, a Claude call) says each step's ms (t). Clock marks
+   only: nothing is read or written for them, and an app that doesn't know them ignores them. */
+let T_ = null;
+function tick_(k) { if (!T_) return; const n = Date.now(); T_.t[k] = (T_.t[k] || 0) + n - T_.last; T_.last = n; }
+function timed_(o) {
+  if (!T_ || !o || typeof o !== 'object' || Array.isArray(o)) return o;
+  const x = Object.assign({}, o, { ms: Date.now() - T_.t0 });
+  if (Object.keys(T_.t).length) x.t = Object.assign({}, T_.t, { rest: Date.now() - T_.last }, o.t || {});   // rest: after the last mark
+  return x;
+}
 
 /* ---------------- Access codes and linked devices ---------------- */
 const PAIR_TTL = 300;                 // a link number lives 5 minutes
@@ -172,7 +188,9 @@ function authed_(given, token) {
 
 function withLock_(fn) {
   const lock = LockService.getScriptLock();
+  tick_('before');
   if (!lock.tryLock(20000)) throw new Error('The backend is busy. Try again in a moment.');
+  tick_('lock');                                         // (step times: the wait for the lock)
   try { return fn(); } finally { lock.releaseLock(); }
 }
 /** 9 DEC 2026: the label queue's own lock, so a label doesn't wait behind a send (sends hold the script lock). It is the
@@ -413,6 +431,8 @@ function post_(body, again) {
   const code = res.getResponseCode();
   let j = {};
   try { j = JSON.parse(res.getContentText()); } catch (e) {}
+  // step times: each try's speed, answer and ms (a fast try that failed and went again at standard speed shows here)
+  if (T_) T_.calls.push(Object.assign({ speed: body.speed === 'fast' ? 'fast' : 'standard', code, ms: Date.now() - t0 }, code !== 200 ? { why: String(j.error && (j.error.type + ': ' + j.error.message) || '').slice(0, 160) } : {}));
   if (code !== 200 && body.speed === 'fast') {            // retry reads without fast mode; only an account restriction lasts an hour
     const msg = String(j.error && j.error.message || '');
     if (/fast.?mode.{0,45}(not available|unavailable|unsupported).{0,35}(account|organization)|(?:account|organization).{0,35}(cannot|can.t|not eligible|not allowed).{0,20}fast.?mode/i.test(msg)) CacheService.getScriptCache().put('fastOff', '1', 3600);
@@ -444,11 +464,23 @@ function callClaude_(req) {
   // Older phones omit waiting and keep the old default; v40 pays for speed only when a worker waits.
   const speedPref = PROPS.getProperty('SPEED') || 'fast';
   if (!fast && speedPref === 'fast' && /opus/.test(model) && !CacheService.getScriptCache().get('fastOff') && (req.waiting === undefined || req.waiting)) body.speed = 'fast';
-  const j = post_(body);
+  const asked = body.speed === 'fast', off = !fast && !asked && speedPref === 'fast' && /opus/.test(model) && (req.waiting === undefined || !!req.waiting);
+  let j;
+  try { j = post_(body); } finally { claudeTimes_(asked, off); }
   if (j.stop_reason === 'refusal') throw new Error('Claude declined to read these photos.');
   const text = (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n');
   if (!text.trim()) throw new Error('Claude returned an empty answer. Try again.');
-  return { text, model: j.model, usage: j.usage || null, truncated: j.stop_reason === 'max_tokens' };
+  return Object.assign({ text, model: j.model, usage: j.usage || null, truncated: j.stop_reason === 'max_tokens' }, T_ && T_.fast ? { fast: T_.fast, calls: T_.calls } : {});
+}
+/** Step times of a Claude call: t.api the last try's ms (Claude's own time for this answer), t.tries, t.waits (the 1.5 s
+ *  wait before a busy API's retry); fast: 'used' | 'fell' (the fast try failed and the read went again at standard speed:
+ *  calls says why) | 'off' (fast mode switched off for an hour after an account refusal) | 'no' (not asked). */
+function claudeTimes_(asked, off) {
+  if (!T_ || !T_.calls.length) return;
+  const last = T_.calls[T_.calls.length - 1], all = T_.calls.reduce((a, c) => a + c.ms, 0);
+  T_.t.api = last.ms; T_.t.tries = T_.calls.length; T_.t.waits = Math.max(0, Date.now() - T_.last - all);
+  T_.fast = asked ? (last.speed === 'fast' ? 'used' : 'fell') : off ? 'off' : 'no';
+  T_.last = Date.now();
 }
 
 /** Load the rules into the prompt cache before the first box is read (max_tokens 0 = nothing generated). 9 DEC 2026: as the
@@ -500,7 +532,7 @@ function dupMsg_(info, what) {
 /* 9 DEC 2026 (speed): what a request reads of the sheet that can't change under it is read once per request (reqReset_):
    the spreadsheet and its tabs, the watch list's place, and column B (findEnd_ wide, colB_). Each check is as before. */
 let ssMemo_ = null, shMemo_ = {}, stopMemo_ = null, bMemo_ = {};
-function reqReset_() { idsMemo_ = null; ssMemo_ = null; shMemo_ = {}; stopMemo_ = null; bMemo_ = {}; }
+function reqReset_() { idsMemo_ = null; ssMemo_ = null; shMemo_ = {}; stopMemo_ = null; bMemo_ = {}; T_ = { t0: Date.now(), last: Date.now(), t: {}, calls: [] }; }
 function sheetOf_(tab) {
   if (shMemo_[tab]) return shMemo_[tab];
   const sh = (ssMemo_ || (ssMemo_ = SpreadsheetApp.openById(prop('SHEET_ID')))).getSheetByName(tab);
@@ -628,7 +660,9 @@ function nextFree_(sh, row, n, stop, tab, near) {
 function dayRows_(req, who) {
   const day = String(req.day || '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('Bad day.');
+  tick_('before');
   const tab = tabOf_(who), b = dayBlock_(sheetOf_(tab), tab, day), on = ids_(), held = on ? holds_(tab) : {};
+  tick_('read');
   const rows = b.rows.map(r => !on ? { row: r.row, cells: r.cells, pics: r.pics } : r.bid && held[r.bid] ? Object.assign({}, r, { hold: pub_(held[r.bid]) }) : r);
   return { rows, tab, from: b.from, v: VERSION, ids: on ? 1 : 0, hold: 1, many: 1 };
 }
@@ -812,6 +846,7 @@ function photosId_(req, who) {
   const drop = (Array.isArray(req.drop) ? req.drop : []).map(String).filter(id => /^[\w-]{10,}$/.test(id));
   const dropNames = [...new Set((Array.isArray(req.dropNames) ? req.dropNames : []).map(String).filter(name => /^intake [\w-]+ [\w-]+\.jpg$/.test(name)))];
   oneRow_(sh, tab, stamp);                             // no row, or two: nothing is uploaded
+  tick_('row');
   const folderId = prop('PHOTO_FOLDER_ID'), folder = DriveApp.getFolderById(folderId);
   const saved = photos.map(p => {
     const name = String(p.name || 'photo.jpg');
@@ -821,6 +856,7 @@ function photosId_(req, who) {
     if (!file) file = folder.createFile(Utilities.newBlob(Utilities.base64Decode(p.b64), 'image/jpeg', name));
     return { label: p.label, id: file.getId(), url: file.getUrl() };
   });
+  tick_('drive');                                      // (the uploads: outside the lock)
   const missing = [], kept = [];                       // files the box had already: only ones in the photo folder
   keep.forEach(k => {
     try {
@@ -836,8 +872,10 @@ function photosId_(req, who) {
     while (found.hasNext()) dropping.add(found.next().getId());
   }
   const links = kept.concat(saved).filter(l => !dropping.has(l.id)).slice(0, 15);
+  tick_('keep');
   return withLock_(() => {
     const R = oneRow_(sh, tab, stamp), live = sh.getRange(R, 1, 1, 8).getDisplayValues()[0];
+    tick_('check');
     if (empty_(live, tab)) refuse_('CLEARED', 'Row ' + R + ', which carries this box’s code, was emptied in the sheet. Nothing was written.', { row: R });
     if (gate_(live.slice(0, 7), expect)) refuse_('CHECK', 'Row ' + R + ' was changed in the sheet. Its photos wait until the box is checked.', { row: R, cells: live.slice(0, 7) });
     const range = sh.getRange(R, col, 1, 15), formulas = range.getFormulas()[0], values = range.getValues()[0];
@@ -854,8 +892,10 @@ function photosId_(req, who) {
     }
     changed.forEach(i => sh.getRange(R, col + i).setValue(cells[i]));
     SpreadsheetApp.flush();
+    tick_('write');
     moved_(sh, R, stamp, 'written');
     const linkIds = picsIn_(sh.getRange(R, col, 1, 15).getFormulas()[0]).map(p => p.id);
+    tick_('back');
     return { ok: true, row: R, saved, links, dropped: [...dropping], missing, linkIds, ...(dropNames.length ? { droppedNames: dropNames } : {}) };
   });
 }
@@ -897,7 +937,9 @@ function updateId_(req, who) {
  *  release {stamp, expectCells}: the stamp comes off its one row (which holds exactly expectCells). */
 function claim_(req, who) {
   const lock = LockService.getScriptLock();
+  tick_('before');
   lock.waitLock(30000);
+  tick_('lock');                                         // (the rest: its work, timed_)
   try {
     const tab = tabCheck_(req, who), sh = sheetOf_(tab), col = idCol_(), mode = String(req.mode || '');
     const cellsAt = row => sh.getRange(row, 1, 1, 8).getDisplayValues()[0];
@@ -1380,13 +1422,18 @@ function appendRows_(rows, checkDupes, who, cv) {
     inBatch[k] = r;
   }
   const lock = LockService.getScriptLock();
+  tick_('before');
   lock.waitLock(30000);
+  tick_('lock');                                                       // (step times: t, see timed_)
   try {
     const tab = tabOf_(who), sh = sheetOf_(tab), stop = stopOf_(sh, tab), main = isMain_(tab), c = cache_();
+    tick_('open');
     const end = findEnd_(sh, tab, true), idsOn = ids_(), old = !(cv >= 40), gone = [], twoRows = {}, elsewhere = {};
+    tick_('end');
     const again = [];                                                  // [{id, row}] written by an earlier try
     const said = () => idsOn && !old ? idsAnswer_(gone, twoRows, elsewhere) : {};   // (an older app: v10's answer shapes)
     const sent = c.getAll(Array.from(new Set(rows.map(r => 'sent:' + r.id).concat(rows.map(r => 'sent:' + String(r.id || ''))))));   // (one cache read for the send)
+    tick_('cache');
     const todo = idsOn ? againIds_(rows, who, tab, sh, c, again, gone, twoRows, elsewhere, old, sent) : rows.filter(r => {
       const p = JSON.parse(sent['sent:' + r.id] || 'null');
       if (p && p.tab === tab && p.row >= 2) {        // its row must still hold exactly what was written there (A–G),
@@ -1398,8 +1445,10 @@ function appendRows_(rows, checkDupes, who, cv) {
       }
       return true;
     });
+    tick_('again');
     if (todo.length) {
       const d = dupesAll_(todo.map(r => String(r.cells[1] || '')), tab, sh, end.L), hit = Object.keys(d.hits);
+      tick_('repeat');
       if (hit.length) {
         const other = hit.some(t => d.info[t].tab !== tab);
         const more = idsOn && !old ? Object.assign({ placed: again }, said()) : { placed: [] };   // (codes: what was found is said too)
@@ -1411,6 +1460,7 @@ function appendRows_(rows, checkDupes, who, cv) {
     // v11 holds: a box about to get a row whose code is held with no row (its row deleted, or cleared as a whole): that
     // hold ends first (the phone holds the new row under a new key)
     if (idsOn) todo.forEach(r => { if (BOXID_RE_.test(String(r.id || ''))) endNoRow_(sh, tab, stampOf_(String(r.id), who), who); });
+    tick_('holds');
     let L = end.L;
     // Another person's log is also typed by hand, so its last separator is looked up in the sheet itself.
     let sep = lastSep_(end.vals, end.from) || (main ? JSON.parse(prop('LAST_SEP') || 'null') : sepAbove_(sh, end.from));
@@ -1427,7 +1477,9 @@ function appendRows_(rows, checkDupes, who, cv) {
       // box codes: the rows around the free rows are read once (cutStart_), and nextFree_ checks their A–G in that read
       let near = null;
       const around = (row, n) => { near = cutStart_(sh, row - 1, n, stamps); return near.cells.slice(row - near.from, row - near.from + n); };
+      tick_('sep');
       L = nextFree_(sh, L + 1, k, stop, tab, idsOn ? around : null) - 1;
+      tick_('free');
       const vals = group.map(g => {
         const c = g.cells;
         const pcs = Number(c[2]) || 1, wt = c[3] === '' || c[3] == null || isNaN(Number(c[3])) ? (c[3] || '') : Number(c[3]);
@@ -1454,6 +1506,7 @@ function appendRows_(rows, checkDupes, who, cv) {
         sh.getRange(L + 1, 8, k, 1).setNumberFormat('d mmm yyyy');
         if (idsOn) sh.getRange(L + 1, idCol_(), k, 1).setValues(stamps.map(x => [x]));
         SpreadsheetApp.flush();
+        tick_('write');
       } catch (e) {
         // An error while they were written (a Sheets error): each box's mark is set from what of it reached the sheet
         // (none: no mark, its retry writes it). The mark stays as it is if the sheet can't be read now either.
@@ -1472,6 +1525,7 @@ function appendRows_(rows, checkDupes, who, cv) {
         if (idsOn) cutOff_(sh, tab, c, near, group, stamps, w7);
         throw new Error('Sheet row ' + (L + 1 + bad) + ' didn’t read back as written. Check the sheet.');
       }
+      tick_('back');
       group.forEach((g, i) => {
         placed.push(idsOn && stamps[i] ? { id: g.id, row: L + 1 + i, stamp: stamps[i] } : { id: g.id, row: L + 1 + i });
         fps[g.id] = back[i].slice(0, 7).join('\u0001'); rqs[g.id] = JSON.stringify(g.cells);
@@ -1481,9 +1535,11 @@ function appendRows_(rows, checkDupes, who, cv) {
     }
     PROPS.setProperty(key_('NEXT_ROW', tab), String(L + 1));
     PROPS.setProperty(key_('LAST_SEP', tab), JSON.stringify(sep));
+    tick_('props');
     const marks = {};
     placed.forEach(p => { marks['sent:' + p.id] = JSON.stringify(Object.assign({ tab, row: p.row, fp: fps[p.id], rq: rqs[p.id] }, p.stamp ? { stamped: true } : {})); });
     if (placed.length) c.putAll(marks, 21600);                          // a lost answer: see above (one cache write)
+    tick_('cache');
     return Object.assign({ placed: placed.concat(again), nextRow: L + 1, tab }, said());
   } finally {
     lock.releaseLock();

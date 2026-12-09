@@ -1,5 +1,6 @@
 // SPEED (batched sort), checked through the app (it was a grep of index.html): photos shot one after another are sorted
-// in ONE classify request, not one per photo; reads done ahead while the worker keeps shooting go at fast speed too
+// in ONE classify request, not one per photo — except a box's first photo, sorted at once by itself so its label read
+// starts while the rest are shot (owner, Dec 9 2026); reads done ahead while the worker keeps shooting go at fast speed too
 // (waiting: true — owner, Dec 9 2026; before, normal speed); "Finish this box" does not wait for the sort batch's timer:
 // the last photo's sort goes at once, and its read follows that sort and is marked as the worker waiting.
 const { start } = require('./h.js');
@@ -18,7 +19,7 @@ const NAME = 'v40_speed_batch';
     await L.waitFor(t, '!S.sortP.size', 15000); await L.waitIdle(t); await t.page.waitForTimeout(500);
     const ahead = rec.slice();
     const cls = ahead.filter(r => r.kind === 'classify');
-    if (cls.length !== 1 || cls[0].n !== 3) fail('3 photos shot one after another: classify requests ' + JSON.stringify(cls.map(r => r.n)));
+    if (cls.length !== 2 || cls[0].n !== 1 || cls[1].n !== 2) fail('3 photos shot one after another (the first at once, the other 2 together): classify requests ' + JSON.stringify(cls.map(r => r.n)));
     if (ahead.filter(reads).some(r => !r.waiting)) fail('a read done ahead while shooting did not go at fast speed: ' + JSON.stringify(ahead.filter(reads)));
     // one more photo, then Finish at once
     await L.phonePhoto(t, 'C');
