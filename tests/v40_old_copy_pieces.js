@@ -2,7 +2,8 @@
 // Pieces is asked as it starts, shown and changed on its card, and is the sheet's PIECES (column C). Backend v11 (codes on).
 //  1) QUICK CAM asks before the camera opens (title, 1 picked, "Box #1", fits at 360 px); Cancel opens nothing and makes
 //     no box; + + OK → the box shot is 3 pieces.
-//  2) The camera's NEXT BOX asks over the camera (on top): Cancel → the same box goes on; 12 typed + Enter (no photo
+//  2) The camera's NEXT BOX finishes the box at once (as v39), then asks the next box's count over the camera (on top):
+//     Cancel → 1 piece; a shot while it asks starts box #2 (never box #1); 12 typed + Enter (no photo
 //     taken by that Enter) → the next box shot is 12 pieces; a volume key while it asks takes no photo.
 //  3) PHONE CAMERA (the main screen's) asks, OK opens the phone's camera: 3 pieces; + NEXT PHOTO while it is in progress
 //     doesn't ask. Finish → read → Send: its row's C is 3.
@@ -71,15 +72,21 @@ const NAME = 'v40_old_copy_pieces';
     const top = await t.ev(`(() => { const r = document.querySelector('#pcGo').getBoundingClientRect(), el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!el && !!el.closest('#pcPrompt'); })()`);
     if (!top) fail('NEXT BOX: the pop-up is under the camera');
     if (!/^Box #2 · /.test(await page.textContent('#pcName'))) fail('NEXT BOX names ' + await page.textContent('#pcName'));
+    // (NEXT BOX finishes the box at once, as v39 did; the question is only the next box's count: review, Dec 9 2026)
+    if (await cur()) fail('NEXT BOX asked before box #1 was finished');
     await page.click('#pcCancel'); await page.waitForTimeout(300);
     let c = await cur();
-    if (!c || c.id !== b1.id || !await camOpen()) fail(`NEXT BOX, Cancel: the box in progress ${JSON.stringify(c)}, camera ${await camOpen()} (want box #1 going on)`);
+    if (c || !await camOpen()) fail(`NEXT BOX, Cancel: the box in progress ${JSON.stringify(c)}, camera ${await camOpen()} (want box #1 finished, the camera still open)`);
     await page.click('#newBoxBtn'); await page.waitForTimeout(400);
+    if (!/^Box #2 · /.test(await page.textContent('#pcName'))) fail('NEXT BOX again names ' + await page.textContent('#pcName'));
+    // a shot that comes while it asks (one already on its way when NEXT BOX was tapped) starts box #2, never box #1
+    await t.ev('document.querySelector("#shutter").click(), 1'); await L.waitFor(t, 'S.boxes.size === 2', 15000).catch(() => {}); await t.ev('CAM.queue.then(() => 1)');
+    const in1 = await t.ev(`S.boxes.get(${JSON.stringify(b1.id)}).photos.length`);
+    if (in1 !== b1.n) fail(`a shot while it asked went into box #1 (${b1.n} -> ${in1} photos)`);
     const p0 = await nPhotos();
     await page.fill('#pcN', '12'); await page.press('#pcN', 'Enter'); await page.waitForTimeout(800);
     if (await asked()) fail('Enter in the number did not answer');
-    if (await nPhotos() !== p0 || await t.ev('CAM.n') !== 1) fail(`the Enter that answered took a photo too (photos ${p0} -> ${await nPhotos()})`);
-    if (await cur()) fail('NEXT BOX answered: box #1 is still in progress');
+    if (await nPhotos() !== p0) fail(`the Enter that answered took a photo too (photos ${p0} -> ${await nPhotos()})`);
     await shot();
     const b2 = await cur();
     if (!b2 || b2.seq !== 2 || b2.pieces !== 12) fail('NEXT BOX 12 pieces: the next box shot is ' + JSON.stringify(b2));

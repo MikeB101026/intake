@@ -47,7 +47,7 @@ try {
   if (man.name !== '700 Islands Intake (old v39)' || man.short_name !== 'Intake v39' || man.start_url !== './' || man.scope !== './') fail('live copy: manifest ' + JSON.stringify(man));
   if (!html.includes("S.askPieces = ls.get('askPieces') !== '0';") || !html.includes('<input type="checkbox" id="setAskPieces"> Ask for the piece count on each new box</label>')
     || !html.includes('<b id="pcTitle">How many pieces?</b>') || !html.includes('b = await newBox(pcTake());') || !html.includes("pieces: pcs || 1,") || !html.includes('data-field="pieces"')
-    || !html.includes('askPieces(finishCurrent, true)') || !html.includes('if (b) pcPrint(b); }')) fail('live copy: no piece count as in the current app');
+    || !html.includes('finishCurrent(); askPieces(null, true);') || !html.includes('if (b) pcPrint(b); }')) fail('live copy: no piece count as in the current app');
   // only the expected lines differ from v39: gone are its theme colour, title, manifest link, IndexedDB name, its 3 ways
   // to take over a lost send's row and "mark as sent" on a repeat, its photo intakes Back waits for (page), its cache name, clean-up and offline copy
   // (service worker); the lines the piece count hooks into (Dec 9 2026: QUICK CAM, NEXT BOX, the camera's keys, the box a
@@ -64,7 +64,7 @@ try {
     'const n = numbered ? 2 : 1;', "$('#ppName').textContent = numbered ? `$", "if (numbered) { $('#ppN').focus(); $('#p",
     '`<div class="muted" style="margin-top:6p', 'dupes.map((d, i) => `<button type="butto', 'const d = dupes[+btn.dataset.adopt]; if ']) || gs.length !== 3)
     fail(`live copy drops other v39 lines: ${JSON.stringify(gh)} ${JSON.stringify(gs)}`);
-  if (added(git('258f790:index.html'), html) > 135) fail(`live copy adds ${added(git('258f790:index.html'), html)} lines to v39's page (want the bar, the storage prefix, the Back button and the piece count only)`);
+  if (added(git('258f790:index.html'), html) > 137) fail(`live copy adds ${added(git('258f790:index.html'), html)} lines to v39's page (want the bar, the storage prefix, the Back button and the piece count only)`);
   // 3) the TEST copy
   r = run([test, '--test', '--backend', TEST_URL]);
   if (r.status) throw new Error('TEST build failed: ' + (r.stderr || r.stdout));

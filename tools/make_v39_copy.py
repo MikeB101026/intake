@@ -104,7 +104,8 @@ PIECES_PROMPT = r"""<!-- (copy) piece count of the box about to start (Settings 
 <div class="lb" id="lb" hidden>"""
 PIECES_JS = r"""/* ================= OLD VERSION COPY: piece count (owner, Dec 9 2026: "same as v40") =================
    QUICK CAM, PHONE CAMERA and PHOTOS ask "How many pieces?" when their photo starts a new box (OK with 1 goes on as before;
-   Cancel opens nothing), and so does the camera's NEXT BOX (Cancel: the box being shot goes on). Never for a photo into
+   Cancel opens nothing), and so does the camera's NEXT BOX: it finishes the box at once, as v39 did, then asks the next
+   box's count (Cancel: 1 piece; a shot while it asks starts the next box, which then takes the count). Never for a photo into
    the box in progress, + Camera on a card, a box from the sheet, or the Android camera's NEXT BOX (nothing can show over
    it: 1 piece). The count is the sheet's PIECES (column C, sent and updated as before); the card's Pieces − N + changes it.
    Labels: 1 / N … N / N (printing automatically, "Labels per box" of each, up to 5; over 99 pieces none print by
@@ -119,8 +120,8 @@ const startsBox = () => !oldSaves && !(inProgress() || { photos: [] }).photos.le
 function askPieces(go, next) {
   if (!next && !startsBox()) return go();
   if (!next) PC.n = 0;                                 // (a count given for a box that never started: gone)
-  if (!S.askPieces) return go();
-  const e = !next && inProgress();
+  if (!S.askPieces) return go && go();
+  const e = inProgress();                              // (NEXT BOX: the next box, if a shot already started it)
   PC.go = go; PC.after = !!next; PC.open = true;
   $('#pcName').textContent = `Box #${e ? e.seq : 1 + Math.max(0, ...allBoxes().filter(x => x.day === TODAY()).map(x => x.seq || 0))} · you can change it on its card later`;
   pcSet(1); $('#pcPrompt').hidden = false; $('#pcGo').focus();
@@ -130,10 +131,11 @@ function pcShut() { PC.open = false; PC.go = null; $('#pcPrompt').hidden = true;
 function pcDone(n) {
   if (!PC.open) return;
   const go = PC.go, after = PC.after; pcShut();
-  if (after) go();                                     // NEXT BOX: the box being shot is finished first; the count is the next one's
-  const e = !after && inProgress();                    // (an empty box left in progress: the next photo goes into it)
+  // the box the next photo goes into, if there is one: an empty box left in progress, or (NEXT BOX, already finished
+  // before asking) the next box a shot started while it asked; else the count waits for the next box's first photo
+  const e = inProgress();
   if (e) patchBox(e.id, x => { x.row.pieces = n; }).catch(() => {}); else PC.n = n;
-  if (!after) go();                                    // still in the tap: the phone's camera or gallery may open from here
+  if (!after && go) go();                              // still in the tap: the phone's camera or gallery may open from here
 }
 $('#pcMinus').addEventListener('click', () => pcSet(PC.v - 1));
 $('#pcPlus').addEventListener('click', () => pcSet(PC.v + 1));
@@ -261,7 +263,7 @@ def main():
     html = sub_once(html, "$('#camBtn').addEventListener('click', () => {\n  if (window.AndroidIntake) { window.AndroidIntake.openCamera(); return; }   // Android app: its native camera\n  openCamera(null); camBoxLabel();\n});",
                     "$('#camBtn').addEventListener('click', () => askPieces(() => {   // (copy: its piece count first)\n  if (window.AndroidIntake) { window.AndroidIntake.openCamera(); return; }   // Android app: its native camera\n  openCamera(null); camBoxLabel();\n}));", "QUICK CAM")
     html = sub_once(html, "$('#newBoxBtn').addEventListener('click', async () => { await CAM.queue; finishCurrent(); });",
-                    "$('#newBoxBtn').addEventListener('click', async () => { await CAM.queue; askPieces(finishCurrent, true); });   // (copy: the next box's piece count)", "NEXT BOX")
+                    "$('#newBoxBtn').addEventListener('click', async () => { await CAM.queue; finishCurrent(); askPieces(null, true); });   // (copy: then the next box's piece count)", "NEXT BOX")
     html = sub_once(html, "document.addEventListener('keydown', e => { if (!$('#cam').hidden && (e.key",
                     "document.addEventListener('keydown', e => { if (!$('#cam').hidden && !PC.open && (e.key", "the camera's keys (not while it asks)")
     html = sub_once(html, "  if (!b || b.sheetRow || b.day !== TODAY()) { b = await newBox(); S.current",
