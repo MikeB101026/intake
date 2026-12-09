@@ -226,6 +226,14 @@ button{cursor:pointer}
 .barmsg.warn{color:var(--flag-ink);font-weight:600}
 @media(max-width:360px){.bar{padding-left:10px;padding-right:10px}#sendBtn{padding-left:6px;padding-right:6px;font-size:15px}#phoneCamBtn{padding-left:8px;padding-right:8px}}
 .textcopy{width:100%;min-height:80px;font-family:var(--f-mono);font-size:12px;margin-top:8px}
+/* Stuck boxes (owner, Dec 9 2026): the bar's red "waited too long" line, Needs a look, Resume auto-send (lateTick) */
+.bar-alert{max-width:760px;margin:0 auto 8px;display:flex;flex-wrap:wrap;gap:8px}
+.bar-alert button{flex:1 1 auto;min-width:0;min-height:44px;border-radius:8px;padding:6px 12px;font:600 16px/1.2 var(--f-body);text-align:left;overflow-wrap:anywhere}
+#barLate{flex-basis:100%;border:0;background:var(--bad-ink);color:var(--bad-bg);font-weight:700}
+#barNeeds{border:1px solid var(--flag-ink);background:var(--flag-bg);color:var(--flag-ink)}
+#resumeBtn{border:1px solid var(--ok-ink);background:var(--ok-bg);color:var(--ok-ink);text-align:center}
+.who .late{color:var(--bad-ink);font-family:var(--f-body);font-weight:600}
+.who .late:empty{display:none}
 /* settings */
 .sheet{position:fixed;inset:0;z-index:30;background:var(--bg);overflow:auto}
 .sheet-in{max-width:620px;margin:0 auto;padding:calc(16px + env(safe-area-inset-top,0px)) 16px 40px;display:flex;flex-direction:column;gap:14px}
@@ -289,6 +297,12 @@ button{cursor:pointer}
 .flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .18s}
 .flash.go{opacity:.55;transition:none}
 .cam-msg{position:relative;flex:none;background:#B3261E;color:#fff;padding:10px 14px;text-align:center;font-size:17px;font-weight:600}
+/* QUICK CAM's label check and Needs a look (owner, Dec 9 2026): under the top bar, over the picture; a tap there still shoots */
+.cam-info{position:absolute;left:12px;right:12px;top:calc(100% + 22px);display:flex;flex-wrap:wrap;justify-content:center;gap:6px;pointer-events:none}
+.cam-lbl{border-radius:8px;padding:6px 12px;font:700 18px/1.15 var(--f-display);letter-spacing:.04em;text-align:center;background:rgba(0,0,0,.6);color:#fff}
+.cam-lbl.ok{background:#1E7A44;color:#fff}
+.cam-lbl.bad{background:#F2B705;color:#1C1600}
+.cam-top .cam-needs{pointer-events:auto;background:#FBE6CF;color:#87400A;border-radius:8px;padding:6px 12px;font:700 16px/1.15 var(--f-body)}
 .lb{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.9);display:flex;flex-direction:column}
 .lb-bar{display:flex;justify-content:space-between;align-items:center;padding:calc(10px + env(safe-area-inset-top,0px)) 16px 10px;color:#fff;font-size:14px}
 .lb-bar button,.lb-tools button{min-height:44px;background:#fff;color:#111;border:0;border-radius:6px;padding:8px 12px;font-weight:700}
@@ -375,7 +389,8 @@ button{cursor:pointer}
 
 <div class="bar">
   <div class="plan" id="plan" hidden></div>
-  <div class="bar-read" id="barRead" role="status" hidden><span><span id="barReadTxt"></span> <span id="barReadSecs" aria-hidden="true"></span></span><div class="loadbar"></div></div>
+  <div class="bar-read" id="barRead" role="status" hidden><span><span id="barReadTxt"></span> <span id="barReadSecs" aria-hidden="true"></span> <span id="barReadEst"></span></span><div class="loadbar"></div></div>
+  <div class="bar-alert" id="barAlert" hidden><button type="button" id="barLate" hidden></button><button type="button" id="barNeeds" hidden></button><button type="button" id="resumeBtn" hidden>Resume auto-send</button></div>
   <div class="bar-in">
     <button class="btn primary" id="sendBtn" type="button" disabled>Send to sheet</button>
     <button class="btn tape" id="phoneCamBtn" type="button">PHONE CAMERA</button>
@@ -417,6 +432,8 @@ button{cursor:pointer}
       <label class="check"><input type="checkbox" id="setAskPieces"> Ask for the piece count on each new box</label>
       <div class="muted feat-note" id="askPiecesNote">In the Android app, NEXT BOX in its camera can’t ask: those boxes are 1 piece (the app says which after DONE; change Pieces on the card).</div>
       <label class="check"><input type="checkbox" id="setErrFlag"> Error flag (red messages stay at the top, as a list)</label>
+      <label class="check"><input type="checkbox" id="setOneRead"> Read one box at a time</label>
+      <div class="muted feat-note" id="oneReadNote">On: the next box starts reading when the one being read takes over 1 minute. Off: up to 3 boxes read at once (faster when many wait). Either way, boxes go into the sheet in order.</div>
       <label class="check"><input type="checkbox" id="setPrintEach"> Labels of each number in the print pop-up</label>
       <label class="check"><input type="checkbox" id="setOldVersion"> Open old version (v39) button</label>
     </div>
@@ -502,6 +519,7 @@ button{cursor:pointer}
     <span class="cam-br"></span>
     <button type="button" id="torchBtn" hidden>Light</button>
     <div class="cam-pace" id="camPace"></div>
+    <div class="cam-info"><span class="cam-lbl" id="camLbl" role="status" hidden></span><button type="button" class="cam-needs" id="camNeeds" hidden></button></div>
   </div>
   <div class="cam-msg" id="camMsg" hidden></div>
   <div class="cam-strip" id="camStrip"></div>
@@ -779,12 +797,13 @@ const S = {
   autoSend: ls.get('autoSend') !== '0', alwaysHigh: ls.get('alwaysHigh') === '1', autoPrint: ls.get('autoPrint') === '1', noTotals: ls.get('noTotals') === '1',
   autoPrintN: Math.min(20, Math.max(1, parseInt(ls.get('autoPrintN'), 10) || 1)), pp: null,
   tabLive: ls.get('liveTab:' + (ls.get('backendUrl') || '')) || null,
-  bv: 0, ids: 0, hold: 0, holdFor: null, relTap: null, sortP: new Map(), held: new Set(), sending: new Set(), sendAfter: new Map(), linking: null, printing: new Set(), ready: false, storagePersisted: null, purgeConfirm: false, lbDelConfirm: false
+  bv: 0, ids: 0, hold: 0, holdFor: null, relTap: null, sortP: new Map(), held: new Set(), sending: new Set(), sendAfter: new Map(), linking: null, printing: new Set(), ready: false, storagePersisted: null, purgeConfirm: false, lbDelConfirm: false,
+  stuck: new Map(), busyRead: new Map(), readAt: new Map()   // (owner, Dec 9 2026) stuck: box id → {g, at}, since when it waits (lateTick); busyRead: Claude-busy retries (busyLater); readAt: when each read running started (readSlots)
 };
 let resolveReady;
 const READY = new Promise(r => { resolveReady = r; });
 // Settings → FEATURES (owner, Dec 8 2026: "have all of them be able to be enabled or disabled"): on unless turned off, per phone.
-Object.assign(S, { askPieces: ls.get('askPieces') !== '0', errFlag: ls.get('errFlag') !== '0', printEach: ls.get('printEach') !== '0', oldVersion: ls.get('oldVersion') !== '0' });
+Object.assign(S, { askPieces: ls.get('askPieces') !== '0', errFlag: ls.get('errFlag') !== '0', printEach: ls.get('printEach') !== '0', oldVersion: ls.get('oldVersion') !== '0', oneRead: ls.get('oneRead') !== '0' });
 const photoUrl = id => {
   if (S.urls.has(id)) return S.urls.get(id);
   const p = S.photos.get(id);
@@ -1525,6 +1544,7 @@ function camBoxLabel() {
   const nextSeq = 1 + Math.max(0, ...allBoxes().filter(x => x.day === TODAY()).map(x => x.seq || 0));
   // (NEXT BOX tapped while the box before it is still being finished — a shot of it still saving: its number isn't known yet)
   $('#camBox').textContent = !CAM.target && PC.want > PC.done ? 'NEW BOX' : 'BOX #' + (b ? b.seq : nextSeq);
+  camLabel();
 }
 /* ================= piece count ==========   (owner, Dec 8 2026: "a section for piece count, entered before hand… I would
    prefer to be prompted"): QUICK CAM, PHONE CAMERA and PHOTOS ask "How many pieces?" before the camera or the gallery
@@ -2064,10 +2084,31 @@ async function sortPhotos(list) {
 
 /* ================= reading a box ================= */
 const READ_BUDGET_MS = 20000;
-const PARALLEL = 1;   // one box read at a time, in order (the operator's choice); inside a box the calls run side by side
+/* Boxes read at once (owner, Dec 9 2026: "I don't want users… stuck waiting for a box to read"). Settings → FEATURES "Read
+   one box at a time" on (as before): one, and the next box in the line starts beside it once the one being read has taken
+   SLOW_READ_MS (2 at most this way); off: up to READ_MAX all the time. Inside a box the calls run side by side as before.
+   Boxes still go into the sheet in order: auto-send never sends one ahead of an earlier box still in the line (autoReady). */
+let SLOW_READ_MS = 60000; const READ_MAX = 3;
+const readSlots = () => !S.oneRead ? READ_MAX : [...S.active].some(id => Date.now() - (S.readAt.get(id) || Date.now()) >= SLOW_READ_MS) ? 2 : 1;
 S.active = new Set(); S.readStart = new Map(); S.again = new Map();   // box id -> a read asked for while that box was being read
 S.readOpts = new Map(); S.readNote = new Map();     // the read running: what it was asked with, the note it took (once taken)
-setInterval(() => { if (S.active.size) readProg(); }, 1000);   // live seconds counter while a box reads
+// live seconds counter while a box reads; a read passing SLOW_READ_MS lets the next box start (readSlots)
+setInterval(() => { if (S.active.size) readProg(); if (S.readQ.length && S.active.size < readSlots()) pump(); }, 1000);
+/* Claude busy (owner, Dec 9 2026): a read Claude refused as busy, overloaded or over its rate limit (429, 529, 5xx — the
+   backend already asked once more) goes again by itself after 30 s, 60 s, then 120 s (a busy refusal isn't billed), and
+   its card counts down. After the third it stays Error with Read again, as before. A read asked any other way (Read again,
+   a note, + Camera) ends the wait and starts the count again. Never the no-signal / took-too-long retries (readWaiting):
+   their messages don't match. */
+const BUSY_READ = /Claude is busy|rate.?limit|overloaded|Claude API error (429|5\d\d)\b/i;
+let BUSY_WAITS = [30000, 60000, 120000];
+const busyPending = id => !!(S.busyRead.get(id) || {}).at;
+function busyLater(id, opts) {
+  const was = S.busyRead.get(id) || { n: 0 }; clearTimeout(was.t);
+  if (was.n >= BUSY_WAITS.length) { S.busyRead.set(id, { n: was.n }); return; }   // (its tries are used: Read again)
+  const ms = BUSY_WAITS[was.n], r = { n: was.n + 1, at: Date.now() + ms, opts: Object.assign({}, opts) };
+  r.t = setTimeout(() => { if (S.busyRead.get(id) !== r) return; r.at = 0; if (S.boxes.has(id)) queueRead(id, r.opts, true); }, ms);
+  S.busyRead.set(id, r);
+}
 // Two requests for one box make one read. Keep any request that also needs to read photos or the label.
 function mergeReadOpts(a, o) {
   const noteOnly = !!(a.noteOnly && o.noteOnly), noteEdit = !!(a.noteEdit && o.noteEdit);
@@ -2082,8 +2123,9 @@ const netFail = b => /No connection to the backend|took too long/.test(b.readErr
    until a read ends well). Taking too long again, it is left to the operator: Read again. */
 const SLOW = /took too long/;
 const slowErr = (b, m) => SLOW.test(m) && b.slowRetry ? 'Reading this box took too long again, so it isn’t tried again by itself (each try may be paid for). Tap Read again.' : m;
-function queueRead(id, opts) {
+function queueRead(id, opts, busy) {
   opts = opts || {};
+  if (!busy) { const r = S.busyRead.get(id); if (r) { clearTimeout(r.t); S.busyRead.delete(id); } }   // asked another way: a Claude-busy wait ends (busyLater)
   const q = S.readQ.find(j => j.id === id), run = S.readOpts.get(id);
   // Read again tapped again while that same read runs, nothing else asked since: the read after it would be the same one
   const same = !!run && !S.again.has(id) && opts.effort === 'high' && !!opts.careful && run.effort === 'high' && !!run.careful && !run.noteOnly;
@@ -2127,33 +2169,43 @@ function tickReading() {
     const d = card.querySelector('.detail'); if (d) d.classList.toggle('is-reading', S.active.has(b.id));
   }
   for (const el of document.querySelectorAll('[data-readsecs]')) put(el, secs(el.dataset.readsecs));
-  const cur = [...S.active].map(id => S.boxes.get(id)).filter(Boolean)[0], w = S.readQ.length;
+  const curs = [...S.active].map(id => S.boxes.get(id)).filter(Boolean), cur = curs[0], w = S.readQ.length;
   const pics = [...picsWait.keys()].map(id => S.boxes.get(id)).filter(Boolean)[0];
-  const txt = cur ? `Reading ${boxName(cur)}${w ? ` · ${w} waiting` : ''}…` : w ? `${w} box${w === 1 ? '' : 'es'} waiting to read…`
+  const txt = cur ? `Reading ${curs.map(boxName).join(' + ')}${w ? ` · ${w} waiting` : ''}…` : w ? `${w} box${w === 1 ? '' : 'es'} waiting to read…`
     : pics ? `Loading the photos of ${boxName(pics)} from Drive, then reading…` : '';
-  put($('#barReadTxt'), txt); put($('#barReadSecs'), cur ? secs(cur.id) : '');
+  put($('#barReadTxt'), txt); put($('#barReadSecs'), cur ? secs(cur.id) : ''); put($('#barReadEst'), cur || w ? readLeft(curs.length + w) : '');
   if ($('#barRead').hidden === !!txt) $('#barRead').hidden = !txt;
+  lateTick();                                         // ("waiting 4 min" on the cards just drawn, the bar's alerts)
+}
+/* "about 2 min left" (owner, Dec 9 2026): the boxes still to read × the average of this phone's recent reads (b.read.ms:
+   the last 8 of the past 2 hours), shown once there are 2 of them. "Read one box at a time" off: READ_MAX at once. */
+function readLeft(n) {
+  const now = Date.now(), ms = allBoxes().filter(b => b.read && b.read.ms && b.read.ms.total > 0 && now - (b.read.at || 0) < 7200000).sort((a, c) => c.read.at - a.read.at).slice(0, 8).map(b => b.read.ms.total);
+  if (!n || ms.length < 2) return '';
+  const left = n * ms.reduce((a, c) => a + c, 0) / ms.length / (S.oneRead ? 1 : Math.min(READ_MAX, n));
+  return left < 60000 ? '· under 1 min left' : `· about ${Math.round(left / 60000)} min left`;
 }
 function readProg() {
   const n = S.active.size, w = S.readQ.length;
   tickReading();
   if (!n && !w) { if (!sorting) setTimeout(() => { if (!S.active.size && !S.readQ.length) showProg(''); }, 1500); return; }
-  const cur = [...S.active].map(id => S.boxes.get(id)).filter(Boolean)[0];
+  const curs = [...S.active].map(id => S.boxes.get(id)).filter(Boolean), cur = curs[0];
   const secs = cur && S.readStart.has(cur.id) ? ` · ${Math.round((Date.now() - S.readStart.get(cur.id)) / 1000)} s` : '';
-  showProg(`Reading box #${cur ? cur.seq : ''}${secs}` + (w ? ` · ${w} waiting` : '') + '… keep shooting, this runs in the background.');
+  showProg(`Reading box ${curs.length ? curs.map(b => '#' + b.seq).join(' + ') : '#'}${secs}` + (w ? ` · ${w} waiting` : '') + '… keep shooting, this runs in the background.');
 }
 function pump() {
-  while (S.active.size < PARALLEL && S.readQ.length) {
+  while (S.active.size < readSlots() && S.readQ.length) {
     const job = S.readQ.shift();
-    S.active.add(job.id); S.readOpts.set(job.id, job.opts); S.readNote.delete(job.id); S.readStart.delete(job.id);   // (its seconds start with this read)
+    S.active.add(job.id); S.readOpts.set(job.id, job.opts); S.readNote.delete(job.id); S.readStart.delete(job.id); S.readAt.set(job.id, Date.now());   // (its seconds start with this read)
     readBox(job.id, job.opts).catch(() => false).then(again => {
-      S.active.delete(job.id); S.readOpts.delete(job.id); S.readNote.delete(job.id); S.readStart.delete(job.id);
+      S.active.delete(job.id); S.readOpts.delete(job.id); S.readNote.delete(job.id); S.readStart.delete(job.id); S.readAt.delete(job.id);
       const pb = S.boxes.get(job.id);
       let more = S.again.get(job.id); S.again.delete(job.id);
       // A note typed and cleared during a read may already be covered by the result we kept.
       if (more && more.noteEdit && pb && pb.read && !pb.readError && (pb.read.note || '') === (pb.note || '')) more = null;
       const next = again && more ? mergeReadOpts(Object.assign({}, job.opts), more) : Object.assign({}, job.opts, more || {});
       if ((again || more) && !S.readQ.some(j => j.id === job.id)) S.readQ.unshift({ id: job.id, opts: next });
+      if (pb && !S.readQ.some(j => j.id === job.id) && BUSY_READ.test(pb.readError || '')) busyLater(job.id, job.opts);   // Claude busy: it goes again by itself
       // A box in the sheet: the read it was owed is done (still owed: another one follows, its photos are loading, the
       // device isn't linked — also one unlinked since, whose access code the backend refuses: relinked — or it couldn't
       // reach the backend)
@@ -2161,7 +2213,7 @@ function pump() {
       // Send was tapped before this read: read Ready, it goes now (autoSend); read Check or Error, it waits, and that is said.
       if (S.sendAfter.has(job.id) && !S.readQ.some(j => j.id === job.id)) {
         const nb = S.boxes.get(job.id), v = nb && viewStatus(nb);
-        if (!nb || nb.sheetRow || v === 'check' || v === 'error') {
+        if (!nb || nb.sheetRow || v === 'check' || (v === 'error' && !busyPending(job.id))) {   // (Claude busy: the tap waits for its next try)
           S.sendAfter.delete(job.id);
           if (nb && !nb.sheetRow) notice(`Box #${nb.seq} needs a check before it can go in.`, true, false, { ids: [nb.id] });
         }
@@ -2308,7 +2360,7 @@ async function readBox(id, opts) {
       b.flags = [...new Set([...flags, ...extra])];
       b.badges = [...new Set((Array.isArray(res.badges) ? res.badges : []).map(caps).filter(Boolean))];
       b.read = { at: Date.now(), effort: escalated ? 'high' : first, escalated, careful, ahead: !!r.ahead, labelPhoto: parseInt(res.label_photo, 10) || null, weightPrinted: wp, unit: res.weight_unit || '', verify, ms, note: noteUsed };
-      b.readError = ''; b.ok = false; readRetries.delete(id); delete b.slowRetry;
+      b.readError = ''; b.ok = false; readRetries.delete(id); delete b.slowRetry; clearTimeout((S.busyRead.get(id) || {}).t); S.busyRead.delete(id);
       if (b.status !== 'sent') b.status = 'read';
     });
   } catch (e) {
@@ -2427,6 +2479,7 @@ function startLabelRead(pre, labels, effort, note, waiting) {
   const box = S.boxes.get(labels[0] && labels[0].box);
   const p = labelRead(pre, labels, effort, note, waiting, box && box.day);
   if (hi) pre.high = { key, p }; else { pre.labelKey = key; pre.labelP = p; }
+  p.then(lab => { p.lab = lab; camLabel(); }, () => { p.lab = null; camLabel(); });   // its answer, for QUICK CAM's label check (camLabel)
   p.catch(() => { if (pre.high.p === p) pre.high = { key: '', p: null }; if (pre.labelP === p) pre.labelKey = ''; });
   // A medium read that looks unsure (as readBox judges the label: unsure, the note as a second reading) starts its high
   // re-read at once, while the box is still shot (owner, Dec 9 2026): Finish takes it instead of asking it after the merge.
@@ -2709,7 +2762,7 @@ async function planSend(only, auto) {
     // never waits behind the next send (LABELS_OUT; at most 15 s, a print that hangs never holds the sends up).
     if (auto && LABELS_OUT.size) await Promise.race([Promise.all(LABELS_OUT), new Promise(r => setTimeout(r, 15000))]);
     if (await backendV() >= 3) {                      // v3+ backend: repeat check + write in one round trip (an early v2 ignored checkDupes)
-      const rows = rowsOf(list, retry), r = await api('append', { rows, checkDupes: true, cv: SEND_CV });
+      const rows = rowsOf(list, retry), r = await api('append', { rows, checkDupes: true, cv: SEND_CV }, appendMs());
       if (!r.dupes) return await finishSend(list, r, rows);
       const done = (await noteAnswer(r, rows)).done;    // (boxes found by their code while others are repeats)
       for (const id of done) S.sending.delete(id);
@@ -2759,6 +2812,40 @@ function takeRowFix(x, rowCells) {
 // SEND_CV: this app knows backend v11's append answers by box code (gone, twoRows, elsewhere, again with cells). Apps
 // before it (v39 sends no cv, the round-7 build sends 39) get v10's answers from v11, so it must be 40 or more.
 const SEND_CV = 40;
+/* A send that hangs (owner, Dec 9 2026): with box codes on, an append gives up after SEND_MS and counts as no answer
+   (sendFailed) — its boxes go again marked as tried (sendTry), and the backend then finds the row an earlier try wrote by
+   its code, never writing it twice — so nothing else waits behind it (other sends, the sheet check, Update). Without box
+   codes a lost answer can't be found again: no limit, as before. */
+let SEND_MS = 90000;
+const appendMs = () => idMode() ? SEND_MS : undefined;
+/* The backend busy (owner, Dec 9 2026): its lock stayed taken by other requests ("The backend is busy…", Apps Script's
+   "Lock timeout…"), and nothing was written. No fault of the box: never held for it, not counted towards the pause, and
+   it goes again by itself after BUSY_SEND_MS (twice as long each time in a row, at most 2 minutes) — a tapped one too. */
+const BACKEND_BUSY = /^The backend is busy\b|^Lock timeout\b|too many simultaneous invocations/i;
+let BUSY_SEND_MS = 10000;
+async function busySend(list, e, automatic) {
+  for (const b of list) {
+    if (HOLD_SEND.has(b.id)) {                          // a held box's send: kept, with why it isn't in yet (autoSend sends it)
+      const s = HOLD_SEND.get(b.id); HOLD_SEND.delete(b.id);
+      await patchBox(b.id, x => { const h = x.onHold; if (h && h.due !== 'release' && !x.sheetRow && h.send == null) { h.send = s; h.err = e.message; h.errAt = Date.now(); } }).catch(() => {});
+    } else if (!automatic) S.sendAfter.set(b.id, watchHits(b).join(' · '));   // a tap: it goes as that tap would have (autoSend)
+    S.sending.delete(b.id);
+  }
+  S.busySends = (S.busySends || 0) + 1;
+  const ms = Math.min(120000, BUSY_SEND_MS * 2 ** (S.busySends - 1)), secs = Math.round(ms / 1000);
+  S.busy = false; barMsg(`The backend is busy — sending again in ${secs} s…`);
+  if (!automatic) notice(`The backend is busy. ${list.length === 1 ? `Box #${list[0].seq} goes` : 'They go'} again by itself in ${secs} s.`);
+  render();
+  clearTimeout(S.busySendT); S.busySendT = setTimeout(() => { if (/^The backend is busy/.test($('#barMsg').textContent)) barMsg(''); autoSend(); }, ms);
+}
+/* Three automatic sends in a row failed (each of those boxes waits for a tap): auto-send pauses, and starts again by itself
+   after PAUSE_MS (owner, Dec 9 2026; it was until the app was reopened), or at once with the bar's Resume auto-send. */
+let PAUSE_MS = 300000;
+function pauseAuto() {
+  S.autoSendPaused = Date.now(); clearTimeout(S.pauseT); S.pauseT = setTimeout(resumeAuto, PAUSE_MS);
+  notice(`Auto-send paused after three failures. It starts again by itself in ${Math.max(1, Math.round(PAUSE_MS / 60000))} min, or tap Resume auto-send. The boxes that failed wait for you: check them, then tap Send.`, true, false, { key: 'autopause:' });
+}
+function resumeAuto() { clearTimeout(S.pauseT); if (!S.autoSendPaused) return; S.autoSendPaused = false; S.autoSendFails = 0; unnotice('autopause:'); render(); autoSend(); }
 const rowsOf = (list, retry) => list.map(b => Object.assign({ id: b.id, day: b.day, cells: cells(b).slice(0, 7) }, retry && retry.has(b.id) ? { retry: true } : {}, b.resendFresh ? { fresh: true } : {}));
 const FIELDS = ['customer', 'tracking', 'pieces', 'weight', 'shipper', 'invoice', 'contents'];   // A–G, in cells() order
 const asSent = (c, day) => cells({ row: rowFromCells(c), day }).slice(0, 7);   // A–G (sheet's or the app's) the way the app writes them
@@ -2828,6 +2915,7 @@ function autoLabel(ids) {
   }
 }
 async function sendFailed(list, e, automatic) {
+  if (e.backend && BACKEND_BUSY.test(e.message || '')) return busySend(list, e, automatic);   // nothing written: it just goes again
   // A box on hold sent by its hold that got no answer: its hold's send is kept, and the next sheet check that answers sends
   // it (sendOffline) — never a loop meanwhile; its card says why it isn't in yet. Refused: the operator decides (Send).
   for (const b of list) if (HOLD_SEND.has(b.id)) {
@@ -2858,7 +2946,7 @@ async function sendFailed(list, e, automatic) {
   const ids = list.map(b => b.id);
   S.busy = false; barMsg(''); notice(e.message, true, false, { ids, key: !automatic && !e.backend ? 'send:' + ids.join() : undefined });
   if (automatic) S.autoSendFails = (S.autoSendFails || 0) + 1;
-  if (automatic && S.autoSendFails >= 3) { S.autoSendPaused = true; notice('Auto-send paused after three failures. Reopen the app after checking the failing box.', true); }
+  if (automatic && S.autoSendFails >= 3) pauseAuto();
   render();
   if (automatic && !S.autoSendPaused) autoSend();
 }
@@ -2898,9 +2986,12 @@ let AUTO_MAX = 10;
    held (at an earlier start too) while its tracking is the one it held: a tap on Send decides. */
 function autoReady() {
   if (!S.autoSend || S.autoSendPaused) return [];
-  const t = TODAY(), days = new Set([t, dayBefore(t), S.day]);
-  return allBoxes().filter(x => days.has(x.day) && !x.imported && !x.sheetRow && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && !countHeld(x) && viewStatus(x) === 'ready')
-    .sort((a, c) => a.day.localeCompare(c.day) || a.seq - c.seq)
+  const t = TODAY(), days = new Set([t, dayBefore(t), S.day]), by = (a, c) => a.day.localeCompare(c.day) || a.seq - c.seq;
+  // In order (owner, Dec 9 2026: boxes may be read side by side, readSlots): none goes ahead of an earlier box still being
+  // read, waiting to read, or waiting to try again while Claude is busy.
+  const first = allBoxes().filter(x => days.has(x.day) && !x.imported && !x.sheetRow && x.id !== S.current && (S.active.has(x.id) || S.readQ.some(j => j.id === x.id) || busyPending(x.id))).sort(by)[0];
+  return allBoxes().filter(x => days.has(x.day) && !x.imported && !x.sheetRow && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && !countHeld(x) && viewStatus(x) === 'ready' && (!first || by(x, first) < 0))
+    .sort(by)
     .filter(x => !S.held.has(x.id) && !(x.heldTrk && x.heldTrk === alnum(x.row.tracking)) && !reasons(x).length && !watchHits(x).length);
 }
 const autoNext = () => autoReady()[0] || null;
@@ -2909,7 +3000,7 @@ async function executeSend(list, automatic, retry) {
   S.busy = true; S.plan = null; for (const b of list) S.sending.add(b.id); renderPlan(); render();
   barMsg(`Writing ${list.length} row${list.length === 1 ? '' : 's'}…`);
   try {
-    const rows = rowsOf(list, retry), r = await api('append', { rows, checkDupes: true, cv: SEND_CV });
+    const rows = rowsOf(list, retry), r = await api('append', { rows, checkDupes: true, cv: SEND_CV }, appendMs());
     if (r.dupes) {
       const done = (await noteAnswer(r, rows)).done;
       list = list.filter(b => !done.has(b.id));
@@ -3022,7 +3113,7 @@ async function noteAnswer(r, rows) {
   return { done, lostSave, checked };
 }
 async function finishSend(list, r, rows) {
-  S.autoSendFails = 0; S.autoOne = false;
+  S.autoSendFails = 0; S.autoOne = false; S.busySends = 0;
   if (r.tab) seeTab(r.tab);
   const { lostSave, checked } = await noteAnswer(r, rows), placed = (r.placed || []).filter(p => !checked.has(p.id));   // (found again on a row that holds something else now: its card asks)
   for (const b of list) S.sending.delete(b.id);
@@ -3273,7 +3364,12 @@ async function locateBox(b) { const j = await api('locate', { stamps: [b.rid], t
    if Send were tapped the moment it is Ready; its hold follows the append's answer. Release hold (two taps) goes the same
    way. An answer is applied only to the tap it belongs to (its key and kind): a newer tap is never undone by an older
    answer. Other phones see a hold at their next sheet check (each row's hold). */
-const HOLD_WHY = ['Damaged', 'Wrong count', 'Missing items', 'Opened/customs', 'Wrong label'];   // (the backend's list too)
+const PARK_WHY = 'Hard to read — office';            // Park for office (parkBox)
+const HOLD_WHY = ['Damaged', 'Wrong count', 'Missing items', 'Opened/customs', 'Wrong label', PARK_WHY];   // (the backend's list too, but PARK_WHY: sheetWhy)
+/* What a hold sends: the backend keeps only the quick reasons it knows (Code.gs HOLD_WHY_), so one it doesn't (PARK_WHY,
+   owner Dec 9 2026) goes in front of the typed text — the red row's note reads the same, with every backend. */
+const SHEET_WHY = HOLD_WHY.slice(0, 5);
+const sheetWhy = h => { const w = h.why || [], more = w.filter(x => !SHEET_WHY.includes(x)); return { why: w.filter(x => SHEET_WHY.includes(x)), text: more.length ? [more.join(', '), h.txt].filter(Boolean).join(': ') : (h.txt || '') }; };
 const holdReason = (why, txt) => (why || []).length ? why.join(', ') + (txt ? ': ' + txt : '') : (txt || '');
 const holdOk = (why, txt) => why.length > 0 || (String(txt || '').match(/[\p{L}\p{N}]/gu) || []).length >= 2;   // (the backend's NO_REASON rule)
 const sheetHold = h => ({ k: h.k, why: h.why || [], txt: h.txt || '', at: +h.at || 0, when: h.when || '', by: h.by || '', also: h.also || [], painted: h.painted ? 1 : 0 });
@@ -3347,7 +3443,7 @@ async function holdOp(id) {
     if (b.rowState === 'typed') { if (!(await claimTyped(b))) return; b = S.boxes.get(id); if (!sameTap(b, k0, mode0)) { queueHoldOp(id); return; } }   // (a typed row: attached first)
     if (!canWrite(b)) return;                             // check, copied, gone, another log, sent before codes: waits (its card says)
     const h = b.onHold;
-    body = { mode: 'hold', stamp: b.rid, tab: b.tab, row: +b.sheetRow, key: k0, tap: h.tap || h.at, expect: b.accepted, why: h.why || [], text: h.txt || '' };
+    body = Object.assign({ mode: 'hold', stamp: b.rid, tab: b.tab, row: +b.sheetRow, key: k0, tap: h.tap || h.at, expect: b.accepted }, sheetWhy(h));
   } else {
     if (!b.rid) { await patchBox(id, x => { if (sameTap(x, k0, mode0)) { delete x.onHold; x.holdAt = Date.now(); } }); return; }   // (nothing of it is in the sheet)
     if (!ownTab(b) || !['ok', 'gone'].includes(b.rowState)) return;   // (another log: no Release; check, copied: after the check)
@@ -3431,7 +3527,7 @@ async function holdFailed(id, k0, mode0, e, first) {
 }
 /* Hold box → the reason sheet's Hold box: red here at once. In the sheet: its hold goes now (or when it can). Not in the
    sheet yet: it goes in at once when it is Ready (autoSend), a watch-list name seen at this tap noted (send). */
-async function holdBox(id, why, txt) {
+async function holdBox(id, why, txt, park) {
   if (!S.boxes.get(id) || !holdOk(why, txt)) return;
   const now = Date.now();
   let flying = false, decides = false;
@@ -3451,13 +3547,23 @@ async function holdBox(id, why, txt) {
   const x = S.boxes.get(id); if (!x) return;
   if (x.sheetRow) queueHoldOp(id);
   else {
-    const go = !flying && !decides && holdSends(x);
-    notice(flying ? `Box #${x.seq} is on hold. It goes into the sheet in red with its send.`
-      : decides ? `Box #${x.seq} is on hold on this phone. It goes into the sheet in red when you send it.`
-      : go ? `Box #${x.seq} is on hold. It goes into the sheet in red now.` : `Box #${x.seq} is on hold on this phone. It goes into the sheet in red once it is ready.`);
+    const go = !flying && !decides && holdSends(x), w = `Box #${x.seq} is ${park ? 'parked for the office' : 'on hold'}`;
+    notice(flying ? `${w}. It goes into the sheet in red with its send.`
+      : decides ? `${w} on this phone. It goes into the sheet in red when you send it.`
+      : go ? `${w}. It goes into the sheet in red now.` : `${w} on this phone. It goes into the sheet in red once it is ready.`);
     autoSend();
   }
   render();
+}
+/* Park for office (owner, Dec 9 2026: "I don't want users to get stuck on a box that is hard to read"): a Check card in one
+   tap does Looks good, then Hold box with PARK_WHY, so it goes into the sheet at once in red with the reason in its note
+   (holdBox: a hold before the send) and the worker moves on. The office fixes the row; the sheet check brings the fix here
+   as for any held row. Every send check still runs (a repeat opens the repeat bar; a watch-list name on the card goes with
+   the hold, as a hold's does). Only with a backend that shows holds: a row the sheet can't turn red would look clean. */
+async function parkBox(id) {
+  const b = S.boxes.get(id); if (!b || b.sheetRow || isOnHold(b) || !holdMode() || viewStatus(b) !== 'check') return;
+  await patchBox(id, x => { x.ok = true; });
+  await holdBox(id, [PARK_WHY], '', true);
 }
 /* Release hold (its second tap). Never in the sheet (no code), or kept on this phone only (a backend that can't show
    holds yet, and the sheet never confirmed it): it ends here — a hold that landed after all shows again at a sheet check,
@@ -4467,7 +4573,7 @@ function cardHtml(b) {
   const holdChip = held ? [`<span class="chip onhold">${esc('HELD: ' + (hr.length > 54 ? hr.slice(0, 53) + '…' : hr))}</span>`] : [];
   const chips = [...holdChip, ...watch.map(w => `<span class="chip bad">${esc(w)}</span>`), stateChip(b), ...unsaved, ...noteChip, ...b.flags.map(f => `<span class="chip flag">${esc(f)}</span>`), ...(ex ? b.badges.map(x => `<span class="chip">${esc(x)}</span>`) : [])].join('');
   let h = `<article class="card${held ? ' onhold' : ''}" data-id="${esc(b.id)}"><button type="button" class="card-top" data-act="toggle" aria-expanded="${ex}">
-    <span class="no">#${b.seq}</span><span class="who"><b>${esc(row.customer || (vs === 'reading' ? 'Reading…' : 'Box ' + b.seq))}</b><span>${esc(sub)}</span></span>
+    <span class="no">#${b.seq}</span><span class="who"><b>${esc(row.customer || (vs === 'reading' ? 'Reading…' : 'Box ' + b.seq))}</b><span>${esc(sub)}</span><span class="late" data-late="${esc(b.id)}"></span></span>
     ${held ? `<span class="st-pair"><span class="st onhold">HELD</span><span class="st ${vs}">${esc(st)}</span></span>` : `<span class="st ${vs}">${esc(st)}</span>`}</button>`;
   if (chips) h += `<div class="chips">${chips}</div>`;
   if (!ex) return h + '</article>';
@@ -4475,7 +4581,7 @@ function cardHtml(b) {
   const labels = ph.filter(p => p.kind === 'label'), items = ph.filter(p => p.kind !== 'label');
   h += `<div class="detail${S.active.has(b.id) ? ' is-reading' : ''}">`;   // being read: the old contents dim until the new ones are in
   h += holdPanelHtml(b);                              // held: first, above any error or row panel
-  if (b.readError) h += `<div class="err">${esc(b.readError)}</div>`;
+  if (b.readError) h += busyPending(b.id) ? `<div class="err">Claude busy — trying again in <span data-busyleft="${esc(b.id)}"></span></div>` : `<div class="err">${esc(b.readError)}</div>`;   // (its seconds: lateTick)
   h += stateHtml(b);                                  // its row by its code: check, gone, copied, another log, sent before codes
   if (rs.length && ['check', 'dirty', 'sent'].includes(vs)) h += `<div class="reasons"><b>Check before sending</b><ul>${rs.map(r => `<li>${esc(r)}</li>`).join('')}</ul></div>`;
   h += `<div class="proof"><div class="thumbs">${labels.map(p => thumbHtml(p.id)).join('') || '<span class="muted">No label photo</span>'}</div>
@@ -4506,6 +4612,7 @@ function cardHtml(b) {
   h += `<div class="card-actions">${readingHtml(b)}${b.sendError ? `<div class="err">Automatic send failed: ${esc(b.sendError)}. This box waits; fix it and tap Send.</div>` : ''}
     ${vs === 'ready' && !S.busy && !phoneCardOn(b.id) ? '<button type="button" class="btn go card-primary" data-act="send1">Send to sheet</button>' : ''}
     ${vs === 'check' || ((vs === 'sent' || vs === 'dirty') && b.flags.some(f => /^NOT IN CONTENTS — |^NOTE CHANGED AFTER THE CONTENTS/.test(f) || PHOTO_FLAG.test(f))) ? '<button type="button" class="btn primary card-primary" data-act="ok">Looks good</button>' : ''}
+    ${vs === 'check' && !held && holdMode() ? '<button type="button" class="btn hold card-primary" data-act="park">Park for office (goes in red)</button>' : ''}
     ${vs === 'dirty' && (canWrite(b) || (idMode() && b.rowState === 'typed' && !(b.stateInfo || {}).why)) ? '<button type="button" class="btn upd card-primary" data-act="upd">Update sheet row</button>' : ''}
     <div class="card-pair"><button type="button" class="btn tape" data-act="phone-cam"${cardCamOff}>Phone camera</button><button type="button" class="btn" data-act="print" ${row.customer && !S.printing.has(b.id) ? '' : 'disabled'}>${S.printing.has(b.id) ? 'Printing…' : 'Print label'}</button></div>
     <div class="card-more"><div class="more-label">MORE</div><div class="row-actions">
@@ -4681,6 +4788,80 @@ function renderBar() {
   if (!$('#watchMsg').hidden) $('#watchMsg').textContent = keptWatch() ? 'Watch list not loaded — names checked against the last one this phone had. Boxes wait for you to tap Send'
     : 'Watch list not loaded — names can’t be checked: check them before you tap Send';
 }
+/* Stuck boxes (owner, Dec 9 2026: "I don't want users to get stuck on a box that is hard to read… or stuck waiting for a
+   box to read or send and it takes very long"). S.stuck: since when each box not in the sheet has been in the read line or
+   Error ('r': Reading, Waiting, Error) or on Check ('c', not a held one: that waits for the office) — on this phone, since
+   the app opened. A card in the read line says "waiting 4 min" once over LATE_CARD. The bar's red line names the box that
+   has waited longest of those past LATE_READ ('r') or LATE_CHECK ('c'); a tap opens it. "Needs a look: N" (the bar, and
+   QUICK CAM's top): today's boxes on Check or Error, not held or parked; a tap opens the "to check" chip. Resume
+   auto-send: while auto-send is paused (pauseAuto). Display only: nothing is sent, held or read by it. */
+let LATE_CARD = 60000, LATE_READ = 300000, LATE_CHECK = 900000;
+const minsOf = ms => `${Math.max(1, Math.floor(ms / 60000))} min`;
+function lateScan() {
+  const now = Date.now(), seen = new Set();
+  for (const b of S.boxes.values()) {
+    if (b.sheetRow || b.imported || b.id === S.current) continue;
+    const v = viewStatus(b), g = ['reading', 'queued', 'error'].includes(v) ? 'r' : v === 'check' && !isOnHold(b) ? 'c' : '';
+    if (!g) continue;
+    seen.add(b.id); const s = S.stuck.get(b.id);
+    if (!s || s.g !== g) S.stuck.set(b.id, { g, at: now });
+  }
+  for (const id of [...S.stuck.keys()]) if (!seen.has(id)) S.stuck.delete(id);
+}
+const needsLook = () => allBoxes().filter(b => b.day === TODAY() && !b.sheetRow && b.id !== S.current && !isOnHold(b) && ['check', 'error'].includes(viewStatus(b))).length;
+function lateTick() {
+  if (!S.ready) return;
+  lateScan();
+  const now = Date.now(), put = (el, t) => { if (el.textContent !== t) el.textContent = t; }, show = (el, t) => { put(el, t); if (el.hidden === !!t) el.hidden = !t; };
+  for (const el of document.querySelectorAll('[data-late]')) { const s = S.stuck.get(el.dataset.late); put(el, s && s.g === 'r' && now - s.at >= LATE_CARD ? `waiting ${minsOf(now - s.at)}` : ''); }
+  for (const el of document.querySelectorAll('[data-busyleft]')) { const r = S.busyRead.get(el.dataset.busyleft); put(el, r && r.at ? `${Math.max(0, Math.ceil((r.at - now) / 1000))} s` : 'a moment'); }
+  let worst = null, n = 0;
+  for (const [id, s] of S.stuck) { const b = S.boxes.get(id); if (!b || now - s.at < (s.g === 'r' ? LATE_READ : LATE_CHECK)) continue; n++; if (!worst || s.at < worst.s.at) worst = { b, s }; }
+  const late = $('#barLate');
+  show(late, worst ? `⚠ ${boxName(worst.b).replace(/^b/, 'B')} ${worst.s.g === 'r' ? 'waiting' : 'on Check'} ${minsOf(now - worst.s.at)}${n > 1 ? ` (+${n - 1} more)` : ''} — tap to see` : '');
+  late.dataset.id = worst ? worst.b.id : '';
+  const k = needsLook(), nt = k ? `Needs a look: ${k}` : '';
+  show($('#barNeeds'), nt); show($('#camNeeds'), nt);
+  const rs = $('#resumeBtn'), paused = !!S.autoSendPaused && S.autoSend; if (rs.hidden === paused) rs.hidden = !paused;
+  const all = !worst && !k && !paused; if ($('#barAlert').hidden !== all) $('#barAlert').hidden = all;
+}
+setInterval(lateTick, 1000);
+function openBox(b) {
+  if (S.day !== b.day) { S.day = b.day; syncDay(); }
+  statusFilter = ''; needsFromBar = false; cardSearch = ''; $('#daySearch').value = ''; S.expanded.add(b.id); loadPics(b); waitOnRead(b.id); render();
+  revealControl(`[data-id="${CSS.escape(b.id)}"] .card-top`);
+}
+function openNeeds() {                                // today's "to check" chip
+  if (S.day !== TODAY()) { S.day = TODAY(); syncDay(); }
+  statusFilter = 'check'; needsFromBar = false; cardSearch = ''; $('#daySearch').value = ''; render(); revealControl('#dayChips');
+}
+$('#barLate').addEventListener('click', () => { const b = S.boxes.get($('#barLate').dataset.id); if (b) openBox(b); });
+$('#barNeeds').addEventListener('click', openNeeds);
+$('#camNeeds').addEventListener('click', () => { $('#camClose').click(); openNeeds(); });   // (Close: the box being shot stays in progress)
+$('#resumeBtn').addEventListener('click', resumeAuto);
+/* QUICK CAM's label check (owner, Dec 9 2026): while the worker is still at the box, the read ahead's answer for its label
+   shows at the top as soon as it is in — "Label …1234 ✓" (the tracking's last 4) when it is sure, as the box's read would
+   judge it (unsure), "Label hard to read — shoot closer" when it isn't (no tracking, not in frame, the two readings differ,
+   no name). The high re-read of an unsure label that comes back sure turns it ✓; a new label photo starts it again; a
+   read that failed shows nothing. Display only: shooting never waits on it. */
+function camLabel() {
+  const el = $('#camLbl'), b = $('#cam').hidden ? null : S.boxes.get(CAM.target || S.current);
+  let t = '', k = '';
+  if (b) {
+    const labels = b.photos.map(id => S.photos.get(id)).filter(p => p && p.kind === 'label'), pre = S.pre.get(b.id), note = b.note || '';
+    if (labels.length && pre) {
+      const med = pre.labelKey === labelKeyOf(labels, 'medium', note) ? pre.labelP : null, hi = pre.high.key === labelKeyOf(labels, 'high', note) ? pre.high.p : null;
+      const got = p => p && p.lab && p.lab.res && typeof p.lab.res === 'object' ? p.lab : null;   // (answered: startLabelRead)
+      const sure = lab => !!lab && !unsure(byNoteOf({ res: lab.res, verify: verifyOf(lab.res, lab.v), flags: (Array.isArray(lab.res.flags) ? lab.res.flags : []).map(caps).filter(Boolean), hasLabel: true }, note));
+      const ok = [got(hi), got(med)].find(sure);
+      if (ok) { const a = alnum(normTrack(ok.res.tracking)).slice(-4); t = /\d/.test(a) ? `Label …${a} ✓` : 'Label ✓'; k = 'ok'; }
+      else if (got(med) || got(hi)) { t = 'Label hard to read — shoot closer'; k = 'bad'; }
+      else if ((med && !('lab' in med)) || (hi && !('lab' in hi))) t = 'Checking the label…';
+    }
+  }
+  if (el.textContent !== t) el.textContent = t;
+  el.className = 'cam-lbl' + (k ? ' ' + k : ''); if (el.hidden === !!t) el.hidden = !t;
+}
 const bottomBar = $('.bar');
 const sizeBottomBar = () => document.documentElement.style.setProperty('--bar-gap', `${Math.ceil(bottomBar.getBoundingClientRect().height)}px`);
 new ResizeObserver(sizeBottomBar).observe(bottomBar);
@@ -4812,7 +4993,7 @@ function renderLink() {
   else if (S.notLinked) $('#linkBarMsg').textContent = /LOGS/.test(S.notLinked) ? `${deviceName()} logs into a tab that was taken out of the backend’s LOGS, so nothing goes to the sheet. Photos are safe here: add the tab back, or link this device again.`
     : `${deviceName()} is no longer linked (it was unlinked, or its access code changed). Photos are safe here and go once it is linked again.`;
 }
-function render() { if (S.holdFor && !S.boxes.has(S.holdFor)) hpClose(); $('#todayChip').textContent = capsDate(TODAY()); renderLink(); renderCurrent(); renderPending(); renderList(); renderBar(); tickReading(); flagSweep(); }
+function render() { if (S.holdFor && !S.boxes.has(S.holdFor)) hpClose(); $('#todayChip').textContent = capsDate(TODAY()); renderLink(); renderCurrent(); renderPending(); renderList(); renderBar(); tickReading(); flagSweep(); camLabel(); }
 
 /* ================= events ================= */
 $('#pendSort').addEventListener('click', sortPending);
@@ -4868,6 +5049,7 @@ document.addEventListener('click', e => {
     case 'ok': patchBox(id, x => { x.ok = true; if (x.sheetRow) { handFixed(x); x.flags = x.flags.filter(f => !PHOTO_FLAG.test(f)); } })   // in the sheet: the contents stand as they are against these photos and note (photos on no line: looked at)
       .then(() => { const x = S.boxes.get(id); if (x && x.onHold && x.onHold.send != null) autoSend(); }); break;   // (held before it was sent: it goes in red now)
     case 'hold': if (!isOnHold(b)) openHoldPrompt(b); break;
+    case 'park': parkBox(id); break;                  // Looks good + Hold "Hard to read — office", in one tap
     case 'release': {                                 // two taps, 0.6 s to 4 s apart; a quicker second tap (a double tap) is ignored
       const now = Date.now(), rt = S.relTap;
       if (!rt || rt.id !== id || now > rt.until) {
@@ -5228,7 +5410,7 @@ $('#oldBtn').addEventListener('click', async () => {
 $('#setClose').addEventListener('click', () => { $('#settings').hidden = true; });
 $('#setSharp').addEventListener('change', e => { S.sharp = e.target.checked; ls.set('sharp2', S.sharp ? '1' : '0'); });
 $('#setAutoSort').addEventListener('change', e => { S.autoSort = e.target.checked; ls.set('autoSort', S.autoSort ? '1' : '0'); });
-$('#setAutoSend').addEventListener('change', e => { S.autoSend = e.target.checked; ls.set('autoSend', S.autoSend ? '1' : '0'); if (S.autoSend && S.autoSendPaused) notice('Auto-send is paused until the app is reopened.', true); else if (S.autoSend) autoSend(); });
+$('#setAutoSend').addEventListener('change', e => { S.autoSend = e.target.checked; ls.set('autoSend', S.autoSend ? '1' : '0'); if (S.autoSend && S.autoSendPaused) notice('Auto-send is paused: it starts again by itself, or tap Resume auto-send.', true); else if (S.autoSend) autoSend(); });
 $('#setHigh').addEventListener('change', e => { S.alwaysHigh = e.target.checked; ls.set('alwaysHigh', S.alwaysHigh ? '1' : '0'); });
 $('#setAutoPrint').addEventListener('change', e => { S.autoPrint = e.target.checked; ls.set('autoPrint', S.autoPrint ? '1' : '0'); });
 $('#setTotals').addEventListener('change', e => { S.noTotals = !e.target.checked; ls.set('noTotals', S.noTotals ? '1' : '0'); });
@@ -5251,7 +5433,7 @@ function flagFeature() {
   if (!S.errFlag) { FLAG.errs = FLAG.info ? [] : FLAG.errs.slice(0, 1); FLAG.shut = false; drawFlag(); }   // (turned off: the one on top stays)
 }
 // FEATURES: each one on or off, saved on this phone at once (S.askPieces …: read at the start, see S).
-const FEATS ={ askPieces: '#setAskPieces', errFlag: '#setErrFlag', printEach: '#setPrintEach', oldVersion: '#setOldVersion' };
+const FEATS ={ askPieces: '#setAskPieces', errFlag: '#setErrFlag', printEach: '#setPrintEach', oldVersion: '#setOldVersion', oneRead: '#setOneRead' };
 function featShow() {
   for (const [k, sel] of Object.entries(FEATS)) $(sel).checked = S[k];
   document.body.classList.toggle('each-off', !S.printEach); document.body.classList.toggle('old-off', !S.oldVersion);
@@ -5260,6 +5442,7 @@ function featShow() {
 for (const [k, sel] of Object.entries(FEATS)) $(sel).addEventListener('change', e => {
   S[k] = e.target.checked; ls.set(k, S[k] ? '1' : '0');
   if (k === 'askPieces') PC.ans.clear();             // (an answer still waiting for its box: not used now)
+  if (k === 'oneRead') pump();                         // (off: boxes waiting start now, up to READ_MAX)
   featShow();
 });
 featShow();
