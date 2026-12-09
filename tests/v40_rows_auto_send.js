@@ -1,15 +1,17 @@
 // Owner decision (5 Dec 2026), checked through the app (it was a grep of index.html): a box whose AUTOMATIC send fails
 // is held with its error shown on its card, its finished read kept (no "read failed", no paid re-read), so the clean
 // boxes behind it still go out; a tap on Send sends it and clears the error. After 3 automatic failures in a row,
-// auto-send pauses until the app is reopened (the setting stays on: reopening sends again).
+// auto-send pauses until the app is reopened (the setting stays on: reopening sends again). (Owner, Dec 9 2026: boxes
+// ready together go in one request; a refused batch goes again one box at a time, so the failing box is tried once in
+// the batch and once alone, then held — v40_speed_auto_batch.)
 const G = require('./lib_g4.js'), L = G.L;
 const NAME = 'v40_rows_auto_send';
 (async () => {
-  const refuse = new Set(), tried = {}, ctl = { start: 99 };
+  const refuse = new Set(), tried = {}, alone = {}, ctl = { start: 99 };
   const base = G.makeBackend4(ctl);
   const backend = async (op, body, calls) => {                    // refuses a send that holds a name in `refuse`
     if (op === 'append') {
-      for (const r of body.rows || []) tried[r.cells[0]] = (tried[r.cells[0]] || 0) + 1;
+      for (const r of body.rows || []) { tried[r.cells[0]] = (tried[r.cells[0]] || 0) + 1; if ((body.rows || []).length === 1) alone[r.cells[0]] = (alone[r.cells[0]] || 0) + 1; }
       if ((body.rows || []).some(r => refuse.has(r.cells[0]))) { ctl.refused = (ctl.refused || 0) + 1; await L.sleep(60); return { error: 'The sheet is busy (test). Try again.' }; }
     }
     return base(op, body, calls);
@@ -37,7 +39,7 @@ const NAME = 'v40_rows_auto_send';
     await G.G2.expand(t, 'a');                                   // (the error is on the open card, by its Send)
     // (SPEC-HOLD 3.1: the copy says "waits" — "held" is the hold's word now)
     if (!/Automatic send failed: The sheet is busy \(test\)\. Try again\..*This box waits; fix it and tap Send/.test(await card('a'))) fail('its card does not show the error: ' + (await card('a')).slice(0, 200));
-    if (tried['ANNA REFUSED'] !== 1) fail('the held box was sent again by itself ' + tried['ANNA REFUSED'] + ' times');
+    if (alone['ANNA REFUSED'] !== 1 || tried['ANNA REFUSED'] > 2) fail('the held box was sent again by itself: ' + JSON.stringify({ alone: alone['ANNA REFUSED'], tried: tried['ANNA REFUSED'] }));
     await t.page.waitForTimeout(1500);
     if (claudeCalls() !== c0 || (await st('a')).readAt !== a.readAt) fail('the failed send started a new (paid) read');
     // 2) a tap on Send sends it and clears the error

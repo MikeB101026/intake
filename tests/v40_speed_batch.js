@@ -1,7 +1,7 @@
 // SPEED (batched sort), checked through the app (it was a grep of index.html): photos shot one after another are sorted
-// in ONE classify request, not one per photo; reads done ahead while the worker keeps shooting are normal speed
-// (waiting: false); "Finish this box" does not wait for the sort batch's timer: the last photo's sort goes at once, and
-// its read follows that sort and is marked as the worker waiting (owner decision: fast mode only when the worker waits).
+// in ONE classify request, not one per photo; reads done ahead while the worker keeps shooting go at fast speed too
+// (waiting: true — owner, Dec 9 2026; before, normal speed); "Finish this box" does not wait for the sort batch's timer:
+// the last photo's sort goes at once, and its read follows that sort and is marked as the worker waiting.
 const { start } = require('./h.js');
 const L = require('./lib_g1.js');
 const NAME = 'v40_speed_batch';
@@ -19,7 +19,7 @@ const NAME = 'v40_speed_batch';
     const ahead = rec.slice();
     const cls = ahead.filter(r => r.kind === 'classify');
     if (cls.length !== 1 || cls[0].n !== 3) fail('3 photos shot one after another: classify requests ' + JSON.stringify(cls.map(r => r.n)));
-    if (ahead.filter(reads).some(r => r.waiting)) fail('a read done ahead while shooting was marked as the worker waiting: ' + JSON.stringify(ahead.filter(reads)));
+    if (ahead.filter(reads).some(r => !r.waiting)) fail('a read done ahead while shooting did not go at fast speed: ' + JSON.stringify(ahead.filter(reads)));
     // one more photo, then Finish at once
     await L.phonePhoto(t, 'C');
     const tFinish = Date.now() - T0;

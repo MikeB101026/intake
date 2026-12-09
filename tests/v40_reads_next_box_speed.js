@@ -1,7 +1,7 @@
-// recheck-4 #36 (owner: fast mode, 2x the price, only when the worker waits on the card): NEXT BOX in QUICK CAM, and the
-// Android app's next box, finish the box while the worker keeps shooting the next package, so its reads go at normal
-// speed (waiting: false) — before, they went as if someone waited at the card. Opening the card of a box whose read is
-// still going makes what hasn't gone out yet go at waiting speed. ("Finish this box" waiting: v40_speed_batch.)
+// recheck-4 #36: NEXT BOX in QUICK CAM, and the Android app's next box, finish the box while the worker keeps shooting
+// the next package. Owner, Dec 9 2026 (knowing it about doubles the read ahead's cost): these reads go at fast speed too
+// (waiting: true; before, normal speed). Opening the card of a box whose read is still going still puts what hasn't gone
+// out yet first (itemReadsUp). ("Finish this box": v40_speed_batch; read ahead: v40_speed_ahead_fast.)
 const { start } = require('./h.js');
 const G = require('./lib_g2.js'), L = G.L;
 const NAME = 'v40_reads_next_box_speed';
@@ -20,7 +20,7 @@ const NAME = 'v40_reads_next_box_speed';
     await t.ev(`S.autoSend = false, 1`);
     await t.page.click('#camBtn');
     await L.waitFor(t, 'CAM.stream && document.querySelector("#video").videoWidth > 0', 15000);
-    const fast = (from, label) => { const f = rec.slice(from).filter(r => r.waiting); if (f.length) fail(`${label}: read at waiting speed with the camera still open: ` + JSON.stringify(f.map(r => r.kind + ':' + r.ids.join('+')))); };
+    const fast = (from, label) => { const f = rec.slice(from).filter(r => /^(label|verify|item)$/.test(r.kind) && !r.waiting); if (f.length) fail(`${label}: read not at fast speed with the camera still open: ` + JSON.stringify(f.map(r => r.kind + ':' + r.ids.join('+')))); };
     // 1) QUICK CAM: NEXT BOX right after the last photo (its sort not sent yet; more contents photos than read slots)
     let n0 = rec.length;
     for (const s of ['L1', 'A', 'B', 'C', 'D', 'E']) await L.phonePhoto(t, s);
@@ -37,13 +37,13 @@ const NAME = 'v40_reads_next_box_speed';
     await t.ev('window.__nativeNextBox(), 1');
     await L.waitFor(t, `S.boxes.get(${JSON.stringify(id2)}).status === 'read'`, 30000); await L.waitIdle(t);
     fast(n0, 'the Android app’s next box');
-    // 3) NEXT BOX with the contents reads held (3 run, 1 waits for a slot); the camera closes and the card is opened
+    // 3) NEXT BOX with the contents reads held (5 run, 1 waits for a slot); the camera closes and the card is opened
     n0 = rec.length; hold = true;
-    for (const s of ['L3', 'H', 'I', 'A', 'B']) await L.phonePhoto(t, s);
+    for (const s of ['L3', 'H', 'I', 'A', 'B', 'C', 'D']) await L.phonePhoto(t, s);
     const id3 = await t.ev('S.current');
     await t.page.click('#newBoxBtn');
-    for (let i = 0; i < 150 && held.length < 3; i++) await L.sleep(100);
-    if (held.length < 3) throw new Error('setup: held item reads ' + held.length);
+    for (let i = 0; i < 150 && held.length < 5; i++) await L.sleep(100);
+    if (held.length < 5) throw new Error('setup: held item reads ' + held.length);
     await L.waitFor(t, `itemReadWait.length === 1`, 10000);
     fast(n0, 'NEXT BOX (3)');
     await t.page.click('#camClose');

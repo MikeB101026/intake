@@ -1102,8 +1102,9 @@ const holdMode = () => idMode() && S.hold === 1;
 function idsSeen(j, fromDay) {
   if (!j) return;
   const was = idMode(), wasHold = holdMode();
-  if (j.v != null) { S.bv = +j.v || 1; S.bvLive = true; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv)); S.ids = +j.ids === 1 ? 1 : 0; S.hold = +j.hold === 1 ? 1 : 0; }
-  else if (fromDay) { S.ids = 0; S.hold = 0; }
+  // many: printAddMany, a box's labels in one request (a ping's or a sheet check's many: 1, as hold; one without it: off)
+  if (j.v != null) { S.bv = +j.v || 1; S.bvLive = true; if (S.bv >= 3) ls.set('bv3:' + S.cfg.url, String(S.bv)); S.ids = +j.ids === 1 ? 1 : 0; S.hold = +j.hold === 1 ? 1 : 0; S.many = +j.many === 1 ? 1 : 0; }
+  else if (fromDay) { S.ids = 0; S.hold = 0; S.many = 0; }
   if (!was && idMode()) setTimeout(onIdMode, 0);
   if (!wasHold && holdMode()) setTimeout(() => retryHoldOps(true), 0);   // holds kept on the phone meanwhile go now
   if (was !== idMode() || wasHold !== holdMode()) render();
@@ -2234,20 +2235,16 @@ async function readBox(id, opts) {
   try {
     const t1 = performance.now();
     let r = null, escalated = false;
-    // The operator typed the tracking number in the note: that counts as the second reading (no high re-read for it).
-    const byNote = x => {
-      if (!x || !x.verify || x.verify.match) return x;
-      if (x.verify.sure && x.verify.second && !/\?/.test(x.verify.second)) return x;   // a clear close-up reading that disagrees is never overruled by the note
-      const rt = alnum(normTrack(x.res && x.res.tracking));
-      return rt.length >= 8 && alnum(noteUsed).includes(rt) ? Object.assign({}, x, { verify: Object.assign({}, x.verify, { match: true, by: 'note' }) }) : x;
-    };
+    const byNote = x => byNoteOf(x, noteUsed);
     // Start the label and item reads together, reusing any label read begun while shooting.
     // Every part of this read takes the note it started with (noteUsed, S.readNote: b0 is the live box, a note typed
     // meanwhile reads it again after this one), so the read after it never repeats one of its paid requests word for word.
     if (first === 'medium' && !careful) r = byNote(await readAhead(b0, labels, items, !!opts.waiting).catch(() => null));
     if (r) {
-      // Only the LABEL is re-read at high when it looks unsure; the contents stay as read.
-      if (unsure(r) && labels.length && performance.now() - T0 < READ_BUDGET_MS / 2) {
+      // Only the LABEL is re-read at high when it looks unsure; the contents stay as read. One started while the box was
+      // shot (startLabelRead) is taken (or waited for) whatever the time: it is never skipped, and never asked twice.
+      const early = (k => preOf(b0.id).high.key === k && !!preOf(b0.id).high.p)(labelKeyOf(labels, 'high', noteUsed));
+      if (unsure(r) && labels.length && (early || performance.now() - T0 < READ_BUDGET_MS / 2)) {
         const lab = await startLabelRead(preOf(b0.id), labels, 'high', noteUsed, !!opts.waiting).catch(() => null);
         if (lab && lab.res && typeof lab.res === 'object') {
           const extraFlags = (Array.isArray(lab.res.flags) ? lab.res.flags : []).map(caps).filter(Boolean);
@@ -2382,6 +2379,7 @@ S.pre = new Map();
 function preOf(boxId) { let x = S.pre.get(boxId); if (!x) { x = { labelKey: '', labelP: null, high: { key: '', p: null }, check: {}, items: new Map() }; S.pre.set(boxId, x); } return x; }
 const labelKeyOf = (labels, effort, note) => labels.map(x => x.id).join(',') + '|' + effort + '|' + (note || '');
 function labelRead(pre, labels, effort, note, waiting, day) {
+  waiting = waiting || AHEAD_FAST;
   const lb = labels.slice(0, 6), lp = lb.find(p => p.lbox) || lb[0];
   const mainP = claude({ system: SYS, prompt: LABEL_PROMPT(lb.length, capsDate(day || (S.boxes.get(labels[0] && labels[0].box) || {}).day || TODAY()), note), effort, waiting, images: lb.map(p => ({ blob: p.blob, max: SIZE.label })) });
   // The tracking check never sees the note, so a new note reuses it (a failed check is tried again next time). One per
@@ -2401,12 +2399,17 @@ function itemAhead(pre, p, waiting) {
   const job = itemRead(p, waiting); pre.items.set(p.id, job);
   job.then(r => { job.read = r; }, () => { if (pre.items.get(p.id) === job) pre.items.delete(p.id); });   // read: its answer, once in (readOnce)
 }
-let itemReadActive = 0, ITEM_READ_MS = 45000; const itemReadWait = [];   // a read stuck on bad signal gives its slot up
+// ITEM_SLOTS: contents photos read 5 at a time (owner, Dec 9 2026; was 3). A read stuck on bad signal gives its slot up;
+// one Claude answers busy fails as before (itemAhead: the box's read starts it again).
+let itemReadActive = 0, ITEM_READ_MS = 45000, ITEM_SLOTS = 5; const itemReadWait = [];
+/* The read ahead goes at fast speed too, like a read someone waits on (owner, Dec 9 2026, knowing it about doubles what
+   the read ahead costs): same model, same effort. waiting still puts a finished box's reads first (itemReadsUp). */
+const AHEAD_FAST = true;
 async function itemRead(p, waiting) {
   const me = { p, waiting };
-  if (itemReadActive >= 3 || itemReadWait.length) await new Promise(resolve => { me.go = resolve; waiting ? itemReadWait.unshift(me) : itemReadWait.push(me); });
+  if (itemReadActive >= ITEM_SLOTS || itemReadWait.length) await new Promise(resolve => { me.go = resolve; waiting ? itemReadWait.unshift(me) : itemReadWait.push(me); });
   else itemReadActive++;
-  try { return await claude({ system: SYS, prompt: ITEM_PROMPT, effort: 'low', waiting: me.waiting, timeout: ITEM_READ_MS, images: [{ blob: p.blob, max: SIZE.inside }] }); }
+  try { return await claude({ system: SYS, prompt: ITEM_PROMPT, effort: 'low', waiting: me.waiting || AHEAD_FAST, timeout: ITEM_READ_MS, images: [{ blob: p.blob, max: SIZE.inside }] }); }
   finally { const next = itemReadWait.shift(); if (next) next.go(); else itemReadActive--; }
 }
 /* The box was finished and someone waits on it: its item reads still waiting for a slot go first, at waiting speed. */
@@ -2425,6 +2428,14 @@ function startLabelRead(pre, labels, effort, note, waiting) {
   const p = labelRead(pre, labels, effort, note, waiting, box && box.day);
   if (hi) pre.high = { key, p }; else { pre.labelKey = key; pre.labelP = p; }
   p.catch(() => { if (pre.high.p === p) pre.high = { key: '', p: null }; if (pre.labelP === p) pre.labelKey = ''; });
+  // A medium read that looks unsure (as readBox judges the label: unsure, the note as a second reading) starts its high
+  // re-read at once, while the box is still shot (owner, Dec 9 2026): Finish takes it instead of asking it after the merge.
+  // Only for this box's current label photos and note (a newer label read: its own); never with "Always read at high".
+  if (!hi && box) p.then(lab => {
+    if (pre.labelP !== p || S.pre.get(box.id) !== pre || !S.boxes.has(box.id) || S.alwaysHigh || !lab || !lab.res || typeof lab.res !== 'object') return;
+    const r0 = { res: lab.res, verify: verifyOf(lab.res, lab.v), flags: (Array.isArray(lab.res.flags) ? lab.res.flags : []).map(caps).filter(Boolean), hasLabel: true };
+    if (unsure(byNoteOf(r0, note))) startLabelRead(pre, labels, 'high', note, waiting).catch(() => {});
+  }, () => {});
   return p;
 }
 function verifyOf(res, v) {
@@ -2501,6 +2512,13 @@ function loosePhotos(b0, items, contents, own) {
   return out;
 }
 const PHOTO_FLAG = /^PHOTO \d+: (NOTHING READ|LEFT OUT OF THE CONTENTS|ON NO LINE)/;
+// The operator typed the tracking number in the note: that counts as the second reading (no high re-read for it).
+function byNoteOf(x, note) {
+  if (!x || !x.verify || x.verify.match) return x;
+  if (x.verify.sure && x.verify.second && !/\?/.test(x.verify.second)) return x;   // a clear close-up reading that disagrees is never overruled by the note
+  const rt = alnum(normTrack(x.res && x.res.tracking));
+  return rt.length >= 8 && alnum(note).includes(rt) ? Object.assign({}, x, { verify: Object.assign({}, x.verify, { match: true, by: 'note' }) }) : x;
+}
 /* Worth a second, high-effort read? Only for the things that cost the most when wrong. */
 function unsure(r) {
   if (!r.hasLabel) return false;
@@ -2687,6 +2705,9 @@ async function planSend(only, auto) {
     }
     if (!list.length) { S.busy = false; barMsg(''); render(); autoSend(); return; }
     let hits, dupeInfo = null, responseTab = null;
+    // The labels of boxes that just went in (auto-print) go out before this automatic send (owner, Dec 9 2026): a label
+    // never waits behind the next send (LABELS_OUT; at most 15 s, a print that hangs never holds the sends up).
+    if (auto && LABELS_OUT.size) await Promise.race([Promise.all(LABELS_OUT), new Promise(r => setTimeout(r, 15000))]);
     if (await backendV() >= 3) {                      // v3+ backend: repeat check + write in one round trip (an early v2 ignored checkDupes)
       const rows = rowsOf(list, retry), r = await api('append', { rows, checkDupes: true, cv: SEND_CV });
       if (!r.dupes) return await finishSend(list, r, rows);
@@ -2815,6 +2836,13 @@ async function sendFailed(list, e, automatic) {
     S.sendOffline = true;
     await patchBox(b.id, x => { const h = x.onHold; if (h && h.due !== 'release' && !x.sheetRow && h.send == null) { h.send = s; h.err = e.message; h.errAt = Date.now(); } }).catch(() => {});
   }
+  // A batch of automatic boxes the backend refused: none is held for it; they go again one at a time (autoOne, until one
+  // goes in), so a box that fails on its own is held alone, as before batches (owner, Dec 9 2026).
+  if (automatic && e.backend && list.length > 1) {
+    for (const b of list) S.sending.delete(b.id);
+    S.busy = false; S.autoOne = true; barMsg(''); render(); autoSend();
+    return;
+  }
   // No answer from the backend (no signal, a dropped connection): no fault of the box. It isn't held, shows no error and
   // doesn't count towards the pause; it goes again when the phone is back online or the next sheet check gets an answer.
   if (automatic && !e.backend) {
@@ -2834,7 +2862,8 @@ async function sendFailed(list, e, automatic) {
   render();
   if (automatic && !S.autoSendPaused) autoSend();
 }
-/* Item 7: a box that read clean (no warnings at all) goes to the sheet on its own, one at a time — today's and
+/* Item 7: a box that read clean (no warnings at all) goes to the sheet on its own, in order (those ready together in one
+   request: owner, Dec 9 2026) — today's and
    yesterday's whatever day is on screen (one finished after midnight, or whose send failed in the evening, goes with its
    own date), plus the day on screen. */
 const dayBefore = k => { const [y, m, d] = k.split('-').map(Number); return dayKeyOf(new Date(y, m - 1, d - 1, 12)); };
@@ -2858,19 +2887,23 @@ function autoSend() {
     if (w && w !== seen) { HOLD_SEND.delete(x.id); notice(`Box #${x.seq}: ${w} — check it, then tap Send.`, true, false, { ids: [x.id] }); continue; }
     planSend([x]); return;
   }
-  const b = autoNext(); if (!b) return;
+  const go = autoReady(); if (!go.length) return;
   if (!Array.isArray(S.watch)) { if (S.watchFailed) watchWait(); return; }   // (still on its way: it sends when it loads)
-  planSend([b], true);
+  // Every box ready and waiting goes in ONE request, in order (owner, Dec 9 2026), up to AUTO_MAX of one day; after a
+  // batch the backend refused, one at a time until one goes in (autoOne, sendFailed), so only a box that fails is held.
+  planSend(S.autoOne ? go.slice(0, 1) : go.filter(x => x.day === go[0].day).slice(0, AUTO_MAX), true);
 }
-/* The box auto-send sends next, if any. Watch-list names wait for the operator, and so does a box the repeat check held
-   (at an earlier start too) while its tracking is the one it held: a tap on Send decides. */
-function autoNext() {
-  if (!S.autoSend || S.autoSendPaused) return null;
+let AUTO_MAX = 10;
+/* The boxes auto-send sends next, in order. Watch-list names wait for the operator, and so does a box the repeat check
+   held (at an earlier start too) while its tracking is the one it held: a tap on Send decides. */
+function autoReady() {
+  if (!S.autoSend || S.autoSendPaused) return [];
   const t = TODAY(), days = new Set([t, dayBefore(t), S.day]);
   return allBoxes().filter(x => days.has(x.day) && !x.imported && !x.sheetRow && x.id !== S.current && !camOn(x.id) && !hasPendingEdit(x.id) && !countHeld(x) && viewStatus(x) === 'ready')
     .sort((a, c) => a.day.localeCompare(c.day) || a.seq - c.seq)
-    .find(x => !S.held.has(x.id) && !(x.heldTrk && x.heldTrk === alnum(x.row.tracking)) && !reasons(x).length && !watchHits(x).length) || null;
+    .filter(x => !S.held.has(x.id) && !(x.heldTrk && x.heldTrk === alnum(x.row.tracking)) && !reasons(x).length && !watchHits(x).length);
 }
+const autoNext = () => autoReady()[0] || null;
 async function executeSend(list, automatic, retry) {
   if (!list.length) return;
   S.busy = true; S.plan = null; for (const b of list) S.sending.add(b.id); renderPlan(); render();
@@ -2989,7 +3022,7 @@ async function noteAnswer(r, rows) {
   return { done, lostSave, checked };
 }
 async function finishSend(list, r, rows) {
-  S.autoSendFails = 0;
+  S.autoSendFails = 0; S.autoOne = false;
   if (r.tab) seeTab(r.tab);
   const { lostSave, checked } = await noteAnswer(r, rows), placed = (r.placed || []).filter(p => !checked.has(p.id));   // (found again on a row that holds something else now: its card asks)
   for (const b of list) S.sending.delete(b.id);
@@ -3122,6 +3155,7 @@ async function linkPhotos(b) {
       const lab = p.kind === 'label', label = lab ? `LABEL ${++nl}` : `INSIDE ${++ni}`;
       return toApiB64(p.blob, lab ? SIZE.label : SIZE.inside).then(b64 => ({ label, photoId: p.id, name: photoFileName(b.id, p.id), b64 }));
     }));
+    await sendGap();                                    // (the box as it is after it: below)
     const current = S.boxes.get(b.id);
     if (!current || current.rid !== rid || !canWrite(current)) return;
     const photos = prepared.filter(p => current.photos.includes(p.photoId));
@@ -3176,6 +3210,9 @@ async function linkPhotos(b) {
     cantOpen();
   } finally { S.linking = null; }
 }
+/* A photo save waits while a send is on its way, then goes (owner, Dec 9 2026): both take the backend's lock, and the rows
+   go into the sheet first. At most a minute: a send that hangs never holds the photos up for good. */
+async function sendGap() { for (const t0 = Date.now(); S.busy && S.sending.size && Date.now() - t0 < 60000;) await new Promise(r => setTimeout(r, 150)); }
 const MOVED_ONCE = new Set();                          // boxes whose last save was answered MOVED once (it goes once more)
 const movedText = (b, row) => `A row was inserted or deleted in the sheet at the moment box #${b.seq} was written (row ${row}). Check rows ${Math.max(2, row - 1)}–${row + 1} (File → Version history).`;
 /* A write by code refused by the backend: nothing was written. The box's state says why, and nothing goes again by
@@ -3527,6 +3564,7 @@ function printJobs(b, n, numbered, from = 1, to = n, each = 1) {
 /* A set where some labels didn't go (no signal, a busy backend): the labels already queued are noted per box, so tapping
    the same print again sends only the ones that didn't go — never the whole set a second time. */
 const PRINT_LEFT = new Map();
+const LABELS_OUT = new Set();                    // automatic prints whose requests aren't all on their way yet (planSend waits)
 const printKey = (name, n, numbered, from, to, each) => [name, n, !!(numbered && n > 1), from, to, numbered && n > 1 ? each : 1].join('|');   // one print's settings
 const pieceList = js => { const ns = js.map(x => parseInt(x.piece, 10)).sort((a, c) => a - c), out = [];
   for (const x of ns) { const last = out[out.length - 1]; if (last && x === last[1] + 1) last[1] = x; else out.push([x, x]); }
@@ -3551,13 +3589,15 @@ async function printLabel(b, auto, n, numbered, from, to, each) {
   each = numbered && n > 1 ? Math.min(PRINT_EACH, Math.max(1, parseInt(each, 10) || 1)) : 1;
   if (!name || S.printing.has(b.id)) return;
   S.printing.add(b.id); render();
+  let out = null; const outP = auto ? new Promise(r => { out = r; }) : null;   // an automatic print: its requests are all out (LABELS_OUT)
+  if (outP) LABELS_OUT.add(outP);
   const key = printKey(name, n, numbered, from, to, each), left = PRINT_LEFT.get(b.id);
   const all = printJobs(b, n, numbered, from, to, each), again = !!left && left.key === key && Date.now() - left.at < 6 * 3600000;
   const jobs = again ? left.jobs : all, went = [];
   let prog = null;                                      // its "Sending labels…" line
   PRINT_LEFT.delete(b.id);
   try {
-    let j = null, k = 0, next = 0, stop = null, dropped = false;
+    let j = null, k = 0, next = 0, stop = null, dropped = false, many = S.many === 1 && jobs.length > 1;
     if (again && !auto) prog = notice(`Sending the ${labelsIn(jobs)} label${jobs.length === 1 && jobs[0].copies === 1 ? '' : 's'} that didn’t go before…`, false, false);
     /* 4 at a time (one by one took ~1.5 s per label); the laptop helper puts them back in order and prints
        the whole set as one job. The first failure stops the others from taking more, and the print counts as done only
@@ -3566,7 +3606,9 @@ async function printLabel(b, auto, n, numbered, from, to, each) {
       while (next < jobs.length && !stop) {
         const job = jobs[next++];
         try {
-          const r = await api('printAdd', { name, piece: job.piece, copies: job.copies });
+          const q = api('printAdd', { name, piece: job.piece, copies: job.copies });
+          if (next >= jobs.length && out) out();                 // (the last one is on its way)
+          const r = await q;
           if (r.error || !r.ok) throw new Error(r.error || 'The backend didn’t take the label.');
           j = r; went.push(job);
           if (r.printerOnline) printerOff();                     // running: its "isn’t running" goes
@@ -3575,7 +3617,22 @@ async function printLabel(b, auto, n, numbered, from, to, each) {
         } catch (e) { stop = stop || e; }
       }
     };
-    await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, worker));
+    /* A backend with printAddMany (many: 1 in its ping or sheet check): all of them in ONE request, all or none — an error queued none, so
+       they are all "not sent" (owner, Dec 9 2026). One that doesn't know it ("Unknown request.": rolled back) gets them
+       one by one as before, now and from then on. */
+    if (many) {
+      if (jobs.length > 3 && !auto) prog = notice(`Sending ${each > 1 ? labelsIn(jobs) : jobs.length} labels to the printer…`, false, false);
+      const q = api('printAddMany', { name, jobs: jobs.map(x => ({ piece: x.piece, copies: x.copies })) });
+      if (out) out();
+      try {
+        const r = await q;
+        if (r.error || !r.ok) throw new Error(r.error || 'The backend didn’t take the labels.');
+        j = r; went.push(...jobs);
+        if (r.printerOnline) printerOff();
+        if (r.waiting > (r.max || 100)) dropped = true;
+      } catch (e) { if (e.backend && /^Unknown request\./.test(e.message)) { S.many = 0; many = false; } else stop = e; }
+    }
+    if (!many) await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, worker));
     if (stop) {
       const miss = jobs.filter(x => !went.includes(x));
       if (went.length || again) PRINT_LEFT.set(b.id, { key, jobs: miss, at: Date.now(), n, numbered: !!(numbered && n > 1), from, to, each, pcs });   // (the print pop-up opens as this print)
@@ -3597,7 +3654,7 @@ async function printLabel(b, auto, n, numbered, from, to, each) {
       notice(`Only some labels for ${name} went to the printer (${num ? pieceList(e.went) + ' of ' + n + (each > 1 ? `, ${each} of each` : '') : cnt(e.went) + ' of ' + cnt(jobs)}). ${num ? 'Not sent: ' + pieceList(e.miss) : cnt(e.miss) + ' not sent'} — ${why} Tap the same Print again to send only ${cnt(e.miss) === 1 ? 'that one' : 'those'}.`, true, !auto, { key: b.id + ':print', quiet: auto });
     } else if (/Unknown request/.test(e.message)) notice(why, true, !auto, { key: 'printer:v5', quiet: auto });   // (goes with the printer's: an answer)
     else notice(`Label${labelsIn(jobs) === 1 ? '' : 's'} for ${name} didn’t go to the printer: ${why}`, true, !auto, { key: b.id + ':print', quiet: auto });
-  } finally { if (prog && FLAG.info === prog) notice(null); S.printing.delete(b.id); render(); }
+  } finally { if (out) out(); if (outP) LABELS_OUT.delete(outP); if (prog && FLAG.info === prog) notice(null); S.printing.delete(b.id); render(); }
 }
 /* ================= same boxes on every device ==========   The sheet has every box from every device. Each device turns the day's rows it doesn't have into real
    boxes (same card, same edits, same Update sheet row), and takes over edits made elsewhere unless it has
