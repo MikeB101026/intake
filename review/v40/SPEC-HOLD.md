@@ -1594,3 +1594,32 @@ From the round-2 review (sheet and flows lenses). Each has a test that fails wit
 - **3.8 / 4.5 delete confirm on a GONE held card:** it said "Its row stays in the sheet… While its row is held, its card
   comes back." A gone row is listed by no sheet check, so the card never came back and no phone could release the
   hold. Now it says to release it first and that no phone can after. Test: A9.
+
+## 14. Fixes, round 3 (9 Dec 2026)
+
+From the round-3 review (Dec 7), built on TEST at the owner's word ("fix the 6 rare Hold bugs now, on TEST", Michael,
+9 Dec 2026). Each has a test that fails on e868ced and passes after.
+
+- **2.8 Attach / "Mark as sent" onto a red row with the box's old HELD note** (backend). The office copied a held row
+  elsewhere and deleted it, or cleared it as a whole and typed the delivery back: the box was GONE and the claim put it
+  on that row, but `endNoRow_` only cleaned an *empty* row, so the row kept the red; the phone's new hold saved red as
+  its "original" colors, and its Release left the row red for good. Now `claim` attach passes its row to `noRowEnd_`
+  (`to`): a row with no code whose note holds this hold's own block is the hold's row — its colors come back (and a
+  RELEASED line) before the code goes on. Needs the new Code.gs deployed. Tests: `v40_hold_backend_attach_red` (A, B),
+  `v40_hold_app_attach_red`.
+- **3.7 A held box that moves to a new box code** (app). Attach to another phone's row, or the repeat bar's "another
+  phone's box — mark as that box" (`bindForeign`: no claim), and a phone linked again as a device (its codes change:
+  box id + device) attaching or sending a GONE held box as a new row: no request carried the old code, so its hold
+  never ended — the old row stayed red, its `HOLD_` property stayed. Now `holdToRow` notes the old code (`oldHold`,
+  from `holdFrom` before the box takes its row) and `holdOp` first ends it by a release of that code (works on the live
+  v11); a newer hold of it on another phone ends too; no answer: both go again. The backend's claim also ends a hold of
+  another code of the same box id that is on no row. Tests: `v40_hold_app_new_code` (#1–#6), `v40_hold_backend_attach_red` (C).
+- **4.5 delete confirm on a re-keyed GONE card:** it said "tap Release hold first… no phone can release it… stays red",
+  but the backend had already ended its old row's hold. Now: "Its hold is only on this phone and ends with it." Test:
+  `v40_hold_app_rekey_delete`.
+- **3.3 Hold box on a box the operator decides about after a restart:** `holdBox` looked only at `S.held` and the open
+  repeat bar, not the box's own `heldTrk` (a repeat auto-send left) or `mayBeIn`, so the hold got a send of its own and
+  the notice said "…once it is ready" for a box that never goes by itself. Now both count: no send, "…when you send it".
+  Test: `v40_hold_app_decides`.
+- **Left as it is:** a phone linked again whose Attach answer got lost does not find the box's new row by itself (the
+  sheet check looks a box up by its old code); a second Attach finds it ("again"). Not a hold matter.

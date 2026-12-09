@@ -878,7 +878,9 @@ function claim_(req, who) {
     own.forEach(r => { const v = idAt_(sh, r); if (v && idPart_(v) === boxId) sh.getRange(r, col).setValue(''); });   // its old code on an emptied row
     if (own.length) codesCheck_(sh, tab, ids, own, x => idPart_(x) === boxId, a => !rowsOfBox_(a, boxId).length);   // (read back: MOVED)
     own.forEach(r => lift_(sh, tab, ids[r - 2], r, who, 'attached to row ' + R));   // (held: the red comes off with the code)
-    endNoRow_(sh, tab, s, who);                         // its code held while it had no row: that hold ends here
+    // its code held while it had no row (or another code of this box: its phone linked again since) ends here; row R may
+    // be that hold's own row, moved or typed back by hand (its HELD block, no code): its colors come back first
+    Object.keys(holds_(tab)).filter(x => x === s || (idPart_(x) === boxId && !rowsWith_(ids, x).length)).forEach(x => endNoRow_(sh, tab, x, who, R));
     sh.getRange(R, col).setValue(s);
     SpreadsheetApp.flush();
     if (!exact_(cellsAt(R), exp) || idAt_(sh, R) !== s) {
@@ -1010,12 +1012,14 @@ function restore_(sh, R, rec) {
  *  is never touched; two or more such empty rows can't be told apart: nothing is written and the first is said (redLeft),
  *  as is an empty row with no code all in the hold red at rec.row that can't be shown to be its own. Never a row with a
  *  code (another box's row moved up there, held or not) nor one holding a delivery (the office's own red): recoloring it
- *  would take the red off something else. The hold ends. memo {ids, notes}: reads shared by the caller (pruneHolds_). */
-function noRowEnd_(sh, tab, stamp, rec, by, memo) {
+ *  would take the red off something else. The hold ends. memo {ids, notes}: reads shared by the caller (pruneHolds_).
+ *  to: the row the box is attached to now (claim), first: with no code and this hold's own block, it is the hold's row. */
+function noRowEnd_(sh, tab, stamp, rec, by, memo, to) {
   const out = {}, now = nowText_(), r = +rec.row, n = idCol_() - 1, m = memo || {};
   const isEmpty = row => empty_(sh.getRange(row, 1, 1, 8).getDisplayValues()[0], tab);
   let at = 0, red = 0;
-  if (r >= 2 && r <= sh.getMaxRows() && !idAt_(sh, r)) {
+  if (to >= 2 && !idAt_(sh, to) && ownNote_(sh.getRange(to, 1).getNote(), rec)) at = to;
+  else if (r >= 2 && r <= sh.getMaxRows() && !idAt_(sh, r)) {
     if (ownNote_(sh.getRange(r, 1).getNote(), rec)) at = r;
     else if (isEmpty(r) && sh.getRange(r, 1, 1, n).getBackgrounds()[0].every(c => String(c).toLowerCase() === rec.c)) red = r;
   }
@@ -1034,11 +1038,11 @@ function noRowEnd_(sh, tab, stamp, rec, by, memo) {
   done_(stamp, tab, rec, now, by);
   return out;
 }
-/** appendRows_ and claim, before a code goes onto a row: that code's hold, if any (it has no row by then), ends. */
-function endNoRow_(sh, tab, stamp, who) {
+/** appendRows_ and claim, before a code goes onto a row: that code's hold, if any (it has no row by then), ends. to: claim's row. */
+function endNoRow_(sh, tab, stamp, who, to) {
   if (!stamp || !holds_(tab)[stamp]) return;
   const rec = readHold_(stamp, tab);
-  if (rec) noRowEnd_(sh, tab, stamp, rec, holdBy_(who));
+  if (rec) noRowEnd_(sh, tab, stamp, rec, holdBy_(who), null, to);
 }
 /** An op took code stamp off row R (its read-back confirmed it): a hold of that code ends there, for every app build. */
 function lift_(sh, tab, stamp, R, who, why) {
