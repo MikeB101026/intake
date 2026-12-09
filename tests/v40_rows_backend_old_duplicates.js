@@ -14,7 +14,8 @@ try {
   const r = be.call({ op: 'dupes', trackings: [olderMain, olderMarc, olderMain] });
   if (r.hits[olderMain] !== 2001 || r.info[olderMain].tab !== 'MAIN LOG (MBS)') fail('old main row was missed: ' + JSON.stringify(r));
   if (r.hits[olderMarc] !== 2001 || r.info[olderMarc].tab !== 'MARC') fail('old MARC row was missed: ' + JSON.stringify(r));
-  const rangeReads = sh => sh.reads.filter(([row, n]) => row === 2 && n === 5001).length;
+  // (9 DEC 2026: the column is read together with the search for the log's end, B2 to a little past it: still one read)
+  const rangeReads = sh => sh.reads.filter(([row, n]) => row === 2 && n >= 5001).length;
   if (rangeReads(be.sh) !== 1 || rangeReads(marc) !== 1) fail('tracking column was not read once per log: ' + JSON.stringify({ main: be.sh.reads, marc: marc.reads }));
 } catch (e) { fail('exception ' + (e.stack || e.message)); }
 G6.report(NAME, ok, why);
