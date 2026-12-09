@@ -820,7 +820,7 @@ const READY = new Promise(r => { resolveReady = r; });
 // Settings → FEATURES (owner, Dec 8 2026: "have all of them be able to be enabled or disabled"): on unless turned off, per phone.
 Object.assign(S, { askPieces: ls.get('askPieces') !== '0', errFlag: ls.get('errFlag') !== '0', printEach: ls.get('printEach') !== '0', oldVersion: ls.get('oldVersion') !== '0', oneRead: ls.get('oneRead') !== '0' });
 // Show step timings (owner, Dec 9 2026): on in the TEST build, off in the live app, until changed here (the timings are kept either way)
-S.showTimes = ls.get('showTimes') == null ? APP_ID !== 'intake' : ls.get('showTimes') !== '0';
+S.showTimes = ls.get('showTimes') !== '0';   // on in the live app too (owner, Dec 9 2026: "use live to keep track")
 const photoUrl = id => {
   if (S.urls.has(id)) return S.urls.get(id);
   const p = S.photos.get(id);

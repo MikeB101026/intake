@@ -1,7 +1,7 @@
 // TIMING PANEL (owner, Dec 9 2026: "measure on real phones"): each box keeps when each step started and ended on the phone
 // (photos saved, sort, label read, tracking check, inside reads, merge, Finish, Ready, the send and how many boxes it
 // carried, the photo save), with each request's round trip and the backend's own time when it says it (backend v11 with
-// step times: Code.gs here). Settings → FEATURES "Show step timings" (off in the live app, on in the TEST build) puts a
+// step times: Code.gs here). Settings → FEATURES "Show step timings" (on in both apps: owner, Dec 9 2026) puts a
 // Timings button under MORE on each card; it opens a plain list in seconds, and Copy timings gives a compact text of the
 // last 20 boxes. Kept on the phone (a reload keeps it), never sent. Fits 360 px, light and dark.
 const { start } = require('./h.js');
@@ -15,7 +15,7 @@ const NAME = 'v40_timing_panel';
   try {
     await t.page.waitForTimeout(500);
     if (await t.ev('!!document.querySelector("#setShowTimes")') !== true) throw new Error('no Settings line “Show step timings”');
-    if (await t.ev('S.showTimes') !== false) fail('Show step timings is on by default in the live app');
+    if (await t.ev('S.showTimes') !== true) fail('Show step timings is not on by default in the live app');
     await t.ev('S.autoSend = true, 1');
     for (const s of ['L1', 'A', 'B']) await L.phonePhoto(t, s);
     await L.waitFor(t, '!S.sortP.size', 15000);
@@ -25,8 +25,11 @@ const NAME = 'v40_timing_panel';
     await L.waitFor(t, '!LINK.running && !LINK.q.length', 30000);
     const id = await t.ev('allBoxes()[0].id'), card = `[data-id="${id}"]`;
     await t.page.click(`${card} [data-act="toggle"]`);
+    await t.ev('document.querySelector("#setShowTimes").click(), 1');   // off
+    if (await t.ev('S.showTimes') !== false || await t.ev('localStorage.getItem("showTimes")') !== '0') fail('the setting did not turn off and stay');
+    await t.page.waitForTimeout(300);
     if (await t.page.$(`${card} [data-act="timings"]`)) fail('a Timings button with the setting off');
-    await t.ev('document.querySelector("#setShowTimes").click(), 1');
+    await t.ev('document.querySelector("#setShowTimes").click(), 1');   // on again
     if (await t.ev('S.showTimes') !== true || await t.ev('localStorage.getItem("showTimes")') !== '1') fail('the setting did not turn on and stay');
     await t.page.waitForSelector(`${card} [data-act="timings"]`, { timeout: 5000 });
     await t.page.click(`${card} [data-act="timings"]`);

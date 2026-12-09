@@ -108,6 +108,7 @@ function doPost(e) {
   reqReset_();                                           // (read again for each request: setup() may have run meanwhile)
   try {
     const req = JSON.parse(e.postData.contents);
+    T_.op = String(req.op || '').slice(0, 20); T_.n = Array.isArray(req.rows) ? req.rows.length : Array.isArray(req.jobs) ? req.jobs.length : 0;
     const token = PROPS.getProperty('INTAKE_TOKEN');
     if (!token) return out({ error: 'INTAKE_TOKEN is not set in the script’s Script properties.' });
     // Linking a new device needs no access code: it only gets one after a linked device types its number.
@@ -160,6 +161,9 @@ function timed_(o) {
   if (!T_ || !o || typeof o !== 'object' || Array.isArray(o)) return o;
   const x = Object.assign({}, o, { ms: Date.now() - T_.t0 });
   if (Object.keys(T_.t).length) x.t = Object.assign({}, T_.t, { rest: Date.now() - T_.last }, o.t || {});   // rest: after the last mark
+  // The same step times go into the script's run log (Executions → a run's log), so they can be read there without a phone
+  // (owner, Dec 9 2026: "use live to keep track"). Times and request kinds only: no names, numbers or codes.
+  try { console.log('STEPS ' + JSON.stringify({ op: T_.op || '', n: T_.n || 0, ms: x.ms, t: x.t || {}, calls: T_.calls.map(c => [c.speed, c.code, c.ms]), err: o.error ? String(o.error).slice(0, 80) : undefined })); } catch (e) {}
   return x;
 }
 
