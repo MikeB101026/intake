@@ -18,7 +18,7 @@ const NAME = 'v40_hold_app_after_send';
     const R = r.holdboxa, a0 = await I.st(T.t, 'holdboxa');
     if (!R || !a0.rid) throw new Error('setup: send ' + JSON.stringify(r));
     await H.openCard(T, 'holdboxa');
-    const more = (await H.app(T.t, 'holdboxa')).card.more;
+    const more = (await H.app(T.t, 'holdboxa')).card.more.filter(x => x !== 'Timings');   // (Show step timings: its own switch)
     if (JSON.stringify(more) !== JSON.stringify(['Read again', 'No (TOTAL)', '+ Camera', 'Print 1/N…', 'Hold box'])) fail('MORE: ' + JSON.stringify(more));
     // the reason sheet
     await T.t.page.click('[data-id="holdboxa"] .card-more [data-act="hold"]', { timeout: 5000 }).catch(() => { throw new Error('no Hold box button in MORE'); });
