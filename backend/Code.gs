@@ -161,11 +161,19 @@ function timed_(o) {
   if (!T_ || !o || typeof o !== 'object' || Array.isArray(o)) return o;
   const x = Object.assign({}, o, { ms: Date.now() - T_.t0 });
   if (Object.keys(T_.t).length) x.t = Object.assign({}, T_.t, { rest: Date.now() - T_.last }, o.t || {});   // rest: after the last mark
-  // The same step times go into the script's run log (Executions → a run's log), so they can be read there without a phone
-  // (owner, Dec 9 2026: "use live to keep track"). Times and request kinds only: no names, numbers or codes.
-  try { console.log('STEPS ' + JSON.stringify({ op: T_.op || '', n: T_.n || 0, ms: x.ms, t: x.t || {}, calls: T_.calls.map(c => [c.speed, c.code, c.ms]), err: o.error ? String(o.error).slice(0, 80) : undefined })); } catch (e) {}
+  // The same step times are kept for 6 hours (the last STEPS_KEEP requests, the printer's waits left out), so they can be read
+  // without a phone: run showSteps() from the editor (owner, Dec 9 2026: "use live to keep track"). Times and request kinds
+  // only: no names, numbers or codes. A lost write when two requests end at once only drops a sample.
+  if (T_.op && !/^print(Wait|Peek|Take|Done)$/.test(T_.op)) try {
+    const c = cache_(); let a = []; try { a = JSON.parse(c.get('STEPS') || '[]'); } catch (e) {}
+    a.push({ at: new Date().toISOString().slice(11, 19), op: T_.op, n: T_.n || 0, ms: x.ms, t: x.t || {}, calls: T_.calls.map(k => [k.speed, k.code, k.ms]), err: o.error ? String(o.error).slice(0, 80) : undefined });
+    c.put('STEPS', JSON.stringify(a.slice(-STEPS_KEEP)), 21600);
+  } catch (e) {}
   return x;
 }
+const STEPS_KEEP = 150;
+/** Run from the editor (select showSteps → Run): the kept step times, newest last, one line each (UTC times). */
+function showSteps() { JSON.parse(cache_().get('STEPS') || '[]').forEach(s => Logger.log(JSON.stringify(s))); }
 
 /* ---------------- Access codes and linked devices ---------------- */
 const PAIR_TTL = 300;                 // a link number lives 5 minutes
