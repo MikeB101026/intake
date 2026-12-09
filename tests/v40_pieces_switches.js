@@ -1,6 +1,7 @@
 // Owner, Dec 8 2026: "HAVE ALL OF THE BE ABLE TO BE ENABLED OR DISABLED." Settings → FEATURES: four switches, on on a new
 // phone, saved on the phone at once and kept across a reload (also when the app is opened again).
-//  - "Ask for the piece count on each new box": on, QUICK CAM asks; off, it opens the camera at once.
+//  - "Ask for the piece count on each new box": on, QUICK CAM asks, and its camera has PIECES − N + in the top bar;
+//    off, it opens the camera at once, with no PIECES.
 //  - "Error flag (red messages stay at the top, as a list)": on, red messages are kept as a list in the sticky header with
 //    its head strip; off, as before the flag: one message under the header (not in it), a new one takes its place, Dismiss
 //    leaves none, an answer to a tap sits over the bottom bar.
@@ -31,11 +32,15 @@ const SW = { askPieces: ['#setAskPieces', 'Ask for the piece count on each new b
   const back = async () => { await page.click('#setBack'); await L.waitFor(t, 'document.querySelector("#settings").hidden', 5000); };
   const flip = async (k, on) => { await settings(); const cb = page.locator(SW[k][0]); if (on) await cb.check(); else await cb.uncheck(); await back(); };
   const reload = async () => { await page.reload({ waitUntil: 'load' }); await page.waitForFunction(() => typeof window.__ev === 'function'); await L.waitFor(t, 'S.ready', 15000); await page.waitForTimeout(300); };
-  const quickCam = async () => {                                // → 'asked' | 'camera'; the camera is closed again
+  const quickCam = async go => {                                // → 'asked' (go: 'asked, PIECES') | 'camera' | 'camera, PIECES'; the camera is closed again
     await page.click('#camBtn'); await page.waitForTimeout(400);
-    if (await vis('#pcPrompt')) { await page.click('#pcCancel'); await page.waitForTimeout(200); if (await vis('#cam')) fail('Cancel on the QUICK CAM piece count opened the camera'); return 'asked'; }   // (a real Cancel: nothing opens)
-    const cam = await vis('#cam'); if (cam) { await page.click('#camClose'); await L.waitFor(t, 'document.querySelector("#cam").hidden', 10000); }
-    return cam ? 'camera' : 'nothing';
+    let how = '';
+    if (await vis('#pcPrompt')) {
+      if (!go) { await page.click('#pcCancel'); await page.waitForTimeout(200); if (await vis('#cam')) fail('Cancel on the QUICK CAM piece count opened the camera'); return 'asked'; }   // (a real Cancel: nothing opens)
+      await page.click('#pcGo'); await L.waitFor(t, '!document.querySelector("#cam").hidden', 5000); how = 'asked, ';
+    }
+    const cam = await vis('#cam'), pcs = cam && await vis('#camPcs'); if (cam) { await page.click('#camClose'); await L.waitFor(t, 'document.querySelector("#cam").hidden', 10000); }
+    return how + (cam ? 'camera' + (pcs ? ', PIECES' : '') : 'nothing');
   };
   const flag = () => t.ev(`JSON.stringify({ inTop: !!document.querySelector('.top #flag'), shown: !document.querySelector('#flag').hidden, notice: document.querySelector('#notice').hidden ? '' : document.querySelector('#notice').firstChild.textContent,
     head: (e => e.getClientRects().length > 0)(document.querySelector('#flagHead')), rows: [...document.querySelectorAll('#flagOld .flag-row')].filter(e => e.getClientRects().length).length,
@@ -140,6 +145,8 @@ const SW = { askPieces: ['#setAskPieces', 'Ask for the piece count on each new b
     s = await state();
     if (JSON.stringify(s.s) !== '[true,true,true,true]' || JSON.stringify(s.c) !== '[true,true,true,true]' || JSON.stringify(s.ls) !== '["1","1","1","1"]') fail('on again after a reload: ' + JSON.stringify(s));
     if (await quickCam() !== 'asked') fail('ask on again: QUICK CAM did not ask');
+    const qc = await quickCam(true);
+    if (qc !== 'asked, camera, PIECES') fail('ask on again, OK: ' + qc + ' (want the camera with PIECES in its top bar)');
     await t.ev(`notice('On again one', true), notice('On again two', true), 1`);
     f = await flag();
     if (!f.inTop || !f.head || f.rows !== 1) fail('flag on again: ' + JSON.stringify(f));

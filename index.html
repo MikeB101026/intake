@@ -278,7 +278,7 @@ button{cursor:pointer}
 .cam-top button.on{background:var(--tape);color:var(--tape-ink)}
 .cam-count{font:700 22px/1 var(--f-display);letter-spacing:.04em}
 .cam-box{font:700 15px/1 var(--f-display);letter-spacing:.06em;background:var(--kraft);color:var(--kraft-ink);border-radius:6px;padding:5px 8px}
-.cam-pace{position:absolute;left:12px;right:12px;top:calc(60px + env(safe-area-inset-top,0px));text-align:center;font:700 15px/1 var(--f-display);letter-spacing:.07em;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.9);pointer-events:none}
+.cam-pace{position:absolute;left:12px;right:12px;top:calc(100% + 2px);text-align:center;font:700 15px/1 var(--f-display);letter-spacing:.07em;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.9);pointer-events:none}
 .cam-strip{display:flex;gap:6px;overflow-x:auto;padding:8px 12px;background:#000;min-height:66px}
 .cam-strip .thumb{flex:0 0 auto;width:50px;height:50px;border-color:#333}
 .cam-bottom{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;padding:10px 16px calc(14px + env(safe-area-inset-bottom,0px));background:#000}
@@ -300,12 +300,18 @@ button{cursor:pointer}
 .lb-tools button.warn{background:#F8DCDA;color:#8A1C17}
 .lb-tools #lbDel{margin-left:auto}
 @media (prefers-reduced-motion:reduce){.flash{transition:none}}
-/* Piece count (owner, Dec 8 2026): asked as a box starts (over the camera too: above it), and on the card */
-#pcPrompt{z-index:45}
-/* over the camera (NEXT BOX): at its top, under Close — the shutter, NEXT BOX and DONE stay free and the camera works */
-#pcPrompt.over-cam{align-items:flex-start;padding:calc(58px + env(safe-area-inset-top,0px)) 8px 0;background:none;pointer-events:none}
-#pcPrompt.over-cam .pp-in{pointer-events:auto;border:1px solid var(--line);border-radius:14px;padding-bottom:16px;box-shadow:0 8px 28px rgba(0,0,0,.6)}
-#pcPrompt.pc-wait .pp-in{pointer-events:none}   /* its first 350 ms: a tap meant for what was there goes there */
+/* Piece count (owner, Dec 8 2026): asked before the camera or gallery opens, PIECES in the camera's top bar, and on the card */
+/* QUICK CAM's PIECES − N +: next to BOX #n; on a phone held upright, on a line of its own under them (.cam-br) */
+.cam-pcs{display:flex;align-items:center;gap:4px;flex:none;background:rgba(0,0,0,.5);border:1px solid rgba(255,255,255,.35);border-radius:24px;padding:2px 3px 2px 10px}
+.cam-pcs > span{font:700 13px/1 var(--f-display);letter-spacing:.08em;margin-right:2px}
+.cam-top .cam-pcs button{width:40px;height:40px;padding:0;border-radius:50%;font:700 24px/1 var(--f-display)}
+.cam-top .cam-pcs button:disabled{opacity:.35}
+.cam-pcs b{font:700 24px/1 var(--f-mono);min-width:2ch;text-align:center}
+.cam-pcs.ask{animation:pcAsk .5s ease-in-out 3}   /* NEXT BOX: the new box's count is 1 again — it blinks to be seen */
+@keyframes pcAsk{50%{background:var(--tape);color:var(--tape-ink);border-color:var(--tape);transform:scale(1.08)}}
+@media (prefers-reduced-motion:reduce){.cam-pcs.ask{animation:none;background:var(--tape);color:var(--tape-ink);border-color:var(--tape)}}
+.cam-br{display:none}
+@media (max-width:559px){.cam-top{flex-wrap:wrap;row-gap:6px}.cam-br{display:block;order:8;flex:0 0 100%;height:0}.cam-pcs{order:9;margin:0 auto}.cam-pcs[hidden] + .cam-br{display:none}}
 #pcN{font:700 48px/1 var(--f-mono);width:3.4ch;text-align:center;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);padding:4px 0;-moz-appearance:textfield;appearance:textfield}
 #pcGo{flex:2}
 .pcs{display:flex;align-items:center;gap:6px}
@@ -492,9 +498,11 @@ button{cursor:pointer}
     <button type="button" id="camClose">Close</button>
     <span class="cam-count" id="camCount">0</span>
     <span class="cam-box" id="camBox">BOX 1</span>
+    <div class="cam-pcs" id="camPcs" hidden><span>PIECES</span><button type="button" id="camPcMinus" tabindex="-1" aria-label="One piece fewer">−</button><b id="camPcN" aria-live="polite">1</b><button type="button" id="camPcPlus" tabindex="-1" aria-label="One piece more">+</button></div>
+    <span class="cam-br"></span>
     <button type="button" id="torchBtn" hidden>Light</button>
+    <div class="cam-pace" id="camPace"></div>
   </div>
-  <div class="cam-pace" id="camPace"></div>
   <div class="cam-msg" id="camMsg" hidden></div>
   <div class="cam-strip" id="camStrip"></div>
   <div class="cam-bottom">
@@ -1252,8 +1260,9 @@ async function openCamera(targetBoxId) {
   CAM.target = targetBoxId || null; CAM.split = false; CAM.n = 0; CAM.closing = false;
   CAM.boxNo = 1; CAM.lost = 0; CAM.lostFull = false; CAM.slowRun = 0; clearTimeout(CAM.msgT);
   $('#cam').hidden = false; $('#camStrip').innerHTML = ''; $('#camCount').textContent = '0';
-  $('#camBox').textContent = targetBoxId ? `BOX #${S.boxes.get(targetBoxId)?.seq || ''}` : 'BOX 1';
+  camBoxLabel();
   $('#newBoxBtn').hidden = !!targetBoxId;
+  $('#camPcs').hidden = !S.askPieces || !!targetBoxId; $('#camPcs').classList.remove('ask'); pcShow();   // the box's piece count (QUICK CAM)
   const msg = $('#camMsg'); msg.hidden = false; msg.textContent = 'Starting camera…';
   warmCache(); clearInterval(CAM.warmT); CAM.warmT = setInterval(warmCache, 240000);   // rules cache ready before the first box
   try {
@@ -1296,7 +1305,7 @@ function closeCamera() {
   CAM.stream = null; CAM.track = null; CAM.ic = null; CAM.torch = false; clearInterval(CAM.warmT);
   $('#torchBtn').classList.remove('on');
   try { CAM.wake && CAM.wake.release(); } catch (e) {}
-  $('#cam').hidden = true; $('#pcPrompt').classList.remove('over-cam');   // (a piece count still asked for a box shot: at the bottom now)
+  $('#cam').hidden = true; PC.box = null;          // (its PIECES: gone with it)
 }
 /* Each shot is a real camera photo (full resolution, the phone's own focus, sharpening and noise
    cleanup), not a frame of the live preview, which is small and grainy. Shots are taken one after
@@ -1426,7 +1435,7 @@ async function currentBox() {
   await READY;
   try { followToday(); } catch (e) {}                // past midnight: the screen follows, and a box left in progress is finished
   let b = S.current && S.boxes.get(S.current);
-  if (!b || b.sheetRow || (b.day !== TODAY() && !keepOld(b))) { b = await newBox(pcTake(), pcMade); S.current = b.id; ls.set('curBox', b.id); }   // (its piece count: pcTake; asked for it now: pcMade)
+  if (!b || b.sheetRow || (b.day !== TODAY() && !keepOld(b))) { b = await newBox(pcTake(), pcMade); S.current = b.id; ls.set('curBox', b.id); }   // (its piece count: pcTake; the camera's PIECES changes it now: pcMade)
   return b.id;
 }
 /* The box in progress is from an earlier day. Touched in the last 2 hours: one package shot across midnight, so it stays
@@ -1510,65 +1519,93 @@ $('#curNote').addEventListener('change', () => { const id = $('#curNote').datase
 function camBoxLabel() {
   const b = CAM.target ? S.boxes.get(CAM.target) : (S.current && S.boxes.get(S.current));
   const nextSeq = 1 + Math.max(0, ...allBoxes().filter(x => x.day === TODAY()).map(x => x.seq || 0));
-  $('#camBox').textContent = 'BOX #' + (b ? b.seq : nextSeq);
+  // (NEXT BOX tapped while the box before it is still being finished — a shot of it still saving: its number isn't known yet)
+  $('#camBox').textContent = !CAM.target && PC.want > PC.done ? 'NEW BOX' : 'BOX #' + (b ? b.seq : nextSeq);
 }
 /* ================= piece count ==========   (owner, Dec 8 2026: "a section for piece count, entered before hand… I would
-   prefer to be prompted"): a tap that starts a new box (QUICK CAM, PHONE CAMERA, PHOTOS, the camera's NEXT BOX) asks
-   how many pieces first. The next box made takes it as its Pieces (the sheet's PIECES, column C; its card's Pieces
-   changes it). One tap on OK (1 is picked) goes on with 1, as before. Cancel (or Escape): from a start button nothing
-   happens (no camera or gallery opens); over the camera it is 1 piece. Nothing waits on it: a photo taken while it is up
-   (the shutter, the volume key) starts the box, which gets the answer then, so no photo is ever held up or lost.
-   NEXT BOX asks at its tap, at the top of the camera (the shutter, NEXT BOX and DONE stay free), and the answer goes to
-   the box started once the box being shot is finished: a shot of that box still being saved never takes it (each tap
-   that ends a box counts: PC.taps, PC.done — see afterPhotos). Off in Settings → FEATURES: every box is 1 piece unless
-   its card says more. */
-const PC = { v: 1, open: false, box: null, go: null, want: 0, ans: new Map(), taps: 0, done: 0, waitT: 0, nat: false, natBoxes: [] };
+   prefer to be prompted"): QUICK CAM, PHONE CAMERA and PHOTOS ask "How many pieces?" before the camera or the gallery
+   opens (one tap on OK goes on with 1, as before; Cancel opens nothing). In QUICK CAM, PIECES − N + in the top bar is the
+   count of the box being shot: a tap changes that box's Pieces at once — nothing to confirm, no pop-up over the camera.
+   NEXT BOX puts it back to 1 for the next box and makes it blink; a change before that box's first photo goes to the box
+   that photo starts, never to the box just shot (each tap that ends a box counts: PC.taps, PC.done — see afterPhotos).
+   The Pieces is the sheet's PIECES (column C); the card's Pieces changes it too. Off in Settings → FEATURES: no pop-up and
+   no PIECES in the camera; every box is 1 piece unless its card says more. */
+// want: the taps that end a box (PC.taps) made before the box being started — its photos come after them; box: that box
+// once it exists; ans: the count of a box not started yet, by its want (NEXT BOX tapped again before the box before it
+// had its first photo: that box keeps its own); v: the count shown.
+const PC = { v: 1, open: false, go: null, cam: false, want: 0, box: null, ans: new Map(), taps: 0, done: 0, askT: 0, nat: false, natBoxes: [] };
 const PCS_MAX = 999;                               // (the sheet's own count stays as it is, e.g. a freight row of 150; labels stop at PRINT_MAX)
 // The next photo starts a new box: none in progress (an empty one left in progress is asked for again), or it is being
 // finished, and no photo on its way that makes one.
 const startsBox = () => { const b = S.current && S.boxes.get(S.current); return S.ending > 0 || (!S.saving && !(b && !b.sheetRow && b.photos.length && (b.day === TODAY() || keepOld(b)))); };
-// An empty box of today left in progress (its shot wasn't saved): the next photo goes into it, so its answer does too.
-const emptyBox = () => { const b = S.current && S.boxes.get(S.current); return b && !b.sheetRow && !b.photos.length && b.day === TODAY() ? b : null; };
-const pcTake = () => { const n = PC.ans.get(PC.done) || 1; for (const k of [...PC.ans.keys()]) if (k <= PC.done) PC.ans.delete(k); return n; };   // the next box's pieces (asked: once)
-// A box made (newBox, before it is saved): while it is asked for it, the answer goes to it (an OK a moment later too).
-const pcMade = id => { if (PC.open && !PC.box && PC.want === PC.done) PC.box = id; if (PC.nat) { PC.nat = false; PC.natBoxes.push(id); } };
-function pcName() { const b = PC.box && S.boxes.get(PC.box); $('#pcName').textContent = `Box #${b ? b.seq : 1 + Math.max(0, ...allBoxes().filter(x => x.day === TODAY()).map(x => x.seq || 0))} · you can change it on its card later`; }
-function askPieces(go) {
-  if (!S.askPieces || !S.ready || !startsBox()) return go && go();
-  const p = $('#pcPrompt'), cam = !$('#cam').hidden, e = PC.taps === PC.done ? emptyBox() : null;   // (a box still being finished: see pcEnded)
-  PC.want = PC.taps; PC.ans.delete(PC.want); PC.box = e ? e.id : null; PC.go = go || null; PC.open = true; PC.nat = false; PC.natBoxes = [];
-  pcName(); pcSet(1);
-  p.classList.toggle('over-cam', cam); p.classList.add('pc-wait'); p.hidden = false;
-  clearTimeout(PC.waitT); PC.waitT = setTimeout(() => p.classList.remove('pc-wait'), 350);   // its first moment: a tap meant for what was there is not an answer
-  if (!cam) $('#pcGo').focus();                    // (over the camera the focus stays: Enter, a shutter remote, is a shot)
+// The box the next photo goes into (as currentBox picks it), and an empty one of today left in progress (its shot wasn't saved).
+const inProgress = () => { const b = S.current && S.boxes.get(S.current); return b && !b.sheetRow && (b.day === TODAY() || keepOld(b)) ? b : null; };
+const emptyBox = () => { const b = inProgress(); return b && !b.photos.length && b.day === TODAY() ? b : null; };
+const pcTake = () => { const n = PC.ans.get(PC.done) || 1; for (const k of [...PC.ans.keys()]) if (k <= PC.done) PC.ans.delete(k); return n; };   // a new box's pieces (once)
+// A box made (newBox, before it is saved): the box being started is this one. Its save failed (lost): the next one is.
+function pcMade(id, lost) {
+  if (lost) { if (PC.box === id) { PC.box = null; PC.ans.set(PC.want, PC.v); } return; }
+  if (!PC.box && PC.want === PC.done) PC.box = id;
+  if (PC.nat) { PC.nat = false; PC.natBoxes.push(id); }
 }
-// A tap that ends a box is done (afterPhotos). The box after it: an empty one left in progress takes the answer now; an
-// answer still asked for a box that never started (DONE, Close) goes, and so does one no box took.
-function pcEnded() {
-  const e = emptyBox();
-  for (const k of [...PC.ans.keys()]) if (k < PC.done) PC.ans.delete(k);
-  if (PC.open && !PC.box && PC.want === PC.done) { if (e) PC.box = e.id; pcName(); }
-  else if (PC.open && !PC.box && !PC.go && PC.want < PC.done) pcShut();
-  else if (e && PC.ans.has(PC.done)) { const n = pcTake(); patchBox(e.id, x => { x.row.pieces = n; }).catch(() => {}); }
+// A start button: the box being started is the one in progress (its count shows in the camera), or the next photo's.
+function pcStart() { const b = PC.taps === PC.done ? inProgress() : null; PC.want = PC.taps; PC.ans.delete(PC.want); PC.box = b ? b.id : null; PC.v = b ? piecesOf(b) : 1; }
+function pcName() {
+  const b = PC.box && S.boxes.get(PC.box), n = b ? b.seq : PC.want > PC.done ? 0 : 1 + Math.max(0, ...allBoxes().filter(x => x.day === TODAY()).map(x => x.seq || 0));
+  $('#pcName').textContent = `${n ? 'Box #' + n : 'The next box'} · you can change it ${PC.cam ? 'in the camera (PIECES at the top) or ' : ''}on its card later`;
+}
+function askPieces(go, cam) {
+  if (S.ready) pcStart();
+  if (!S.askPieces || !S.ready || !startsBox()) return go();
+  PC.go = go; PC.cam = !!cam; PC.open = true; PC.nat = false; PC.natBoxes = [];
+  pcName(); pcSet(1); $('#pcPrompt').hidden = false; $('#pcGo').focus();
 }
 function pcSet(n, typing) { PC.v = Math.min(PCS_MAX, Math.max(1, n || 1)); if (!typing) $('#pcN').value = String(PC.v); $('#pcMinus').disabled = PC.v <= 1; $('#pcPlus').disabled = PC.v >= PCS_MAX; }
-function pcShut() { PC.open = false; PC.go = null; PC.box = null; $('#pcPrompt').hidden = true; }
+function pcShut() { PC.open = false; PC.go = null; $('#pcPrompt').hidden = true; }
 function pcDone(n) {
   if (!PC.open) return;
-  const go = PC.go, id = PC.box; pcShut();
-  if (id) patchBox(id, x => { x.row.pieces = n; }).catch(() => {}); else PC.ans.set(PC.want, n);
+  const go = PC.go; pcShut(); pcPut(n);
   if (go) go();                                    // still in the tap: the phone's camera or gallery may open from here
 }
-// Cancel: from a start button nothing changes (no camera, no gallery, no box); over the camera the box is 1 piece.
-function pcCancel() { if (!PC.open) return; if (PC.go) { PC.ans.delete(PC.want); pcShut(); } else pcDone(1); }
-// (Android app) Boxes started with its camera's NEXT BOX weren't asked (nothing can be shown over that camera): said
-// once its DONE is back, so a box of more pieces is changed on its card.
+function pcCancel() { if (PC.open) pcShut(); }     // nothing opens, nothing changes
+// The count of the box being started: into that box at once, or kept for the box its first photo starts. hand: a tap
+// in the camera — a change by hand, as the card's Pieces.
+function pcPut(n, hand) {
+  PC.v = n; pcShow();
+  if (PC.box && S.boxes.has(PC.box)) patchBox(PC.box, x => { x.row.pieces = n; if (hand) (x.edited = x.edited || {}).pieces = true; }).catch(() => {});
+  else { PC.box = null; PC.ans.set(PC.want, n); }
+}
+function pcShow() { $('#camPcN').textContent = String(PC.v); $('#camPcMinus').disabled = PC.v <= 1; $('#camPcPlus').disabled = PC.v >= PCS_MAX; }
+// NEXT BOX, at its tap (the box being shot is finished after it: afterPhotos): the next box is 1 piece until PIECES says
+// more — it blinks, so the worker sees it is asked.
+function pcNext() {
+  PC.want = PC.taps; PC.box = null;
+  if (S.askPieces) {
+    PC.ans.set(PC.want, 1); PC.v = 1; pcShow();
+    const c = $('#camPcs'); c.classList.remove('ask'); void c.offsetWidth; c.classList.add('ask');
+    clearTimeout(PC.askT); PC.askT = setTimeout(() => c.classList.remove('ask'), 1500);
+  }
+  camBoxLabel();
+}
+// A tap that ends a box is done (afterPhotos). A count kept for a box that never started (NEXT BOX again, DONE, Close)
+// goes; an empty box left in progress is the box being started: it takes its count.
+function pcEnded() {
+  for (const k of [...PC.ans.keys()]) if (k < PC.done) PC.ans.delete(k);
+  const e = emptyBox();
+  if (e && PC.ans.has(PC.done)) { const n = pcTake(); if (piecesOf(e) !== n) patchBox(e.id, x => { x.row.pieces = n; }).catch(() => {}); }
+  if (e && !PC.box && PC.want === PC.done) PC.box = e.id;
+  if (PC.open) pcName();
+  camBoxLabel();
+}
+// (Android app) Boxes started with its camera's NEXT BOX weren't asked (nothing can be shown over that camera): said once
+// its DONE is back, and kept (with those of an earlier DONE) until each one's Pieces is changed on its card, or Dismiss.
+const pcUnset = id => { const b = S.boxes.get(id); return !!b && piecesOf(b) === 1 && !(b.edited || {}).pieces; };
 function pcNative() {
-  const l = PC.natBoxes.map(id => S.boxes.get(id)).filter(b => b && b.photos.length && piecesOf(b) === 1 && !(b.edited || {}).pieces);
+  const old = FLAG.errs.find(e => e.key === 'pcnat:'), fresh = PC.natBoxes.filter(id => { const b = S.boxes.get(id); return b && b.photos.length && pcUnset(id); });
+  const ids = [...new Set([...(old && old.pcs || []).filter(pcUnset), ...fresh])], l = ids.map(id => S.boxes.get(id)).sort((a, b) => a.seq - b.seq), one = l.length === 1;
   PC.natBoxes = []; PC.nat = false;
-  if (!S.askPieces || !l.length) return;
-  const one = l.length === 1;
-  notice(`${one ? 'Box' : 'Boxes'} ${l.map(b => '#' + b.seq).join(', ')} ${one ? 'was' : 'were'} started with NEXT BOX in the Android camera, which can’t ask how many pieces: ${one ? 'it is' : 'each is'} 1 piece. If one has more, change Pieces on its card.`);
+  if (!S.askPieces || !fresh.length) return;
+  notice(`${one ? 'Box' : 'Boxes'} ${l.map(b => '#' + b.seq).join(', ')} ${one ? 'was' : 'were'} started with NEXT BOX in the Android camera, which can’t ask how many pieces: ${one ? 'it is' : 'each is'} 1 piece. If one has more, change Pieces on its card.`, true, false, { key: 'pcnat:', pcs: ids });
 }
 $('#pcMinus').addEventListener('click', () => pcSet(PC.v - 1));
 $('#pcPlus').addEventListener('click', () => pcSet(PC.v + 1));
@@ -1576,10 +1613,14 @@ $('#pcN').addEventListener('input', e => { const v = parseInt(e.target.value, 10
 $('#pcN').addEventListener('change', () => pcSet(PC.v));
 $('#pcN').addEventListener('focus', e => e.target.select());
 $('#pcN').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); pcDone(PC.v); } });
-$('#pcPrompt').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); });   // its keys are not a shot (camera)
 $('#pcGo').addEventListener('click', () => pcDone(PC.v));
 $('#pcCancel').addEventListener('click', pcCancel);
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && PC.open) pcCancel(); });
+// The camera's PIECES − / +: a tap never takes the focus (Enter, the volume key, a shutter remote stay shots).
+for (const [id, d] of [['#camPcMinus', -1], ['#camPcPlus', 1]]) {
+  for (const ev of ['pointerdown', 'mousedown']) $(id).addEventListener(ev, e => e.preventDefault());
+  $(id).addEventListener('click', e => { e.currentTarget.blur(); const p = PC.v; pcPut(Math.min(Math.max(PCS_MAX, p), Math.max(1, p + d)), true); });
+}
 // PHONE CAMERA and PHOTOS are labels that open the phone's camera or gallery by themselves: asked first, opened from OK.
 for (const l of document.querySelectorAll('.start label')) l.addEventListener('click', e => {
   const input = $('#' + l.htmlFor);
@@ -1589,12 +1630,11 @@ for (const l of document.querySelectorAll('.start label')) l.addEventListener('c
 $('#camBtn').addEventListener('click', () => askPieces(() => {
   if (window.AndroidIntake) { window.AndroidIntake.openCamera(); return; }   // Android app: its native camera
   openCamera(null); camBoxLabel();
-}));
+}, !window.AndroidIntake));
 $('#shutter').addEventListener('click', shoot);
 $('#video').addEventListener('click', shoot);
-// The camera stays open: read ahead. The next box's piece count is asked at this tap, at the top of the camera (after
-// DONE or Close: not); the box being shot is finished first (pcEnded).
-$('#newBoxBtn').addEventListener('click', () => { afterPhotos(() => finishCurrent(false)); if (!CAM.closing && !$('#cam').hidden) askPieces(); });
+// The camera stays open: read ahead. The next box's piece count: PIECES, 1 again (pcNext); the box being shot is finished first.
+$('#newBoxBtn').addEventListener('click', () => { afterPhotos(() => finishCurrent(false)); if (!CAM.closing && !$('#cam').hidden) pcNext(); });
 $('#torchBtn').addEventListener('click', async () => {
   if (!CAM.track) return;
   CAM.torch = !CAM.torch;
@@ -1655,7 +1695,7 @@ const photoJob = fn => (nativeQ = nativeQ.then(fn).catch(() => {}));
    is in its box; QUICK CAM shots tapped after it wait for it in turn. */
 function afterPhotos(fn) {
   const camQ = CAM.queue;
-  S.ending++; PC.taps++; render();                   // (PC: the piece count asked meanwhile is for the box after it)
+  S.ending++; PC.taps++; render();                   // (PC: a piece count set meanwhile is for the box after it)
   const job = photoJob(async () => { try { await camQ; await fn(); } finally { S.ending--; PC.done++; pcEnded(); render(); } });
   CAM.queue = CAM.queue.then(() => job);
   return job;
@@ -1902,10 +1942,10 @@ function blankBox() {
 }
 async function newBox(pieces, made) {
   const b = blankBox();
-  if (made) made(b.id);                            // (before its first wait: an answer from now on finds it)
-  if (pieces > 1) b.row.pieces = Math.min(PCS_MAX, pieces);   // the piece count asked when it started (askPieces)
+  if (made) made(b.id);                            // (before its first wait: a tap on the camera's PIECES from now on goes to it)
+  if (pieces > 1) b.row.pieces = Math.min(PCS_MAX, pieces);   // the piece count asked when it started (askPieces, the camera's PIECES)
   try { await saveBox(b); }
-  catch (e) { S.boxes.delete(b.id); trkIdx = null; render(); throw e; }   // not saved (phone full): no empty card, no number used up
+  catch (e) { S.boxes.delete(b.id); trkIdx = null; render(); if (made) made(b.id, true); throw e; }   // not saved (phone full): no empty card, no number used up
   return b;
 }
 async function attachToBox(boxId, photos) {
@@ -2750,6 +2790,8 @@ function autoLabel(ids) {
     const b = S.boxes.get(id); if (!b || b.autoLabel) continue;
     b.autoLabel = Date.now(); patchBox(id, x => { x.autoLabel = x.autoLabel || b.autoLabel; }).catch(() => {});
     const n = piecesOf(b);   // N pieces: 1 / N … N / N, "Labels per box" of each number (up to PRINT_EACH; 1 with Labels of each number off)
+    // Over 99 pieces: labels stop at 99, so 1 / 99 … 99 / 99 would all be wrong — none print by themselves (goes once its print goes).
+    if (n > PRINT_MAX) { notice(`Box #${b.seq} has ${n} pieces: print its labels from the card (labels go up to ${PRINT_MAX}).`, true, false, { key: b.id + ':print', quiet: true }); continue; }
     if (n > 1) printLabel(b, true, n, true, 1, n, S.printEach ? Math.min(PRINT_EACH, S.autoPrintN) : 1); else printLabel(b, true, S.autoPrintN);
   }
 }
@@ -3466,7 +3508,7 @@ function printerOff(name, auto) {
    stays); a print's red message goes once that box's print fully goes (key <id>:print); the progress line goes when the
    print ends. */
 async function printLabel(b, auto, n, numbered, from, to, each) {
-  const name = caps(b.row.customer);
+  const name = caps(b.row.customer), pcs = piecesOf(b);
   n = Math.min(PRINT_MAX, Math.max(1, parseInt(n, 10) || 1));
   from = Math.min(n, Math.max(1, parseInt(from, 10) || 1));
   to = Math.min(n, Math.max(from, parseInt(to, 10) || n));
@@ -3500,7 +3542,7 @@ async function printLabel(b, auto, n, numbered, from, to, each) {
     await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, worker));
     if (stop) {
       const miss = jobs.filter(x => !went.includes(x));
-      if (went.length || again) PRINT_LEFT.set(b.id, { key, jobs: miss, at: Date.now(), n, numbered: !!(numbered && n > 1), from, to, each });   // (the print pop-up opens as this print)
+      if (went.length || again) PRINT_LEFT.set(b.id, { key, jobs: miss, at: Date.now(), n, numbered: !!(numbered && n > 1), from, to, each, pcs });   // (the print pop-up opens as this print)
       throw Object.assign(stop, { went, miss });
     }
     const part = numbered && n > 1 && (from > 1 || to < n), of = each > 1 ? ` (${each} of each)` : '';
@@ -3873,13 +3915,15 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { sy
 function openPrintPrompt(b, numbered) {
   if (!caps(b.row.customer) || S.printing.has(b.id)) return;
   const name = caps(b.row.customer), left = PRINT_LEFT.get(b.id);
-  // Some labels of its last print didn't go ("Tap the same Print again"): it opens as that print, so only those go.
-  if (left && left.n && Date.now() - left.at < 6 * 3600000) {
+  // Some labels of its last print didn't go ("Tap the same Print again"): it opens as that print, so only those go —
+  // unless the box's Pieces (or name) changed since: a new print of its count, and that print's message goes.
+  if (left && left.n && Date.now() - left.at < 6 * 3600000 && left.pcs === piecesOf(b) && left.key.startsWith(name + '|')) {
     S.pp = { id: b.id, n: left.n, box: b, from: left.from, to: left.to, each: left.each, left };
     $('#ppNumber').checked = left.numbered;
     ppShow(); $('#printPrompt').hidden = false; $('#ppGo').focus();
     return;
   }
+  if (left) { PRINT_LEFT.delete(b.id); unnotice(b.id + ':print'); }
   const pcs = piecesOf(b), typing = !!numbered; if (pcs > 1) numbered = true;
   const n = numbered ? Math.min(PRINT_MAX, Math.max(2, pcs > 1 ? pcs : +b.lastPrintTotal || 2)) : 1, big = pcs > PRINT_MAX ? `${pcs} pieces, but labels go up to ${PRINT_MAX}` : '';
   S.pp = { id: b.id, n, box: b, from: 1, to: n, each: S.printEach ? Math.min(PRINT_EACH, Math.max(1, +b.lastPrintEach || 1)) : 1 };
@@ -4055,6 +4099,7 @@ async function undoUpdate(id) {
    but a tapped Send's "send:<ids>" and an Update's "upd:<ids>" stay until those boxes are in, or updated.
    o.ids: about boxes not in the sheet yet — it goes once each is in the sheet, or its card is gone (flagSweep).
    o.dirty: about rows not updated — it goes once none of them has a change left to update (flagSweep).
+   o.pcs: boxes said to be 1 piece (the Android camera's NEXT BOX) — it goes once each one's Pieces is changed (flagSweep).
    o.quiet: never opens a folded flag nor scrolls it (an automatic print). → the info message shown (printLabel). */
 const FLAG = { errs: [], info: null, shut: false, gone: new Map() };   // gone: key → when it went by itself, and the flag folded then
 const NET_MSG = /^(No connection to the backend|The backend took too long|Couldn’t check the backend version)/;
@@ -4074,7 +4119,7 @@ function notice(msg, bad, action, o = {}) {
     // repeat — a flag folded then stays folded.
     const was = !old && FLAG.gone.get(key), back = !!was && Date.now() - was.at < 60000;
     if (back && was.shut && S.errFlag && !FLAG.errs.length) FLAG.shut = true;
-    FLAG.info = null; FLAG.errs = [{ msg, action, key, ids, dirty: o.dirty || null, full: !!old && old.full }, ...FLAG.errs.filter(e => e !== old)].slice(0, 20);
+    FLAG.info = null; FLAG.errs = [{ msg, action, key, ids, dirty: o.dirty || null, pcs: o.pcs || null, full: !!old && old.full }, ...FLAG.errs.filter(e => e !== old)].slice(0, 20);
     open = open && ((!old && !back) || !!action);
     if (open) FLAG.shut = false;
   }
@@ -4092,9 +4137,10 @@ function unnotice(start) {
   drawFlag();
 }
 // (render) A message about boxes goes once each of them is in the sheet, or its card is gone; one about rows not updated
-// (o.dirty) once none of them has a change left to update (updated, or put back).
+// (o.dirty) once none of them has a change left to update (updated, or put back); one about boxes of 1 piece (o.pcs) once
+// each one's Pieces is changed.
 const stillDirty = id => { const b = S.boxes.get(id); return !!b && isDirty(b); };
-function flagSweep() { const keep = FLAG.errs.filter(e => (!e.ids || e.ids.some(waitsFor)) && (!e.dirty || e.dirty.some(stillDirty))); if (keep.length < FLAG.errs.length) { FLAG.errs = keep; drawFlag(); } }
+function flagSweep() { const keep = FLAG.errs.filter(e => (!e.ids || e.ids.some(waitsFor)) && (!e.dirty || e.dirty.some(stillDirty)) && (!e.pcs || e.pcs.some(pcUnset))); if (keep.length < FLAG.errs.length) { FLAG.errs = keep; drawFlag(); } }
 function drawFlag() {
   const n = $('#notice'), E = FLAG.errs, top = FLAG.info || E[0], old = FLAG.info ? E : E.slice(1), k = E.length, shut = FLAG.shut = FLAG.shut && k > 0;   // (an empty flag isn't folded)
   if (top) {

@@ -1,37 +1,47 @@
-// Review 3, Dec 8 2026 — the piece count asked by the camera's NEXT BOX, at a worker's real speed:
-//  1) Shutter, then NEXT BOX at once (the shot still being saved): "How many pieces?" is up at that tap, not seconds later
-//     over the shutter. Over the camera it sits at the top: it never covers the shutter, NEXT BOX or DONE (at 360 px),
-//     and for its first moment a tap on it goes to what is under it. A shutter tap while it is up takes a photo.
-//  2) The answer (3, tapped while box 1's shot is still being saved) goes to box 2 (the box shot after NEXT BOX), never to
-//     box 1: box 1 is 1 piece, box 2 is 3.
-//  3) NEXT BOX, a volume-key shot while it is up, and OK (4) tapped while that shot is still making its box (the box being
-//     saved): the box gets 4 (before: the answer was lost, 1 piece).
-// No page errors.
+// Review 4, Dec 8 2026 — the piece count in QUICK CAM is PIECES − N + in the camera's top bar, never a pop-up over it
+// (the pop-up over the camera kept making tap and timing bugs):
+//  1) It fits next to BOX #n at 360x780, 360x640 and in landscape 844x340 / 780x304 (Light shown, a red camera message
+//     up): it never overlaps the shutter, NEXT BOX, DONE, the photo strip or the message, a tap at the middle of each of
+//     those reaches it, and a tap on − / + reaches them. No sideways scroll.
+//  2) At a worker's real speed, shots held while saving: shutter (box 4), NEXT BOX straight after it, + + while box 4's
+//     shot is still saving, shutter, NEXT BOX, shutter, DONE → box 4 = 1, box 5 = 3, box 6 = 1. While box 4's shot is
+//     saving, the camera does not call the next box "BOX #4". NEXT BOX puts PIECES back to 1 and it blinks (~1.5 s).
+//  3) Once the box has its first photo, + changes its Pieces at once (nothing to confirm); − back to 1.
+//  4) After a tap on + or −, Enter and the volume key still take a photo (the buttons never take the focus) and the count
+//     doesn't change. No page errors; every photo in its box.
 const { start } = require('./h.js');
 const L = require('./lib_g1.js');
 const NAME = 'v40_pieces_prompt_timing';
 (async () => {
   const t = await start({ backend: L.makeBackend({}), askPieces: true });
   const page = t.page;
+  page.setDefaultTimeout(8000);
   let ok = true, why = '';
   const fail = m => { ok = false; why += m + '; '; };
-  const asked = () => t.ev('!document.querySelector("#pcPrompt").hidden');
   const camReady = () => L.waitFor(t, 'CAM.stream && document.querySelector("#video").videoWidth > 0 && !document.querySelector("#camDone").disabled', 15000);
   const saved = () => t.ev('CAM.queue.then(() => 1)').then(() => page.waitForTimeout(200));
   const all = () => t.ev('JSON.stringify(allBoxes().sort((x, y) => x.seq - y.seq).map(x => [x.seq, x.row.pieces, x.photos.length]))').then(JSON.parse);
-  // what is under the middle of each camera control, and whether the pop-up's card overlaps it
-  const free = () => t.ev(`(() => { const card = document.querySelector('#pcPrompt .pp-in').getBoundingClientRect(), out = {};
-    for (const id of ['shutter', 'newBoxBtn', 'camDone']) { const r = document.getElementById(id).getBoundingClientRect(), e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      out[id] = { top: e && e.id, overlap: !(card.bottom <= r.top || card.top >= r.bottom || card.right <= r.left || card.left >= r.right) }; }
-    out.cardTop = Math.round(card.top); out.cardBottom = Math.round(card.bottom); out.h = innerHeight; return out; })()`);
+  const shown = () => t.ev('document.querySelector("#camPcN") ? document.querySelector("#camPcN").textContent : "(no PIECES in the camera)"');
+  const cur = () => t.ev('JSON.stringify((b => b ? { seq: b.seq, pieces: b.row.pieces, n: b.photos.length, ed: !!(b.edited || {}).pieces } : null)(S.boxes.get(S.current)))').then(JSON.parse);
+  // the PIECES control against the camera's own controls: overlaps, and what a tap at each one's middle reaches
+  const layout = () => t.ev(`(() => { const R = id => { const e = document.getElementById(id); return e && !e.hidden && e.getClientRects().length ? e.getBoundingClientRect() : null; };
+    const hit = (a, b) => !!a && !!b && !(a.bottom <= b.top || a.top >= b.bottom || a.right <= b.left || a.left >= b.right);
+    const at = r => { const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return e && (e.id || e.className); };
+    const p = R('camPcs'), out = { pcs: !!p, bad: [] };
+    if (!p) return out;
+    if (p.left < 0 || p.right > innerWidth || p.top < 0) out.bad.push('PIECES off screen ' + JSON.stringify([p.left, p.top, p.right, p.bottom]));
+    for (const id of ['shutter', 'newBoxBtn', 'camDone', 'camStrip', 'camMsg', 'camClose', 'camBox', 'torchBtn']) { const r = R(id); if (!r) { if (id !== 'camMsg' && id !== 'torchBtn') out.bad.push(id + ' not shown'); continue; } if (hit(p, r)) out.bad.push('PIECES overlaps ' + id); }
+    for (const id of ['shutter', 'newBoxBtn', 'camDone']) { const r = R(id), e = at(r); if (e !== id) out.bad.push('a tap on ' + id + ' reaches ' + e); }
+    for (const id of ['camPcMinus', 'camPcPlus']) { const r = R(id), e = r && at(r); if (e !== id) out.bad.push('a tap on ' + id + ' reaches ' + e); if (r && (r.width < 36 || r.height < 36)) out.bad.push(id + ' too small'); }
+    if (document.documentElement.scrollWidth > document.documentElement.clientWidth) out.bad.push('the page scrolls sideways');
+    return out; })()`);
   try {
     await page.route('https://script.google.com/**', r => r.abort());
     await page.setViewportSize({ width: 360, height: 780 });
     await L.waitFor(t, 'S.ready', 15000);
     await t.ev('S.autoSend = false, 1');
-    // a shot's save, and a box's write, held on cue (the phone is busy): window.__holdShot, window.__holdBox
-    await t.ev(`(scaleTo = (o => async (...a) => { if (window.__holdShot) await window.__holdShot; return o(...a); })(scaleTo),
-      tx = (o => (store, mode, fn) => store === 'boxes' && mode === 'readwrite' && window.__holdBox ? window.__holdBox.then(() => o(store, mode, fn)) : o(store, mode, fn))(tx), 1)`);
+    // a shot's save held on cue (the phone is busy): window.__holdShot
+    await t.ev(`(scaleTo = (o => async (...a) => { if (window.__holdShot) await window.__holdShot; return o(...a); })(scaleTo), 1)`);
     const hold = k => t.ev(`(window.${k} = new Promise(r => { window.${k}Go = r; }), 1)`);
     const release = k => t.ev(`(window.${k}Go(), window.${k} = null, 1)`);
 
@@ -39,58 +49,79 @@ const NAME = 'v40_pieces_prompt_timing';
     await L.waitFor(t, '!document.querySelector("#pcPrompt").hidden', 5000);
     await page.click('#pcGo');
     await camReady();
+    if (await shown() !== '1') fail('QUICK CAM (1 picked): PIECES in the camera shows ' + await shown());
 
-    // 1) shutter, then NEXT BOX at once: box 1's shot is still being saved
+    // 1) the layout, worst case: Light shown, a red camera message up, a 3-digit photo count
+    await t.ev(`(document.querySelector('#torchBtn').hidden = false, (m => { m.hidden = false; m.textContent = 'That photo was NOT saved — take it again'; })(document.querySelector('#camMsg')), document.querySelector('#camCount').textContent = '123', 1)`);
+    for (const [w, h] of [[360, 780], [360, 640], [844, 340], [780, 304]]) {
+      await page.setViewportSize({ width: w, height: h }); await page.waitForTimeout(150);
+      const l = await layout();
+      if (!l.pcs) { fail(`${w}x${h}: no PIECES in the camera's top bar`); break; }
+      if (l.bad.length) fail(`${w}x${h}: ` + l.bad.join(', '));
+    }
+    await t.ev(`(document.querySelector('#torchBtn').hidden = true, document.querySelector('#camMsg').hidden = true, document.querySelector('#camCount').textContent = String(CAM.n), 1)`);
+    await page.setViewportSize({ width: 360, height: 780 }); await page.waitForTimeout(100);
+
+    // boxes 1-3 at a worker's speed (no waiting), then box 4's shot
+    for (let i = 0; i < 3; i++) { await page.click('#shutter'); await page.click('#newBoxBtn'); }
+    await saved(); await L.waitFor(t, 'S.ending === 0', 10000);
+
+    // 2) shutter (box 4, still saving), NEXT BOX at once, + + for box 5, shutter, NEXT BOX, shutter, DONE
     await hold('__holdShot');
     await page.click('#shutter');
     await page.click('#newBoxBtn');
-    const at = await t.ev('({ asked: !document.querySelector("#pcPrompt").hidden, boxes: S.boxes.size, n: CAM.n })');
-    if (!at.asked) fail('NEXT BOX right after the shutter: no "How many pieces?" at its tap (it waits for the shot to be saved)');
-    if (at.boxes !== 0 || at.n !== 1) fail('setup: box 1\'s shot was already saved: ' + JSON.stringify(at));
-    if (at.asked) {
-      const now = await free();
-      if (now.shutter.top === 'pcGo' || now.shutter.top === 'pcN' || now.newBoxBtn.top !== 'newBoxBtn') fail('at once: a tap on the shutter or NEXT BOX lands on the pop-up: ' + JSON.stringify(now));
-      await page.waitForTimeout(400);
-      const f = await free();
-      for (const id of ['shutter', 'newBoxBtn', 'camDone']) if (f[id].overlap || f[id].top !== id) fail(`the pop-up covers ${id} over the camera: ` + JSON.stringify(f));
-      if (f.cardTop > f.h / 3) fail('over the camera the pop-up is not at the top: ' + JSON.stringify(f));
-      const go = await t.ev(`(() => { const r = document.querySelector('#pcGo').getBoundingClientRect(), e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return e && e.id; })()`);
-      if (go !== 'pcGo') fail('the pop-up\'s OK can\'t be tapped after its first moment: ' + go);
-      // a shutter tap while it is up: a photo (box 2's)
-      await page.click('#shutter');
-      if (await t.ev('CAM.n') !== 2) fail('a shutter tap while the piece count was up did not take a photo: CAM.n ' + await t.ev('CAM.n'));
-      if (!await asked()) fail('the shutter tap closed the pop-up');
-      // 2) 3, answered while box 1's shot is still being saved
-      await page.click('#pcPlus'); await page.click('#pcPlus'); await page.click('#pcGo');
-    }
-    if (await t.ev('S.boxes.size') !== 0) fail('setup: box 1 was made before its shot was let through');
+    const at = await t.ev('({ boxes: S.boxes.size, label: document.querySelector("#camBox").textContent, ask: !!document.querySelector("#camPcs.ask"), pop: !document.querySelector("#pcPrompt").hidden })');
+    if (at.boxes !== 3) fail('setup: box 4\'s shot was already saved: ' + JSON.stringify(at));
+    if (at.pop) fail('NEXT BOX opened a pop-up over the camera');
+    if (/^BOX #4$/.test(at.label)) fail('NEXT BOX while box 4\'s shot is saving: the camera calls the next box ' + at.label);
+    if (!at.ask) fail('NEXT BOX: PIECES does not blink to ask for the next box\'s count');
+    if (await shown() !== '1') fail('NEXT BOX: PIECES shows ' + await shown() + ' (want 1)');
+    if (await shown() === '1') { await page.click('#camPcPlus'); await page.click('#camPcPlus'); }
+    if (await shown() !== '3') fail('+ + in the camera shows ' + await shown() + ' (want 3)');
+    await page.click('#shutter');
+    if (await t.ev('S.boxes.size') !== 3) fail('setup: box 4 was made before its shot was let through');
+    await page.click('#newBoxBtn');
+    if (await shown() !== '1') fail('the second NEXT BOX: PIECES shows ' + await shown() + ' (want 1)');
+    await page.click('#shutter');
     await release('__holdShot');
     await saved(); await L.waitFor(t, 'S.ending === 0', 10000);
+    const label = await t.ev('document.querySelector("#camBox").textContent');
+    if (label !== 'BOX #6') fail('the box being shot is box 6, the camera says ' + label);
     const b2 = await all();
-    if (JSON.stringify(b2) !== JSON.stringify([[1, 1, 1], [2, 3, 1]])) fail('NEXT BOX while box 1\'s shot was saving, 3 answered: [seq, pieces, photos] ' + JSON.stringify(b2) + ' (want [[1,1,1],[2,3,1]])');
+    if (JSON.stringify(b2.slice(3)) !== JSON.stringify([[4, 1, 1], [5, 3, 1], [6, 1, 1]])) fail('shutter, NEXT BOX, + +, shutter, NEXT BOX, shutter: [seq, pieces, photos] ' + JSON.stringify(b2) + ' (want box 4 = 1, box 5 = 3, box 6 = 1)');
+    await page.waitForTimeout(1700);
+    if (await t.ev('!!document.querySelector("#camPcs.ask")')) fail('PIECES still blinks 1.7 s after NEXT BOX');
 
-    // 3) NEXT BOX, a volume-key shot while it is up, OK while that shot is still making its box
-    await t.ev('(document.querySelector("#pcPrompt").hidden || pcDone(1), 1)');   // (a pop-up left from 1 when that failed: 3 on its own)
-    if (JSON.stringify((await all())[1] || []) !== '[2,3,1]') { await page.click('#shutter'); await saved(); }
-    await page.click('#newBoxBtn');
-    await L.waitFor(t, '!document.querySelector("#pcPrompt").hidden && S.ending === 0', 10000);
-    await hold('__holdBox');
-    const n0 = await t.ev('S.boxes.size');
-    await page.evaluate(() => (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'AudioVolumeUp', bubbles: true, cancelable: true })));
-    await L.waitFor(t, `S.boxes.size === ${n0 + 1}`, 10000);
-    for (let i = 0; i < 3; i++) await page.click('#pcPlus');
-    await page.click('#pcGo');
-    await page.waitForTimeout(200);
-    await release('__holdBox');
-    await saved(); await page.waitForTimeout(300);
-    const b3 = await all();
-    if (JSON.stringify(b3[2]) !== JSON.stringify([3, 4, 1])) fail('OK (4) tapped while the volume-key shot was making box 3: ' + JSON.stringify(b3) + ' (want box 3 = 4 pieces, 1 photo)');
+    // 3) box 6 has its photo: + is its Pieces at once, − back to 1
+    await page.click('#camPcPlus'); await page.waitForTimeout(300);
+    const c1 = await cur();
+    if (!c1 || c1.seq !== 6 || c1.pieces !== 2 || !c1.ed) fail('+ on box 6 (has its photo) did not make it 2 pieces at once: ' + JSON.stringify(c1));
+    await page.click('#camPcMinus'); await page.waitForTimeout(300);
+    const c2 = await cur();
+    if (!c2 || c2.pieces !== 1 || await shown() !== '1') fail('− on box 6: ' + JSON.stringify(c2) + ' shows ' + await shown());
+
+    // 4) + tapped, then Enter, then the volume key: two photos, the count unchanged
+    await page.click('#camPcPlus'); await page.waitForTimeout(200);
+    const f = await t.ev('document.activeElement && document.activeElement.id');
+    if (f === 'camPcPlus' || f === 'camPcMinus') fail('a tap on PIECES + gave it the focus');
+    const n0 = await t.ev('CAM.n');
+    await page.keyboard.press('Enter'); await page.waitForTimeout(150);
+    if (await t.ev('CAM.n') !== n0 + 1) fail('Enter after a tap on PIECES + took no photo');
+    await page.evaluate(() => (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'AudioVolumeUp', bubbles: true, cancelable: true })));   // (Playwright has no volume keys)
+    await page.waitForTimeout(150);
+    if (await t.ev('CAM.n') !== n0 + 2) fail('the volume key after a tap on PIECES + took no photo');
+    await saved();
+    const c3 = await cur();
+    if (!c3 || c3.seq !== 6 || c3.pieces !== 2 || c3.n !== 3 || await shown() !== '2') fail('after +, Enter and the volume key: box 6 ' + JSON.stringify(c3) + ', shows ' + await shown() + ' (want 2 pieces, 3 photos)');
+    await page.click('#camPcMinus'); await page.waitForTimeout(200);
 
     await page.click('#camDone');
     await L.waitFor(t, 'document.querySelector("#cam").hidden', 15000);
     await L.waitIdle(t, 40000);
+    const fin = await all();
+    if (JSON.stringify(fin) !== JSON.stringify([[1, 1, 1], [2, 1, 1], [3, 1, 1], [4, 1, 1], [5, 3, 1], [6, 1, 3]])) fail('after DONE [seq, pieces, photos]: ' + JSON.stringify(fin));
     const loose = await t.ev('[...S.photos.values()].filter(p => !p.box || !S.boxes.has(p.box) || !S.boxes.get(p.box).photos.includes(p.id)).length + "/" + S.photos.size');
-    if (loose !== '0/3') fail('photos not in their box / all photos: ' + loose + ' (want 0/3)');
+    if (loose !== '0/8') fail('photos not in their box / all photos: ' + loose + ' (want 0/8)');
     if (t.errs.length) fail('page errors ' + JSON.stringify(t.errs));
   } catch (e) { fail('exception: ' + String(e.stack || e.message).split('\n').slice(0, 3).join(' | ')); }
   finally { await t.close(); }

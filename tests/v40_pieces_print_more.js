@@ -6,6 +6,10 @@
 //  3) Automatic printing of a box of 12 pieces: no "Sending labels…" line over the box's "✓ … is in the sheet", which stays.
 //  4) Settings → "Labels per box when printing automatically" above 5: says up to 5 of each number on boxes of several
 //     pieces; 7 set → a 2-piece box prints 1 / 2 ×5, 2 / 2 ×5. "Labels of each number" off: it says 1 of each, and prints so.
+//  5) Review 4: automatic printing of a box of 150 pieces prints nothing (1 / 99 … 99 / 99 would all be wrong) and says
+//     "Box #N has 150 pieces: print its labels from the card (labels go up to 99)."
+//  6) Review 4: a print where 3 / 3 didn't go, then Pieces 4 on the card: Print label is a new print of the new count —
+//     "Print 1 / 4 … 4 / 4", all 4 sent — not the old 3 / 3; the old "Only some labels" message goes.
 // At 360 px. No page errors.
 const { start } = require('./h.js');
 const L = require('./lib_g1.js');
@@ -110,6 +114,35 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await L.waitFor(t, `S.boxes.get('two1').sheetRow && !S.printing.size`, 20000); await page.waitForTimeout(400);
     const j1 = jobs(ctl.bodies.slice(f1));
     if (j1 !== 'EACHOFF CO 1 / 2 x1, EACHOFF CO 2 / 2 x1') fail('automatic print, Labels of each number off: ' + j1);
+
+    // 5) automatic printing of 150 pieces: nothing printed, said
+    await t.ev(`(() => { S.printEach = true; S.autoPrint = true; S.autoPrintN = 1; S.boxes.set('big2', __mk('big2', 6, 'BIGFREIGHT CO', 'DELIVERED BY BGCO', 150)); render(); return 1; })()`);
+    const f150 = ctl.bodies.length;
+    await t.ev(`planSend([S.boxes.get('big2')]).then(() => 1)`);
+    await L.waitFor(t, `S.boxes.get('big2').sheetRow && S.boxes.get('big2').autoLabel && !S.printing.size`, 20000); await page.waitForTimeout(600);
+    const j150 = ctl.bodies.slice(f150).filter(j => j.name === 'BIGFREIGHT CO');
+    if (j150.length) fail(`automatic printing of a box of 150 pieces sent ${j150.length} labels (${j150[0].piece} …): want none`);
+    const say150 = await t.ev(`FLAG.errs.map(e => e.msg).find(m => /BIGFREIGHT|Box #6 /.test(m)) || ''`);
+    if (say150 !== 'Box #6 has 150 pieces: print its labels from the card (labels go up to 99).') fail('automatic printing of 150 pieces says ' + JSON.stringify(say150));
+    await t.ev('(S.autoPrint = false, 1)');
+
+    // 6) 3 / 3 didn't go; Pieces 4 on the card; Print label: a new print 1 / 4 … 4 / 4
+    await t.ev(`(() => { S.boxes.set('part4', __mk('part4', 7, 'FOURTH CO', 'DELIVERED BY FOCO', 3)); S.expanded.add('part4'); render(); return 1; })()`);
+    ctl.fail.add('FOURTH CO|3 / 3');
+    await page.locator(`${card('part4')} [data-act="print"]`).click();
+    await page.locator('#ppGo').click();
+    await L.waitFor(t, `!S.printing.size && FLAG.errs.some(e => /^Only some labels for FOURTH CO/.test(e.msg))`, 15000);
+    await page.locator(`${card('part4')} [data-act="pcs"][data-d="1"]`).click(); await page.waitForTimeout(400);
+    if (await pcs('part4') !== 4) fail('setup: + on the card made ' + await pcs('part4'));
+    await page.locator(`${card('part4')} [data-act="print"]`).click();
+    const p4 = await pop();
+    if (!p4.numbered || p4.n !== '4' || p4.go !== 'Print 1 / 4 … 4 / 4') fail('Print label after a partial print of 3 and Pieces 4: ' + JSON.stringify(p4) + ' (want Print 1 / 4 … 4 / 4)');
+    if (await t.ev('FLAG.errs.some(e => /Only some labels for FOURTH CO/.test(e.msg))')) fail('a new print of the new count: the old "Only some labels" message stayed');
+    const f4 = ctl.bodies.length;
+    await page.locator('#ppGo').click();
+    await L.waitFor(t, '!S.printing.size', 15000); await page.waitForTimeout(200);
+    const j4 = jobs(ctl.bodies.slice(f4));
+    if (j4 !== 'FOURTH CO 1 / 4 x1, FOURTH CO 2 / 4 x1, FOURTH CO 3 / 4 x1, FOURTH CO 4 / 4 x1') fail('Print label after Pieces 3 → 4 sent ' + (j4 || 'nothing') + ' (want 1 / 4 … 4 / 4)');
     const errs = t.errs.filter(e => !/Failed to load resource|net::ERR_FAILED/.test(e));
     if (errs.length) fail('page errors: ' + errs.join(' | '));
   } catch (e) { fail('exception: ' + String(e.stack || e.message).split('\n').slice(0, 3).join(' | ')); }

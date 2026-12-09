@@ -1,12 +1,15 @@
 // Review 3, Dec 8 2026 — "How many pieces?" at its edges:
 //  1) Cancel on a start button is a real Cancel: QUICK CAM, 5 typed, Cancel → the camera doesn't open, no box is made;
-//     Escape on PHONE CAMERA the same (nothing opens). (Over the camera, Cancel is still 1 piece: v40_pieces_prompt.)
+//     Escape on PHONE CAMERA the same (nothing opens).
 //  2) An empty box of today left in progress (its photos removed, or its shot not saved): QUICK CAM asks for it (before:
-//     not asked, 1 piece), names its number, and that same box gets the count and the next photo.
+//     not asked, 1 piece), names its number, and that same box gets the count (the camera's PIECES shows it) and the
+//     next photo.
 //  3) An empty box of an EARLIER day left in progress: PHOTOS asks for today's next box (not the old box's number) and
 //     the new box gets the count (before: the old, invisible box got it and the new one was 1 piece).
 //  4) The Android app's camera: boxes started with its NEXT BOX can't be asked — after its DONE the app says which ones
-//     are 1 piece (the first box was asked by QUICK CAM). Settings → FEATURES says so too. No page errors.
+//     are 1 piece (the first box was asked by QUICK CAM). Settings → FEATURES says so too. Review 4: that message is a kept
+//     red one — a later ✓ and 8 s don't take it away; it goes once each of those boxes' Pieces is changed on its card.
+//     No page errors.
 const { start } = require('./h.js');
 const L = require('./lib_g1.js');
 const NAME = 'v40_pieces_prompt_edges';
@@ -56,6 +59,8 @@ const NAME = 'v40_pieces_prompt_edges';
       await page.click('#pcPlus'); await page.click('#pcPlus'); await page.click('#pcGo');
     }
     await L.waitFor(t, 'CAM.stream && document.querySelector("#video").videoWidth > 0 && !document.querySelector("#camDone").disabled', 15000);
+    const pcs1 = await t.ev('(e => e && !document.querySelector("#camPcs").hidden ? e.textContent : "")(document.querySelector("#camPcN"))');
+    if (pcs1 !== '3') fail('the empty box of today (3 asked): the camera\'s PIECES shows ' + JSON.stringify(pcs1));
     await page.click('#shutter'); await saved();
     const a1 = await box(JSON.stringify(e1)), cur1 = await t.ev('S.current');
     if (!a1 || a1.pieces !== 3 || a1.n !== 1 || cur1 !== e1) fail('the empty box of today after QUICK CAM (3): ' + JSON.stringify({ a1, same: cur1 === e1 }) + ' (want 3 pieces, 1 photo, still the box in progress)');
@@ -88,6 +93,20 @@ const NAME = 'v40_pieces_prompt_edges';
     const said = await t.ev('FLAG.info ? FLAG.info.msg : FLAG.errs.map(e => e.msg).join(" | ")');
     const want = `Boxes #${start0 + 1}, #${start0 + 2} were started with NEXT BOX in the Android camera`;
     if (!said.startsWith(want) || /#\d+, #\d+, #/.test(said)) fail('after the Android camera\'s DONE: ' + JSON.stringify(said) + ' (want "' + want + '…")');
+    // kept: a later ✓ (the last box going into the sheet) and 8 s don't take it away
+    const kept = () => t.ev('FLAG.errs.some(e => /started with NEXT BOX in the Android camera/.test(e.msg))');
+    await t.ev(`(notice('✓ Box #${start0 + 2} is in the sheet (row 12).'), 1)`);
+    await page.waitForTimeout(8600);
+    if (!await kept()) fail('the Android camera\'s "1 piece" message went with a later ✓ message or after 8 s (want it kept until those boxes are changed)');
+    // it goes once each of those boxes' Pieces is changed on its card
+    const ids = await t.ev(`JSON.stringify(allBoxes().filter(b => b.day === TODAY() && (b.seq === ${start0 + 1} || b.seq === ${start0 + 2})).sort((a, b) => a.seq - b.seq).map(b => b.id))`).then(JSON.parse);
+    const plus = async id => { await t.ev(`(S.expanded.add(${JSON.stringify(id)}), render(), 1)`); await page.locator(`[data-id="${id}"] [data-act="pcs"][data-d="1"]`).click(); await page.waitForTimeout(300); };
+    if (ids.length === 2) {
+      await plus(ids[0]);
+      if (!await kept()) fail('the "1 piece" message went when only the first of its two boxes was changed');
+      await plus(ids[1]);
+      if (await kept()) fail('both boxes now have 2 pieces, and the Android camera\'s "1 piece" message is still up');
+    } else fail('setup: the Android camera\'s boxes ' + JSON.stringify(ids));
     const note = await t.ev('(e => e ? e.textContent : "")(document.querySelector("#askPiecesNote"))');
     if (!/Android app/.test(note) || !/1 piece/.test(note)) fail('Settings → FEATURES does not say the Android camera\'s NEXT BOX can\'t ask: ' + JSON.stringify(note));
     if (t.errs.length) fail('page errors ' + JSON.stringify(t.errs));
