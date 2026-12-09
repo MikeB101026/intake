@@ -87,7 +87,8 @@ function serve(port, SITE) {
 // A phone: { t (page, ev, errs — as h.js's start gives), W, app, token, bodies (its own requests), lose {op: n} (done, then
 // the answer is lost on the way back), offline (true: nothing arrives), hook(op, body), setApp(app) (the app updated or
 // put back on the same storage), close() }.
-// askPieces: the piece count asked as a box starts (Settings → FEATURES): off unless asked for (as h.js).
+// askPieces: the piece count asked as a box starts (Settings → FEATURES; the old version's copy: its own setting, the same
+// way): off unless asked for (as h.js).
 async function phone(W, { app = 'v40', device = null, token, autoSend = false, wait = true, askPieces = false } = {}) {
   let port, SITE, srv;
   for (let tries = 0; ; tries++) {
@@ -108,6 +109,7 @@ async function phone(W, { app = 'v40', device = null, token, autoSend = false, w
   await page.addInitScript(([tk, auto, ask]) => {
     if (!localStorage.getItem('backendUrl')) { localStorage.setItem('backendUrl', 'https://backend.test/exec'); localStorage.setItem('backendToken', tk); if (!auto) localStorage.setItem('autoSend', '0'); }
     if (localStorage.getItem('askPieces') === null) localStorage.setItem('askPieces', ask ? '1' : '0');
+    if (localStorage.getItem('intake-v39:askPieces') === null) localStorage.setItem('intake-v39:askPieces', ask ? '1' : '0');   // (the old version's copy keeps its own)
   }, [tok, autoSend, askPieces]);
   await page.route('https://backend.test/**', async route => {
     let body = {}; try { body = JSON.parse(route.request().postData() || '{}'); } catch (e) {}

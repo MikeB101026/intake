@@ -2,8 +2,9 @@
 //  1) The committed v39/ is exactly what the tool builds now (a hand edit, or a copy of another source, fails here).
 //  2) The live copy: its own IndexedDB name, localStorage prefix (the current app's settings read through), cache and
 //     bar (in v39's sticky header, a Back button), the current app's built-in backend and manifest, offline from its own
-//     cache only, and no row with another box's code taken over (no "mark as sent" for it either); everything else is v39
-//     as it was (git 258f790).
+//     cache only, and no row with another box's code taken over (no "mark as sent" for it either); the piece count (owner,
+//     Dec 9 2026: its own askPieces, "How many pieces?" where a box starts, the card's Pieces, numbered labels);
+//     everything else is v39 as it was (git 258f790).
 //  3) The TEST copy (--test): the TEST app's names and settings, the TEST backend, a red TEST bar, never the live backend.
 //  4) The tool refuses a TEST copy without the TEST backend, a backend on the live copy, and a TEST copy on the live one
 //     (the old app's built-in backend, or the current app's when they differ).
@@ -44,18 +45,26 @@ try {
     || !html.includes('if (!d || d.foreign) return;')) fail('live copy: "mark as sent" offered for a row with another box\'s code');
   if (!sw.includes("const CACHE = 'intake-v39-copy-1';")) fail('live copy: cache name');
   if (man.name !== '700 Islands Intake (old v39)' || man.short_name !== 'Intake v39' || man.start_url !== './' || man.scope !== './') fail('live copy: manifest ' + JSON.stringify(man));
+  if (!html.includes("S.askPieces = ls.get('askPieces') !== '0';") || !html.includes('<input type="checkbox" id="setAskPieces"> Ask for the piece count on each new box</label>')
+    || !html.includes('<b id="pcTitle">How many pieces?</b>') || !html.includes('b = await newBox(pcTake());') || !html.includes("pieces: pcs || 1,") || !html.includes('data-field="pieces"')
+    || !html.includes('askPieces(finishCurrent, true)') || !html.includes('if (b) pcPrint(b); }')) fail('live copy: no piece count as in the current app');
   // only the expected lines differ from v39: gone are its theme colour, title, manifest link, IndexedDB name, its 3 ways
   // to take over a lost send's row and "mark as sent" on a repeat, its photo intakes Back waits for (page), its cache name, clean-up and offline copy
-  // (service worker); added are the bar, the storage prefix and the Back button
+  // (service worker); the lines the piece count hooks into (Dec 9 2026: QUICK CAM, NEXT BOX, the camera's keys, the box a
+  // photo starts and its pieces, numbered labels, automatic printing, the print pop-up); added are the bar, the storage
+  // prefix, the Back button and the piece count (its pop-up, switch, card field and block)
   const gone = (a, b) => { const set = new Set(b.split('\n')); return a.split('\n').filter(l => !set.has(l)).map(l => l.trim().slice(0, 40)); };
   const added = (a, b) => gone(b, a).length;
   const gh = gone(git('258f790:index.html'), html), gs = gone(git('258f790:sw.js'), sw);
   if (JSON.stringify(gh) !== JSON.stringify(['<meta name="theme-color" content="#15191', '<title>700 Islands Intake</title>', '<link rel="manifest" href="manifest.webm', "const r = indexedDB.open('intake', 1);",
+    'if (!b || b.sheetRow || b.day !== TODAY(', "$('#camBtn').addEventListener('click', (", "$('#newBoxBtn').addEventListener('click'", "document.addEventListener('keydown', e =",
     "$('#nativeCam').addEventListener('change", "} catch (e) { notice('A photo from the c", "$('#pickAll').addEventListener('change',",
-    'let hits;', 'hits = r.dupes;', 'try { dayRowSet.set(day, new Set(((await', 'const own = dupes.filter(d => isOwnLostR', 'const own = t && allBoxes().find(b => !b',
+    'async function newBox() {', 'const b = { id: uid(), day, seq, created', 'let hits;', 'hits = r.dupes;', 'try { dayRowSet.set(day, new Set(((await', 'const own = dupes.filter(d => isOwnLostR', 'if (S.autoPrint) for (const p of placed)',
+    'function printJobs(b, n, numbered, from ', 'if (numbered && n > 1) return Array.from', 'async function printLabel(b, auto, n, nu', 'const jobs = printJobs(b, n, numbered, f', 'const own = t && allBoxes().find(b => !b',
+    'const n = numbered ? 2 : 1;', "$('#ppName').textContent = numbered ? `$", "if (numbered) { $('#ppN').focus(); $('#p",
     '`<div class="muted" style="margin-top:6p', 'dupes.map((d, i) => `<button type="butto', 'const d = dupes[+btn.dataset.adopt]; if ']) || gs.length !== 3)
     fail(`live copy drops other v39 lines: ${JSON.stringify(gh)} ${JSON.stringify(gs)}`);
-  if (added(git('258f790:index.html'), html) > 49) fail(`live copy adds ${added(git('258f790:index.html'), html)} lines to v39's page (want the bar, the storage prefix and the Back button only)`);
+  if (added(git('258f790:index.html'), html) > 135) fail(`live copy adds ${added(git('258f790:index.html'), html)} lines to v39's page (want the bar, the storage prefix, the Back button and the piece count only)`);
   // 3) the TEST copy
   r = run([test, '--test', '--backend', TEST_URL]);
   if (r.status) throw new Error('TEST build failed: ' + (r.stderr || r.stdout));

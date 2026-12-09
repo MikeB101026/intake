@@ -21,7 +21,8 @@ const mine = P => P.t.page.evaluate(async () => {
   const b = await new Promise(res => { const q = d.transaction('boxes').objectStore('boxes').get('newboxaaaa'); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); });
   d.close();
   const ls = {};
-  for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (!k.startsWith('intake-v39:') && !k.startsWith('pace:')) ls[k] = localStorage.getItem(k); }
+  const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).sort();   // (in order: the browser's own order changes as keys come and go)
+  for (const k of keys) if (!k.startsWith('intake-v39:') && !k.startsWith('pace:')) ls[k] = localStorage.getItem(k);
   return JSON.stringify({ b, ls });
 });
 (async () => {

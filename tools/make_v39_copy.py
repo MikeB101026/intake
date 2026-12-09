@@ -19,6 +19,9 @@ current app and the TEST app, so the build keeps everything that origin shares a
   - it shares the phone's access code with the current app, so the backend sees one device: it never takes over a row
     that carries another box's code (its three ways of taking a sent box's row: syncDay's and planSend's lookups of a
     lost send, and the operator's "mark as sent" on a repeat, not offered for such a row)
+  - piece count, as in the current app (owner, Dec 9 2026: "same as v40"; PIECES below): "How many pieces?" as a new box
+    starts, the card's Pieces − N +, the sheet's PIECES (column C, which v39 already sends and updates from the box), labels
+    1 / N … N / N; Settings → "Ask for the piece count on each new box" (its own setting, on unless turned off)
 The built-in backend is the current app's (the copy's is checked to be the same), or with --test the TEST backend:
 --test builds the TEST app's copy (ID "intake-test-v39", the TEST app's address and code, a red TEST bar).
 
@@ -75,6 +78,89 @@ document.getElementById('oldBack').addEventListener('click', () => {
   } catch (e) { /* the old app didn't start: nothing of it runs, so nothing is cut off */ }
   location.replace('../');                                   // no step back into the old version: Back doesn't bounce
 });"""
+
+
+# The piece count (owner, Dec 9 2026: "same as v40": the current app's pcPrompt, askPieces, piecesOf, PRINT_MAX): one block
+# before v39's boot, the pop-up, the switch, and one-line hooks where v39 starts a box, shows a card and prints (main).
+PIECES_CSS = r"""/* (copy) piece count: the card's Pieces − N + and the pop-up's number */
+.pcs{display:flex;align-items:center;gap:6px}
+.pcs .btn{flex:none;width:44px;height:44px;padding:0;font-size:20px}
+.f .pcs input{flex:1;min-width:0;height:44px;padding:0 2px;text-align:center;font:600 17px var(--f-mono);-moz-appearance:textfield;appearance:textfield}
+.pcs input::-webkit-inner-spin-button,.pcs input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+#pcN{font:700 48px/1 var(--f-mono);width:3.4ch;text-align:center;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);padding:4px 0;-moz-appearance:textfield;appearance:textfield}
+</style>"""
+PIECES_SETTING = r"""    <label class="check"><input type="checkbox" id="setAskPieces"> Ask for the piece count on each new box</label>
+    <div class="muted">In the Android app, NEXT BOX in its camera can’t ask: those boxes are 1 piece (change Pieces on the card).</div>
+    <div class="muted" id="storeInfo"></div>"""
+PIECES_PROMPT = r"""<!-- (copy) piece count of the box about to start (Settings → Ask for the piece count): over the camera too -->
+<div class="pp" id="pcPrompt" hidden role="dialog" aria-modal="true" aria-labelledby="pcTitle" style="z-index:45">
+  <div class="pp-in">
+    <b id="pcTitle">How many pieces?</b>
+    <div class="muted" id="pcName"></div>
+    <div class="pp-count"><button type="button" class="btn pp-step" id="pcMinus" aria-label="One piece fewer">−</button><input id="pcN" type="number" inputmode="numeric" min="1" max="999" value="1" aria-label="How many pieces (tap to type)"><button type="button" class="btn pp-step" id="pcPlus" aria-label="One piece more">+</button></div>
+    <div class="row-actions"><button type="button" class="btn primary" id="pcGo">OK</button><button type="button" class="btn" id="pcCancel">Cancel</button></div>
+  </div>
+</div>
+<div class="lb" id="lb" hidden>"""
+PIECES_JS = r"""/* ================= OLD VERSION COPY: piece count (owner, Dec 9 2026: "same as v40") =================
+   QUICK CAM, PHONE CAMERA and PHOTOS ask "How many pieces?" when their photo starts a new box (OK with 1 goes on as before;
+   Cancel opens nothing), and so does the camera's NEXT BOX (Cancel: the box being shot goes on). Never for a photo into
+   the box in progress, + Camera on a card, a box from the sheet, or the Android camera's NEXT BOX (nothing can show over
+   it: 1 piece). The count is the sheet's PIECES (column C, sent and updated as before); the card's Pieces − N + changes it.
+   Labels: 1 / N … N / N (printing automatically, "Labels per box" of each, up to 5; over 99 pieces none print by
+   themselves). Off in Settings: no pop-up, every box is 1 piece unless its card says more. */
+S.askPieces = ls.get('askPieces') !== '0';
+const PCS_MAX = 999, PC = { v: 1, open: false, go: null, after: false, n: 0 };   // n: the count of the box the next photo starts
+function pcsOf(b) { return Math.max(1, parseInt((b.row || {}).pieces, 10) || 1); }
+function pcTake() { const n = PC.n || 1; PC.n = 0; return n; }         // (currentBox: the new box takes it, once)
+const inProgress = () => { const b = S.current && S.boxes.get(S.current); return b && !b.sheetRow && b.day === TODAY() ? b : null; };   // the box the next photo goes into
+const startsBox = () => !oldSaves && !(inProgress() || { photos: [] }).photos.length;   // (no photo on its way into one either)
+// go: what the tap does (opens the camera, the phone's camera or gallery; NEXT BOX: finishes the box being shot).
+function askPieces(go, next) {
+  if (!next && !startsBox()) return go();
+  if (!next) PC.n = 0;                                 // (a count given for a box that never started: gone)
+  if (!S.askPieces) return go();
+  const e = !next && inProgress();
+  PC.go = go; PC.after = !!next; PC.open = true;
+  $('#pcName').textContent = `Box #${e ? e.seq : 1 + Math.max(0, ...allBoxes().filter(x => x.day === TODAY()).map(x => x.seq || 0))} · you can change it on its card later`;
+  pcSet(1); $('#pcPrompt').hidden = false; $('#pcGo').focus();
+}
+function pcSet(n, typing) { PC.v = Math.min(PCS_MAX, Math.max(1, n || 1)); if (!typing) $('#pcN').value = String(PC.v); $('#pcMinus').disabled = PC.v <= 1; $('#pcPlus').disabled = PC.v >= PCS_MAX; }
+function pcShut() { PC.open = false; PC.go = null; $('#pcPrompt').hidden = true; }   // Cancel: nothing opens, nothing changes
+function pcDone(n) {
+  if (!PC.open) return;
+  const go = PC.go, after = PC.after; pcShut();
+  if (after) go();                                     // NEXT BOX: the box being shot is finished first; the count is the next one's
+  const e = !after && inProgress();                    // (an empty box left in progress: the next photo goes into it)
+  if (e) patchBox(e.id, x => { x.row.pieces = n; }).catch(() => {}); else PC.n = n;
+  if (!after) go();                                    // still in the tap: the phone's camera or gallery may open from here
+}
+$('#pcMinus').addEventListener('click', () => pcSet(PC.v - 1));
+$('#pcPlus').addEventListener('click', () => pcSet(PC.v + 1));
+$('#pcN').addEventListener('input', e => { const v = parseInt(e.target.value, 10); if (v >= 1) pcSet(v, v <= PCS_MAX); });
+$('#pcN').addEventListener('change', () => pcSet(PC.v));
+$('#pcN').addEventListener('focus', e => e.target.select());
+$('#pcN').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); pcDone(PC.v); } });   // (not a shot as well)
+$('#pcGo').addEventListener('click', () => pcDone(PC.v));
+$('#pcCancel').addEventListener('click', pcShut);
+$('#pcPrompt').addEventListener('click', e => { if (e.target === e.currentTarget) pcShut(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && PC.open) pcShut(); });
+// PHONE CAMERA and PHOTOS are labels that open the phone's camera or gallery by themselves: asked first, opened from OK.
+for (const l of document.querySelectorAll('label[for="nativeCam"], label[for="pickAll"]')) l.addEventListener('click', e => {
+  if (!startsBox()) return;
+  PC.n = 0; if (!S.askPieces) return;
+  e.preventDefault(); askPieces(() => $('#' + l.htmlFor).click());
+});
+$('#setAskPieces').checked = S.askPieces;
+$('#setAskPieces').addEventListener('change', e => { S.askPieces = e.target.checked; ls.set('askPieces', S.askPieces ? '1' : '0'); PC.n = 0; });
+function pcStep(id, d) { patchBox(id, x => { const p = pcsOf(x); x.row.pieces = Math.min(Math.max(PCS_MAX, p), Math.max(1, p + d)); x.edited.pieces = true; }); }   // the card's Pieces − / +
+function pcPrint(b) {                                  // printing automatically: N pieces are 1 / N … N / N, "Labels per box" of each
+  const n = pcsOf(b);
+  if (n > PRINT_MAX) notice(`Box #${b.seq} has ${n} pieces: print its labels from the card (labels go up to ${PRINT_MAX}).`, true);
+  else if (n > 1) printLabel(b, true, n, true, 1, n, S.autoPrintN); else printLabel(b, true, S.autoPrintN);
+}
+
+"""
 
 
 def bar(colour, text):
@@ -167,6 +253,37 @@ def main():
                     "  oldSaves++;\n  nativeQ = nativeQ.then(async () => {\n    try {\n      const r = await fetch(url, { cache: 'no-store' });", "app camera photos")
     html = sub_once(html, "    } catch (e) { notice('A photo from the camera couldn’t be saved. Take it again.', true); }\n  });",
                     "    } catch (e) { notice('A photo from the camera couldn’t be saved. Take it again.', true); } finally { oldSaves--; }\n  });", "app camera photos' end")
+    # PIECES (see PIECES_JS): where v39 starts a box (the pop-up first), keeps its count, shows and prints it.
+    html = sub_once(html, "</style>", PIECES_CSS, "styles' end")
+    html = sub_once(html, '    <div class="muted" id="storeInfo"></div>', PIECES_SETTING, "Settings' switches")
+    html = sub_once(html, '<div class="lb" id="lb" hidden>', PIECES_PROMPT, "the pop-ups")
+    html = sub_once(html, "/* ================= boot ================= */", PIECES_JS + "/* ================= boot ================= */", "boot")
+    html = sub_once(html, "$('#camBtn').addEventListener('click', () => {\n  if (window.AndroidIntake) { window.AndroidIntake.openCamera(); return; }   // Android app: its native camera\n  openCamera(null); camBoxLabel();\n});",
+                    "$('#camBtn').addEventListener('click', () => askPieces(() => {   // (copy: its piece count first)\n  if (window.AndroidIntake) { window.AndroidIntake.openCamera(); return; }   // Android app: its native camera\n  openCamera(null); camBoxLabel();\n}));", "QUICK CAM")
+    html = sub_once(html, "$('#newBoxBtn').addEventListener('click', async () => { await CAM.queue; finishCurrent(); });",
+                    "$('#newBoxBtn').addEventListener('click', async () => { await CAM.queue; askPieces(finishCurrent, true); });   // (copy: the next box's piece count)", "NEXT BOX")
+    html = sub_once(html, "document.addEventListener('keydown', e => { if (!$('#cam').hidden && (e.key",
+                    "document.addEventListener('keydown', e => { if (!$('#cam').hidden && !PC.open && (e.key", "the camera's keys (not while it asks)")
+    html = sub_once(html, "  if (!b || b.sheetRow || b.day !== TODAY()) { b = await newBox(); S.current",
+                    "  if (!b || b.sheetRow || b.day !== TODAY()) { b = await newBox(pcTake()); S.current", "the box the next photo starts")
+    html = sub_once(html, "async function newBox() {", "async function newBox(pcs) {", "a new box")
+    html = sub_once(html, "row: { customer: '', tracking: '', pieces: 1, weight: ''", "row: { customer: '', tracking: '', pieces: pcs || 1, weight: ''", "a new box's pieces")
+    inv = """      <div class="f"><label>Invoice</label><button type="button" class="inv ${row.invoice ? 'yes' : 'no'}" data-act="inv">${row.invoice ? 'INVOICE INCLUDED' : 'NO INVOICE'}</button></div>\n"""
+    html = sub_once(html, inv, inv + """      <div class="f"><label for="pc-${b.id}">Pieces</label><div class="pcs"><button type="button" class="btn small" data-act="pcs" data-d="-1" aria-label="One piece fewer"${pcsOf(b) <= 1 ? ' disabled' : ''}>−</button><input id="pc-${b.id}" data-field="pieces" type="number" min="1" max="${PCS_MAX}" inputmode="numeric" value="${pcsOf(b)}" autocomplete="off"><button type="button" class="btn small" data-act="pcs" data-d="1" aria-label="One piece more"${pcsOf(b) >= PCS_MAX ? ' disabled' : ''}>+</button></div></div>\n""", "the card's Pieces")
+    html = sub_once(html, "    case 'totals': toggleTotals(id); break;\n", "    case 'totals': toggleTotals(id); break;\n    case 'pcs': pcStep(id, +a.dataset.d); break;\n", "the card's Pieces − / +")
+    html = sub_once(html, "  else v = caps(v);\n", "  else if (field === 'pieces') v = Math.min(PCS_MAX, Math.max(1, parseInt(v, 10) || 1));   // (copy: Pieces typed)\n  else v = caps(v);\n", "the card's Pieces typed")
+    html = sub_once(html, "function printJobs(b, n, numbered, from = 1, to = n) {\n  if (numbered && n > 1) return Array.from({ length: to - from + 1 }, (_, i) => ({ piece: `${from + i} / ${n}`, copies: 1 }));",
+                    "function printJobs(b, n, numbered, from = 1, to = n, each = 1) {   // (copy: each, the labels of each number)\n  if (numbered && n > 1) return Array.from({ length: to - from + 1 }, (_, i) => ({ piece: `${from + i} / ${n}`, copies: each }));", "numbered labels")
+    html = sub_once(html, "async function printLabel(b, auto, n, numbered, from, to) {", "async function printLabel(b, auto, n, numbered, from, to, each) {", "printing")
+    html = sub_once(html, "    const jobs = printJobs(b, n, numbered, from, to);", "    const jobs = printJobs(b, n, numbered, from, to, Math.min(5, Math.max(1, parseInt(each, 10) || 1)));", "printing's jobs")
+    html = sub_once(html, "if (b) printLabel(b, true, S.autoPrintN); }   // setting: label(s) print as each box goes in", "if (b) pcPrint(b); }   // setting: label(s) print as each box goes in", "automatic printing")
+    html = sub_once(html, "  const n = numbered ? 2 : 1;\n  S.pp = { id: b.id, n, box: b, from: 1, to: n };\n  $('#ppName').textContent = numbered ? `${caps(b.row.customer)} · numbered 1 / N … N / N — how many?` : `${caps(b.row.customer)} · ${pieceOf(b)}`;",
+                    "  const pcs = pcsOf(b), typing = !!numbered, name = caps(b.row.customer); if (pcs > 1) numbered = true;   // (copy: a box of N pieces opens numbered with N)\n"
+                    "  const n = numbered ? Math.min(PRINT_MAX, Math.max(2, pcs > 1 ? pcs : 2)) : 1, big = pcs > PRINT_MAX ? `${pcs} pieces, but labels go up to ${PRINT_MAX}` : '';\n"
+                    "  S.pp = { id: b.id, n, box: b, from: 1, to: n };\n"
+                    "  $('#ppName').textContent = typing ? `${name} · numbered 1 / N … N / N — how many?${big ? ` (${big})` : ''}` : pcs > 1 ? `${name} · ${big ? big + ':' : pcs + ' pieces:'} 1 / ${n} … ${n} / ${n}` : `${name} · ${pieceOf(b)}`;", "the print pop-up")
+    html = sub_once(html, "  if (numbered) { $('#ppN').focus(); $('#ppN').select(); } else $('#ppPlus').focus();",
+                    "  if (typing) { $('#ppN').focus(); $('#ppN').select(); } else if (pcs > 1) $('#ppGo').focus(); else $('#ppPlus').focus();", "the print pop-up's focus")
     if a.test:
         html = sub_once(html, "<title>700 Islands Intake", "<title>TEST · OLD v39 · 700 Islands Intake", "title")
         html = sub_once(html, 'name="theme-color" content="#15191B"', 'name="theme-color" content="#8A1C17"', "theme colour")
