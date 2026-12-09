@@ -13,7 +13,7 @@ const NAME = 'v40_ui_flag_clears';
 (async () => {
   const ctl = { start: 119, v: 11 }, base = G.makeBackend4(ctl);    // (backend v11 with box codes: Code.gs itself)
   const backend = async (op, body, calls) => {
-    if (op === 'append' && ctl.refuse) { ctl.refuse--; await L.sleep(60); return { error: 'The backend is busy. Try again in a moment.' }; }
+    if (op === 'append' && ctl.refuse) { ctl.refuse--; await L.sleep(60); return { error: 'The sheet refused this (test). Try again.' }; }   // (not "The backend is busy": that one goes again by itself, no red message — v40_stuck_backend_busy)
     return base(op, body, calls);
   };
   let ok = true, why = '', t;
@@ -67,11 +67,11 @@ const NAME = 'v40_ui_flag_clears';
     ctl.refuse = 1;
     await t.ev('planSend([S.boxes.get("flagb")])');
     await G.idle(t);
-    if (!(await has(/The backend is busy/))) throw new Error('setup: no send error: ' + JSON.stringify(await kept()));
+    if (!(await has(/The sheet refused this \(test\)/))) throw new Error('setup: no send error: ' + JSON.stringify(await kept()));
     await t.ev('planSend([S.boxes.get("flagb")])');
     await G.idle(t);
     if (!(await sheetRow('flagb'))) throw new Error('setup: box #2 did not go into the sheet: ' + JSON.stringify(await kept()));
-    if (await has(/The backend is busy/)) fail('(2) box #2 is in the sheet and the flag still says its send failed: ' + JSON.stringify(await kept()) + ';');
+    if (await has(/The sheet refused this \(test\)/)) fail('(2) box #2 is in the sheet and the flag still says its send failed: ' + JSON.stringify(await kept()) + ';');
 
     // (3) its photos don't save (4 tries): the red message; they save later → it goes
     ctl.fail = ['photosId'];

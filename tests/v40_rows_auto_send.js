@@ -1,7 +1,8 @@
 // Owner decision (5 Dec 2026), checked through the app (it was a grep of index.html): a box whose AUTOMATIC send fails
 // is held with its error shown on its card, its finished read kept (no "read failed", no paid re-read), so the clean
 // boxes behind it still go out; a tap on Send sends it and clears the error. After 3 automatic failures in a row,
-// auto-send pauses until the app is reopened (the setting stays on: reopening sends again). (Owner, Dec 9 2026: boxes
+// auto-send pauses (the setting stays on: reopening sends again; owner, Dec 9 2026: it also starts again by itself after
+// 5 minutes, or with Resume auto-send — v40_stuck_backend_busy). (Owner, Dec 9 2026: boxes
 // ready together go in one request; a refused batch goes again one box at a time, so the failing box is tried once in
 // the batch and once alone, then held — v40_speed_auto_batch.)
 const G = require('./lib_g4.js'), L = G.L;
@@ -49,7 +50,7 @@ const NAME = 'v40_rows_auto_send';
     a = await st('a');
     if (!a.sheetRow || a.sendError || G.rowsWith(ctl, 'TBA100000000001').length !== 1) fail('the tap did not send it once and clear the error: ' + JSON.stringify(a));
     if (/Automatic send failed/.test(await card('a'))) fail('the card still shows the error');
-    // 3) three automatic failures in a row pause auto-send until the app is reopened
+    // 3) three automatic failures in a row pause auto-send (until reopened here: its 5 minutes never pass in this test)
     step = 'pause';
     for (const n of ['DAN', 'EVE', 'FAY']) refuse.add(n + ' REFUSED');
     await t.ev(`Promise.all([['d', 4, 'DAN REFUSED', 'TBA100000000004'], ['e', 5, 'EVE REFUSED', 'TBA100000000005'], ['f', 6, 'FAY REFUSED', 'TBA100000000006']].map(([id, seq, customer, tracking]) =>
@@ -60,7 +61,7 @@ const NAME = 'v40_rows_auto_send';
     if (await t.page.evaluate(() => localStorage.getItem('autoSend')) !== '1') fail('the pause was saved as auto-send off');
     await t.page.click('#gearBtn');
     await t.page.click('#setAutoSend'); await t.page.click('#setAutoSend');       // off and on again: still paused
-    if (!/Auto-send is paused until the app is reopened\./.test(await G.noticeText(t))) fail('the switch does not say the pause lasts until the app is reopened: ' + await G.noticeText(t));
+    if (!/Auto-send is paused: it starts again by itself, or tap Resume auto-send\./.test(await G.noticeText(t))) fail('the switch does not say auto-send is paused: ' + await G.noticeText(t));
     await t.page.click('#setBack');
     const before = Object.assign({}, tried);
     refuse.clear();

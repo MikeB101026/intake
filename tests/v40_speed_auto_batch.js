@@ -28,10 +28,10 @@ const spec = n => G.readyBox({ id: 'auto' + n + 'x', seq: n, row: { customer: 'B
     for (const n of [1, 2, 3, 4, 5]) { const s = await I.st(t, 'auto' + n + 'x'); if (!s.row || s.state !== 'ok' || !s.rid) fail(`box ${n} not in the sheet by its code: ` + JSON.stringify(s)); }
     await I.save(T);
     for (const n of [1, 5]) { const s = await I.st(t, 'auto' + n + 'x'); if (!s.linked) fail(`box ${n}: photos not saved`); }
-    // 2) a batch the backend refuses (busy): nothing is held, they go one at a time until one goes in, then together
+    // 2) a batch the backend refuses: nothing is held, they go one at a time until one goes in, then together
     await G.setLs(t, { autoSend: '0' });
     let refused = 0;
-    T.ctl.hook = async (op, body) => { if (op === 'append' && (body.rows || []).length > 1 && !refused) { refused++; await L.sleep(30); return { error: 'The backend is busy. Try again in a moment.' }; } };
+    T.ctl.hook = async (op, body) => { if (op === 'append' && (body.rows || []).length > 1 && !refused) { refused++; await L.sleep(30); return { error: 'The sheet refused this (test).' }; } };   // (a busy backend just goes again: v40_stuck_backend_busy)
     await G.seed(t, [6, 7, 8].map(spec));
     await G.setLs(t, { autoSend: '1' }); await t.ev('S.autoSend = true, 1'); await L.waitFor(t, 'Array.isArray(S.watch)', 10000);
     const m2 = I.mark(T);
