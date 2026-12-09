@@ -875,6 +875,7 @@ function claim_(req, who) {
     if (cand.length > 1) refuse_('TWINS', 'Rows ' + cand.join(' and ') + ' hold exactly this, so the app can’t tell which is this box. Nothing was attached.', { rows: cand });
     const R = cand[0], had = idAt_(sh, R);
     if (had) refuse_('TAKEN', 'Row ' + R + ' already belongs to another box. Nothing was attached.', { row: R, bid: had });
+    heldOther_(sh, tab, R, boxId);                      // (another box's hold still on R: refused)
     own.forEach(r => { const v = idAt_(sh, r); if (v && idPart_(v) === boxId) sh.getRange(r, col).setValue(''); });   // its old code on an emptied row
     if (own.length) codesCheck_(sh, tab, ids, own, x => idPart_(x) === boxId, a => !rowsOfBox_(a, boxId).length);   // (read back: MOVED)
     own.forEach(r => lift_(sh, tab, ids[r - 2], r, who, 'attached to row ' + R));   // (held: the red comes off with the code)
@@ -1043,6 +1044,17 @@ function endNoRow_(sh, tab, stamp, who, to) {
   if (!stamp || !holds_(tab)[stamp]) return;
   const rec = readHold_(stamp, tab);
   if (rec) noRowEnd_(sh, tab, stamp, rec, holdBy_(who), null, to);
+}
+/** claim attach: row R (no code) still carries another box's hold — its record, its own HELD block in R's note, its red
+ *  still on R (a held row cleared as a whole and another delivery typed in). Refused: nothing is un-held silently; once
+ *  that hold is released, the same Attach works (owner, Dec 9 2026). */
+function heldOther_(sh, tab, R, boxId) {
+  const other = Object.keys(holds_(tab)).filter(st => idPart_(st) !== boxId && holds_(tab)[st].hdr);
+  const note = other.length ? String(sh.getRange(R, 1).getNote() || '') : '';
+  const mine = note ? other.map(st => readHold_(st, tab)).filter(rec => rec && ownNote_(note, rec)) : [];
+  if (!mine.length) return;
+  const bg = sh.getRange(R, 1, 1, idCol_() - 1).getBackgrounds()[0].map(c => String(c).toLowerCase());
+  if (mine.some(rec => bg.indexOf(rec.c) >= 0)) refuse_('HELD_OTHER', 'This row is still held for another box — release that hold first. Nothing was attached.', { row: R });
 }
 /** An op took code stamp off row R (its read-back confirmed it): a hold of that code ends there, for every app build. */
 function lift_(sh, tab, stamp, R, who, why) {

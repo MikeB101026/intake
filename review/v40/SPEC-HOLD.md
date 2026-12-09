@@ -1621,5 +1621,13 @@ From the round-3 review (Dec 7), built on TEST at the owner's word ("fix the 6 r
   repeat bar, not the box's own `heldTrk` (a repeat auto-send left) or `mayBeIn`, so the hold got a send of its own and
   the notice said "…once it is ready" for a box that never goes by itself. Now both count: no send, "…when you send it".
   Test: `v40_hold_app_decides`.
+- **2.8 Attach onto a row still held for ANOTHER box** (owner, Dec 9 2026: refuse). A held row cleared as a whole (code
+  gone, red and HELD note left) with another delivery typed in: Attach, or "Mark as sent" (the same claim), put the
+  other box's code there, and the row stayed red under the first box's hold. Now `claim` attach refuses `HELD_OTHER`
+  when row R's note holds the un-ended block of a hold record of another box id and R still has that hold's red
+  (`heldOther_`); nothing is written, nothing un-held. The card says "This row is still held for another box — release
+  that hold first." Once that hold is released (its row gets its colors back), the same Attach works. Red the office
+  took off by hand: not held there any more, Attach works. Needs the new Code.gs. Tests: `v40_hold_backend_attach_other`,
+  `v40_hold_app_attach_other`.
 - **Left as it is:** a phone linked again whose Attach answer got lost does not find the box's new row by itself (the
   sheet check looks a box up by its old code); a second Attach finds it ("again"). Not a hold matter.

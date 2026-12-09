@@ -4299,6 +4299,7 @@ const claimText = (e, row, b) => ({
   NOT_EXACT: `Row ${row} changed in the sheet since it was shown. Nothing was attached — open the list again.`,
   TWINS: `Two rows of ${capsDate((b && (b.rowDay || b.day)) || S.day)} hold exactly this, so the app can’t tell which is this box. Nothing was attached.`,
   TAKEN: `Row ${row} already belongs to another box. Nothing was attached.`,
+  HELD_OTHER: 'This row is still held for another box — release that hold first.',   // (owner, Dec 9 2026)
   MOVED: b ? movedText(b, +((e.info || {}).row) || row) : e.message })[e.code] || e.message;
 let confirmDelPanel = false;
 function deleteConfirmHtml(b) {
