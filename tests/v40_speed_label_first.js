@@ -17,6 +17,8 @@ const BIG = { 1: 'BOX 1', 3: 'BOX 3' };
   T.ctl.hook = async (op, body) => {
     seen.push({ op, ids: (body.rows || []).map(r => r.id), name: body.name || '', piece: body.piece || '', jobs: (body.jobs || []).map(j => j.piece) });
     if ((op === 'ping' || op === 'dayRows') && many) return Object.assign(T.be.call(body), { many: 1 });   // (the update: ping and sheet check)
+    if ((op === 'ping' || op === 'dayRows') && !many) { const r = T.be.call(body); delete r.many; return r; }   // (the live v11: no many, even on a Code.gs that has it)
+    if (op === 'printAddMany' && !many) return { error: 'Unknown request.' };
     if (op === 'printAdd') await L.sleep(400);             // a label request takes a while (the 4 at a time then matter)
     if (op === 'printAddMany' && many) {                   // printAddMany as the backend update has it: all or none, on Code.gs's own queue
       await L.sleep(400);
