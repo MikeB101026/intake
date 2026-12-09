@@ -1570,9 +1570,9 @@ function pcDone(n) {
 function pcCancel() { if (PC.open) pcShut(); }     // nothing opens, nothing changes
 // The count of the box being started: into that box at once, or kept for the box its first photo starts. hand: a tap
 // in the camera — a change by hand, as the card's Pieces.
-function pcPut(n, hand) {
+function pcPut(n) {                               // (not a hand fix: the count asked as the box starts, like the pop-up's)
   PC.v = n; pcShow();
-  if (PC.box && S.boxes.has(PC.box)) patchBox(PC.box, x => { x.row.pieces = n; if (hand) (x.edited = x.edited || {}).pieces = true; }).catch(() => {});
+  if (PC.box && S.boxes.has(PC.box)) patchBox(PC.box, x => { x.row.pieces = n; }).catch(() => {});
   else { PC.box = null; PC.ans.set(PC.want, n); }
 }
 function pcShow() { $('#camPcN').textContent = String(PC.v); $('#camPcMinus').disabled = PC.v <= 1; $('#camPcPlus').disabled = PC.v >= PCS_MAX; }
@@ -1619,7 +1619,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && PC.open) p
 // The camera's PIECES − / +: a tap never takes the focus (Enter, the volume key, a shutter remote stay shots).
 for (const [id, d] of [['#camPcMinus', -1], ['#camPcPlus', 1]]) {
   for (const ev of ['pointerdown', 'mousedown']) $(id).addEventListener(ev, e => e.preventDefault());
-  $(id).addEventListener('click', e => { e.currentTarget.blur(); const p = PC.v; pcPut(Math.min(Math.max(PCS_MAX, p), Math.max(1, p + d)), true); });
+  $(id).addEventListener('click', e => { e.currentTarget.blur(); const p = PC.v; pcPut(Math.min(Math.max(PCS_MAX, p), Math.max(1, p + d))); });
 }
 // PHONE CAMERA and PHOTOS are labels that open the phone's camera or gallery by themselves: asked first, opened from OK.
 for (const l of document.querySelectorAll('.start label')) l.addEventListener('click', e => {

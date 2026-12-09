@@ -95,7 +95,7 @@ const NAME = 'v40_pieces_prompt_timing';
     // 3) box 6 has its photo: + is its Pieces at once, − back to 1
     await page.click('#camPcPlus'); await page.waitForTimeout(300);
     const c1 = await cur();
-    if (!c1 || c1.seq !== 6 || c1.pieces !== 2 || !c1.ed) fail('+ on box 6 (has its photo) did not make it 2 pieces at once: ' + JSON.stringify(c1));
+    if (!c1 || c1.seq !== 6 || c1.pieces !== 2 || c1.ed) fail('+ on box 6 (has its photo) did not make it 2 pieces at once (and not a hand fix): ' + JSON.stringify(c1));
     await page.click('#camPcMinus'); await page.waitForTimeout(300);
     const c2 = await cur();
     if (!c2 || c2.pieces !== 1 || await shown() !== '1') fail('− on box 6: ' + JSON.stringify(c2) + ' shows ' + await shown());
