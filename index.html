@@ -780,7 +780,9 @@ async function api(op, payload) {
   if (!S.cfg.url || !S.cfg.token) throw new Error('This device isn’t connected. Tap Link this device at the top.');
   return post(S.cfg.url, Object.assign({ op, token: S.cfg.token }, payload || {}));
 }
+let lastCall = Date.now();                             // (keep warm) when the backend was last asked anything
 async function post(url, body) {
+  lastCall = Date.now();
   let r;
   try {
     r = await fetch(url, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) });
@@ -1306,18 +1308,21 @@ async function readBox(id, opts) {
     const t1 = performance.now();
     let r = null, escalated = false;
     // The operator typed the tracking number in the note: that counts as the second reading (no high re-read for it).
-    const byNote = x => {
-      if (!x || !x.verify || x.verify.match) return x;
-      if (x.verify.sure && x.verify.second && !/\?/.test(x.verify.second)) return x;   // a clear close-up reading that disagrees is never overruled by the note
-      const rt = alnum(normTrack(x.res && x.res.tracking));
-      return rt.length >= 8 && alnum(noteUsed).includes(rt) ? Object.assign({}, x, { verify: Object.assign({}, x.verify, { match: true, by: 'note' }) }) : x;
-    };
+    const byNote = x => byNoteOf(x, noteUsed);
     // Fast path: most of the box was already read while it was being shot (see readAhead).
     if (first === 'medium' && !careful) r = byNote(await readAhead(b0, labels, items).catch(() => null));
     if (r) {
-      // Only the LABEL is re-read at high when it looks unsure; the contents stay as read.
-      if (unsure(r) && labels.length && performance.now() - T0 < READ_BUDGET_MS / 2) {
-        const lab = await startLabelRead(preOf(b0.id), labels, 'high', b0.note).catch(() => null);
+      // Only the LABEL is re-read at high when it looks unsure; the contents stay as read. One started while the box was
+      // shot (9 DEC 2026, startLabelRead) for these label photos and this note is taken (or waited for) whatever the time;
+      // if it failed or its tracking check failed, it is asked again as before (within the time budget), and never used
+      // (so the box is never worse off than with the re-read asked at Finish).
+      const pre = preOf(b0.id), early = pre.high.key === labelKeyOf(labels, 'high', b0.note) && !!pre.high.p;
+      if (unsure(r) && labels.length && (early || performance.now() - T0 < READ_BUDGET_MS / 2)) {
+        let lab = await startLabelRead(pre, labels, 'high', b0.note).catch(() => null);
+        if (early && !labelUsable(lab)) {
+          if (pre.high.key === labelKeyOf(labels, 'high', b0.note)) pre.high = { key: '', p: null };
+          lab = performance.now() - T0 < READ_BUDGET_MS / 2 ? await startLabelRead(pre, labels, 'high', b0.note).catch(() => null) : null;
+        }
         if (lab && lab.res && typeof lab.res === 'object') {
           const extraFlags = (Array.isArray(lab.res.flags) ? lab.res.flags : []).map(caps).filter(Boolean);
           r = byNote(Object.assign({}, r, { res: Object.assign({}, lab.res, { invoice: !!(r.res.invoice || lab.res.invoice) }), verify: verifyOf(lab.res, lab.v), flags: [...new Set([...r.flags, ...extraFlags])] }));
@@ -1420,26 +1425,63 @@ async function readOnce(b0, labels, items, effort, careful) {
    every contents photo is read on its own as soon as it's sorted. When the box is finished,
    only the results are combined, so the wait after NEXT BOX is a few seconds, not a full read. */
 S.pre = new Map();                                     // boxId -> { labelKey, labelP, items: Map(photoId -> promise) }
-function preOf(boxId) { let x = S.pre.get(boxId); if (!x) { x = { labelKey: '', labelP: null, checkKey: '', checkP: null, items: new Map() }; S.pre.set(boxId, x); } return x; }
+function preOf(boxId) { let x = S.pre.get(boxId); if (!x) { x = { labelKey: '', labelP: null, high: { key: '', p: null }, check: {}, items: new Map() }; S.pre.set(boxId, x); } return x; }   // (high: the early high re-read; check: the tracking check per effort)
 const labelKeyOf = (labels, effort, note) => labels.map(x => x.id).join(',') + '|' + effort + '|' + (note || '');
 function labelRead(pre, labels, effort, note) {
   const lb = labels.slice(0, 6), lp = lb.find(p => p.lbox) || lb[0];
   const mainP = claude({ system: SYS, prompt: LABEL_PROMPT(lb.length, capsDate(TODAY()), note), effort, images: lb.map(p => ({ blob: p.blob, max: SIZE.label })) });
-  // The tracking check never sees the note, so a new note reuses it (a failed check is tried again next time).
-  const ck = lb.map(p => p.id + ':' + (p.lbox || '')).join(',') + '|' + effort;
-  if (pre.checkKey !== ck || !pre.checkP) {
-    pre.checkKey = ck;
-    const cp = pre.checkP = (async () => claude({ prompt: VERIFY_PROMPT, images: [{ blob: await labelCrop(lp), max: SIZE.label }], effort }))()
-      .catch(() => { if (pre.checkP === cp) pre.checkKey = ''; return null; });
+  // The tracking check never sees the note, so a new note reuses it (a failed check is tried again next time). One per
+  // effort (9 DEC 2026): the early high re-read's check never replaces the medium one's.
+  const ck = lb.map(p => p.id + ':' + (p.lbox || '')).join(','), c = pre.check[effort] || (pre.check[effort] = { key: '', p: null });
+  if (c.key !== ck || !c.p) {
+    c.key = ck;
+    const cp = c.p = (async () => claude({ prompt: VERIFY_PROMPT, images: [{ blob: await labelCrop(lp), max: SIZE.label }], effort }))()
+      .catch(() => { if (c.p === cp) c.key = ''; return null; });
   }
-  return Promise.all([mainP, pre.checkP]).then(([res, v]) => ({ res, v }));
+  return Promise.all([mainP, c.p]).then(([res, v]) => ({ res, v }));
 }
 function itemRead(p) { return claude({ system: SYS, prompt: ITEM_PROMPT, effort: 'low', images: [{ blob: p.blob, max: SIZE.inside }] }); }
 function startLabelRead(pre, labels, effort, note) {
-  pre.labelKey = labelKeyOf(labels, effort, note);
-  pre.labelP = labelRead(pre, labels, effort, note); pre.labelP.catch(() => {});
-  return pre.labelP;
+  // 9 DEC 2026 (read while shooting): a high re-read is kept apart (pre.high) and taken again for the same label photos and
+  // note instead of being asked twice; one that failed, or whose tracking check failed (a tracking but no check), is let
+  // go: the next ask is a new one, as before.
+  const key = labelKeyOf(labels, effort, note), hi = effort === 'high';
+  if (hi && pre.high.key === key && pre.high.p) return pre.high.p;
+  const p = labelRead(pre, labels, effort, note);
+  if (hi) {
+    pre.high = { key, p };
+    const drop = () => { if (pre.high.p === p) pre.high = { key: '', p: null }; };
+    p.then(lab => { if (!labelUsable(lab)) drop(); }, drop);
+    return p;
+  }
+  pre.labelKey = key; pre.labelP = p; p.catch(() => {});
+  // A medium read that looks unsure (as readBox judges a label: unsure, the note as a second reading) starts its high
+  // re-read while the box is still shot: Finish takes it instead of asking it after the merge. Only while this is still the
+  // box's current label read (its photos and note), once its label has been quiet for EARLY_QUIET_MS (no newer label read
+  // started: a second label photo coming makes it a new read) and no photo of the box is still being sorted (at most 10 s
+  // more); never with "Always read at high", for a box read carefully before (Read again), or once the box is finished
+  // (its read asks the high re-read itself, as before).
+  const box = S.boxes.get(labels[0] && labels[0].box), t0 = Date.now();
+  if (box) p.then(lab => {
+    if (!lab || !lab.res || typeof lab.res !== 'object') return;
+    const r0 = { res: lab.res, verify: verifyOf(lab.res, lab.v), flags: (Array.isArray(lab.res.flags) ? lab.res.flags : []).map(caps).filter(Boolean), hasLabel: true };
+    if (!unsure(byNoteOf(r0, note))) return;
+    let tries = 0;
+    const go = () => {
+      const bx = S.boxes.get(box.id);
+      if (pre.labelP !== p || S.pre.get(box.id) !== pre || !bx || S.alwaysHigh || (bx.read && bx.read.careful) || S.active.has(bx.id) || S.readQ.some(j => j.id === bx.id)) return;
+      const sorting = bx.photos.some(id => S.sortP.has(id));
+      const wait = Math.max(t0 + EARLY_QUIET_MS - Date.now(), sorting && tries < 40 ? 250 : 0);
+      if (wait > 0) { tries++; setTimeout(go, wait); return; }
+      startLabelRead(pre, labels, 'high', note).catch(() => {});
+    };
+    go();
+  }, () => {});
+  return p;
 }
+const EARLY_QUIET_MS = 3000;
+/* A label read Finish can take: its answer, and its tracking check when it read a tracking (a check that failed: asked again). */
+const labelUsable = lab => !!(lab && lab.res && typeof lab.res === 'object' && !(lab.res.tracking && !lab.v));
 function preRead(p) {
   if (!p || !p.box || !p.kind || !S.cfg.url || !S.cfg.token) return;
   const b = S.boxes.get(p.box); if (!b || b.sheetRow) return;
@@ -1490,6 +1532,13 @@ async function readAhead(b0, labels, items) {
   }
   res.invoice = invoice;
   return { res, verify: verifyOf(res, lab && lab.v), contents, flags: [...new Set(flags)], hasLabel: !!labels.length, ahead: true };
+}
+/* The operator typed the tracking number in the note: that counts as the second reading (no high re-read for it). */
+function byNoteOf(x, note) {
+  if (!x || !x.verify || x.verify.match) return x;
+  if (x.verify.sure && x.verify.second && !/\?/.test(x.verify.second)) return x;   // a clear close-up reading that disagrees is never overruled by the note
+  const rt = alnum(normTrack(x.res && x.res.tracking));
+  return rt.length >= 8 && alnum(note).includes(rt) ? Object.assign({}, x, { verify: Object.assign({}, x.verify, { match: true, by: 'note' }) }) : x;
 }
 /* Worth a second, high-effort read? Only for the things that cost the most when wrong. */
 function unsure(r) {
@@ -1855,6 +1904,22 @@ async function loadPics(b) {
   finally { picsLoading.delete(b.id); }
 }
 setInterval(syncDay, 30000);
+/* Keep warm (9 DEC 2026): while the app is open and on screen, the backend is asked something at least every 4 minutes,
+   so Apps Script doesn't go cold between boxes: a plain GET of its address (its doGet: no access code, no lock, no sheet),
+   only when nothing else went to it for 4 minutes (the day's list refresh every 30 s usually does it already). Never
+   while hidden, never awaited by anything, no message whatever happens. */
+let KEEP_WARM_MS = 240000, KEEP_WARM_TICK = 15000;
+function warmPing() {
+  try {
+    if (!document.hidden && S.cfg.url && Date.now() - lastCall >= KEEP_WARM_MS) {
+      lastCall = Date.now();
+      fetch(S.cfg.url, { method: 'GET', mode: 'no-cors', cache: 'no-store', credentials: 'omit' }).catch(() => {});
+    }
+  } catch (e) {}
+}
+function keepWarm() { warmPing(); setTimeout(keepWarm, KEEP_WARM_TICK); }
+setTimeout(keepWarm, KEEP_WARM_TICK);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) warmPing(); });   // back on screen: at once (if 4 minutes)
 document.addEventListener('visibilitychange', () => { if (!document.hidden) syncDay(); });
 /* "Print label" opens this: + / − picks how many, then Print. */
 /* "Print 1/N…" on the card opens it numbered, with the count selected so the total can be typed straight away. */
