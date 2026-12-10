@@ -115,7 +115,9 @@ button{cursor:pointer}
 .f label{font:700 12px/1 var(--f-display);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 .f input,.f textarea{width:100%;border:1px solid var(--line);border-radius:6px;background:var(--bg);padding:8px 10px;text-transform:uppercase}
 .f input.trk{font-family:var(--f-mono)}
-.f textarea{min-height:92px;resize:vertical;font-size:15px;line-height:1.45}
+.f textarea{min-height:92px;resize:vertical;font-size:15px;line-height:1.45;field-sizing:content;max-height:70vh}
+.line textarea.pl{display:block;width:100%;min-height:0;resize:none;field-sizing:content;border:1px solid var(--line);border-radius:6px;background:var(--bg);padding:6px 8px;font:inherit;font-size:14px;line-height:1.35;text-transform:uppercase;overflow:auto}
+.line textarea.pl:focus{border-color:var(--ink);outline:none}
 .inv{border:0;border-radius:6px;padding:9px 10px;font-weight:700}
 .inv.no{background:var(--bad-bg);color:var(--bad-ink)}
 .inv.yes{background:var(--ok-bg);color:var(--ok-ink)}
@@ -1588,7 +1590,7 @@ function reasons(b) {
 }
 function isDirty(b) {
   if (!b.sheetRow || !b.sentCells) return false;
-  return cells(b).slice(0, 7).some((v, i) => caps(v) !== caps(b.sentCells[i]));
+  return cells(b).slice(0, 7).some((v, i) => !sameCell(i, v, b.sentCells[i]));   // (bullets: a row sent with /// is the same items)
 }
 function viewStatus(b) {
   if (S.sending.has(b.id)) return 'sending';
@@ -1601,10 +1603,13 @@ function viewStatus(b) {
   return reasons(b).length && !b.ok ? 'check' : 'ready';
 }
 const STATUS_TEXT = { sending: 'Sending…', unread: 'Not read', queued: 'Waiting', reading: 'Reading…', error: 'Error', wrong: 'Not in sheet', check: 'Check', ready: 'Ready', sent: 'In sheet', dirty: 'Changed' };
+/* (bullets, 10 DEC 2026) a Contents text's items: split on " ///" or a new line, a leading • · * dropped */
+const itemsOf = v => String(v ?? '').split(/\s*\/\/\/\s*|\n+|\s+•\s+/).map(s => s.replace(/^\s*[•·*]\s*/, '').trim()).filter(Boolean);
+const bulleted = v => itemsOf(v).map(s => '• ' + s).join('\n');
+const sameCell = (i, a, c) => i === 6 ? itemsOf(a).map(caps).join('\n') === itemsOf(c).map(caps).join('\n') : caps(a) === caps(c);
 function cells(b, oneLine) {
   const r = b.row;
-  const contents = oneLine ? String(r.contents || '').replace(/\s*\n\s*/g, ' ').replace(/\s*\/\/\/\s*/g, ' /// ').trim()
-    : String(r.contents || '').replace(/\s*\/\/\/\s*\n?\s*/g, ' ///\n').replace(/\s*\/\/\/\s*$/, '');
+  const contents = oneLine ? itemsOf(r.contents).map(s => '• ' + s).join(' ') : bulleted(r.contents);   // (bullets: one item a line, • in front)
   return [r.customer, r.tracking, String(r.pieces || 1), String(r.weight ?? ''), r.shipper, r.invoice ? 'INVOICE INCLUDED' : 'NO INVOICE', contents, capsDate(b.day)];
 }
 async function loadWatch() {
@@ -1838,7 +1843,7 @@ async function printLabel(b, auto, n, numbered, from, to, each) {
 let syncBusy = false, picsOff = false;
 const goneRows = () => { try { return JSON.parse(ls.get('goneRows') || '[]'); } catch (e) { return []; } };
 function rowFromCells(c) {                // sheet cells → the box's row, in the app's own format
-  const lines = String(c[6] || '').split(/\s*\/\/\/\s*|\n+/).map(s => s.trim()).filter(Boolean);
+  const lines = itemsOf(c[6]);                     // (bullets: • lines and older /// rows alike)
   return { customer: String(c[0] || '').trim(), tracking: String(c[1] || '').trim(), pieces: parseInt(c[2], 10) || 1, weight: String(c[3] ?? '').trim(),
     shipper: String(c[4] || '').trim(), invoice: /INVOICE INCLUDED/i.test(c[5] || ''), contents: lines.join(' ///\n') };
 }
@@ -1856,7 +1861,7 @@ async function syncDay() {
       const mine = allBoxes().find(b => b.day === day && +b.sheetRow === +r.row);
       if (mine) {
         const norm = v => caps(v).replace(/\s+/g, ' ');
-        const changed = !mine.sentCells || sc.slice(0, 7).some((v, i) => norm(v) !== norm(mine.sentCells[i]));
+        const changed = !mine.sentCells || sc.slice(0, 7).some((v, i) => i === 6 ? !sameCell(6, v, mine.sentCells[6]) : norm(v) !== norm(mine.sentCells[i]));
         if (changed && !isDirty(mine) && !S.active.has(mine.id)) await patchBox(mine.id, x => { x.row = row; x.sentCells = sc; x.proof = proofFrom(row); });
         if (mine.imported && JSON.stringify(mine.pics || []) !== JSON.stringify(r.pics || [])) await patchBox(mine.id, x => { x.pics = r.pics || []; });
         continue;
@@ -1992,7 +1997,7 @@ async function updateRows() {
         const cur = sheetNow.get(b.day).find(r => +r.row === +b.sheetRow);
         if (cur) out = mine.map((v, i) => {
           const now = String(cur.cells[i] ?? '');
-          if (caps(v) === caps(b.sentCells[i] ?? '')) return now;
+          if (sameCell(i, v, b.sentCells[i] ?? '')) return now;
           if (String(v ?? '').trim() === '' && now.trim() !== '') return now;
           return v;
         });
@@ -2053,6 +2058,52 @@ function lineStep(id, i, d) {
 function lineSame(id, i) {          // the upper line's name and count stay: it's one item, not two added together
   setProof(id, p => { if (i > 0 && p[i]) { p[i - 1] = { ...p[i - 1], photos: [...new Set([...(p[i - 1].photos || []), ...(p[i].photos || [])])] }; p.splice(i, 1); } return p; });
 }
+/* 10 DEC 2026: Contents leads. A Contents edit rebuilds Photo proof, so the lines beside the photos are always what goes
+   in the sheet: a typed line takes the photos of the proof line with the same item (count aside); the lines left over
+   are paired in order when as many were added as removed (a renamed line keeps its photos), otherwise a new line has
+   none and a removed line's photos drop to the loose photos under the lines. With "No (TOTAL)" a line typed without a
+   count keeps its old one (the counts are kept, hidden). */
+const hasTotal = l => /\(\d+\s*TOTAL\)\s*$/i.test(l);
+const keepQty = (x, l, old) => x.noTotals && old && !hasTotal(l) ? contentsLine({ item: l, qty: lineQty(old.line) }) : l;
+function reProof(x, contents) {
+  const old = x.proof || [], used = new Set(), name = l => noTotal(l).trim();
+  const lines = String(contents || '').split(' ///\n').map(caps).filter(Boolean);
+  const at = lines.map(l => { const j = old.findIndex((c, k) => !used.has(k) && name(c.line) === name(l)); if (j >= 0) used.add(j); return j; });
+  const freeOld = old.map((c, k) => k).filter(k => !used.has(k)), freeNew = at.map((j, i) => i).filter(i => at[i] < 0);
+  if (freeOld.length === freeNew.length) freeNew.forEach((i, n) => { at[i] = freeOld[n]; });
+  return lines.map((l, i) => ({ ...(old[at[i]] || { photos: [] }), line: keepQty(x, l, old[at[i]]) }));
+}
+/* 10 DEC 2026: a Photo proof line edited in place (tap it): Contents follows. Emptied: the line goes, its photos drop to
+   the loose row. The line is the one that showed the text the box had (was), never another that took its place. */
+function editLine(id, i, v, was) {
+  const t = caps(String(v).replace(/\s*\/\/\/\s*/g, ' ')), x = S.boxes.get(id);
+  const shown = c => x && x.noTotals ? noTotal(c.line) : c.line;
+  setProof(id, p => {
+    const k = p[i] && shown(p[i]) === was ? i : p.findIndex(c => shown(c) === was);
+    if (k >= 0) { if (t) p[k] = { ...p[k], line: keepQty(x, t, p[k]) }; else p.splice(k, 1); }
+    return p;
+  });
+}
+/* 10 DEC 2026: a card whose Contents or Photo proof changed is drawn again at once, even with the cursor in it (its lines
+   and their buttons moved); the cursor goes back to the same box (Contents, or the proof line with the same text), with
+   anything typed there already. */
+const redraw = new Set();
+function refocus(card, old) {
+  const m = old.id ? card.querySelector('#' + CSS.escape(old.id))
+    : old.dataset.field === 'proofline' ? [...card.querySelectorAll('textarea.pl')].find(x => x.dataset.was === old.dataset.was) : null;
+  if (!m) return;
+  if (old.value !== old.defaultValue) m.value = old.value;
+  m.focus({ preventScroll: true });
+  try { m.setSelectionRange(old.selectionStart, old.selectionEnd); } catch (e) {}
+}
+/* 10 DEC 2026: the line a + / − / "Same as above" button sits on, found by the text its line showed (a tap right after a
+   Contents edit comes before the card is drawn again: its place may belong to another line by then); -1: gone */
+function lineAt(id, a) {
+  const x = S.boxes.get(id), i = +a.dataset.i, l = a.closest('.line'), el = l && l.querySelector('textarea.pl'), was = el && el.dataset.was;
+  if (!x || was == null) return i;
+  const shown = c => x.noTotals ? noTotal(c.line) : c.line, p = x.proof || [];
+  return p[i] && shown(p[i]) === was ? i : p.findIndex(c => shown(c) === was);
+}
 function cardHtml(b) {
   const vs = viewStatus(b), row = b.row, ex = S.expanded.has(b.id);
   const last4 = row.tracking ? '…' + String(row.tracking).replace(/\s/g, '').slice(-4) : '';
@@ -2081,12 +2132,12 @@ function cardHtml(b) {
       <div class="f"><label for="pc-${b.id}">Pieces</label><div class="pcs"><button type="button" class="btn small" data-act="pcs" data-d="-1" aria-label="One piece fewer"${pcsOf(b) <= 1 ? ' disabled' : ''}>−</button><input id="pc-${b.id}" data-field="pieces" type="number" min="1" max="${PCS_MAX}" inputmode="numeric" value="${pcsOf(b)}" autocomplete="off"><button type="button" class="btn small" data-act="pcs" data-d="1" aria-label="One piece more"${pcsOf(b) >= PCS_MAX ? ' disabled' : ''}>+</button></div></div>
       <div class="f wide"><label for="sh-${b.id}">Shipper / origin</label><input id="sh-${b.id}" data-field="shipper" value="${esc(row.shipper)}" autocomplete="off"></div>
       <div class="f wide"><label for="no-${b.id}">Note for Claude</label><input id="no-${b.id}" data-field="note" value="${esc(b.note)}" placeholder="e.g. 10 of the green, 5 of the pink" autocomplete="off" style="text-transform:none"></div>
-      <div class="f wide"><label for="co-${b.id}">Contents</label><textarea id="co-${b.id}" data-field="contents" spellcheck="false">${esc(row.contents)}</textarea></div>
+      <div class="f wide"><label for="co-${b.id}">Contents</label><textarea id="co-${b.id}" data-field="contents" spellcheck="false" rows="${Math.min(14, String(row.contents || '').split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 32)), 0))}">${esc(bulleted(row.contents))}</textarea></div>
     </div></div>`;
   const proof = (b.proof || []).filter(c => c.photos && c.photos.length);
   const allProof = b.proof || [];
-  if (allProof.length && joinProof(b, allProof) === row.contents) h += `<div class="lines"><div class="muted">Photo proof — each contents line next to its photos. ${b.noTotals ? '' : 'Fix a count with + / −; '}two lines that are one item: “Same as above”.</div>` +
-    allProof.map((c, i) => `<div class="line"><span>${esc(b.noTotals ? noTotal(c.line) : c.line)}<span class="line-tools">${b.noTotals ? '' : `<button type="button" class="btn small" data-act="lineqty" data-i="${i}" data-d="-1" aria-label="One fewer" ${lineQty(c.line) <= 1 ? 'disabled' : ''}>−</button><button type="button" class="btn small" data-act="lineqty" data-i="${i}" data-d="1" aria-label="One more">+</button>`}${i ? `<button type="button" class="btn small" data-act="linesame" data-i="${i}">Same as above</button>` : ''}</span></span><span class="thumbs">${(c.photos || []).slice(0, 4).map(thumbHtml).join('')}</span></div>`).join('') + (items.some(p => !allProof.some(c => (c.photos || []).includes(p.id))) ? `<div class="thumbs">${items.filter(p => !allProof.some(c => (c.photos || []).includes(p.id))).map(p => thumbHtml(p.id)).join('')}</div>` : '') + `</div>`;
+  if (allProof.length && joinProof(b, allProof) === row.contents) h += `<div class="lines"><div class="muted">Photo proof — each contents line next to its photos. Tap a line to change it. ${b.noTotals ? '' : 'Fix a count with + / −; '}two lines that are one item: “Same as above”.</div>` +
+    allProof.map((c, i) => `<div class="line"><span><textarea class="pl" data-field="proofline" data-i="${i}" data-was="${esc(b.noTotals ? noTotal(c.line) : c.line)}" rows="${Math.min(4, Math.ceil(String(c.line).length / 30) || 1)}" spellcheck="false" enterkeyhint="done" aria-label="Contents line ${i + 1}">${esc(b.noTotals ? noTotal(c.line) : c.line)}</textarea><span class="line-tools">${b.noTotals ? '' : `<button type="button" class="btn small" data-act="lineqty" data-i="${i}" data-d="-1" aria-label="One fewer" ${lineQty(c.line) <= 1 ? 'disabled' : ''}>−</button><button type="button" class="btn small" data-act="lineqty" data-i="${i}" data-d="1" aria-label="One more">+</button>`}${i ? `<button type="button" class="btn small" data-act="linesame" data-i="${i}">Same as above</button>` : ''}</span></span><span class="thumbs">${(c.photos || []).slice(0, 4).map(thumbHtml).join('')}</span></div>`).join('') + (items.some(p => !allProof.some(c => (c.photos || []).includes(p.id))) ? `<div class="thumbs">${items.filter(p => !allProof.some(c => (c.photos || []).includes(p.id))).map(p => thumbHtml(p.id)).join('')}</div>` : '') + `</div>`;
   else if (proof.length) h += `<div class="lines"><div class="muted">Photo proof — each contents line next to its photos</div>` +
     proof.map(c => `<div class="line"><span>${esc(c.line)}</span><span class="thumbs">${c.photos.slice(0, 4).map(thumbHtml).join('')}</span></div>`).join('') + `</div>`;
   else if (items.length) h += `<div class="thumbs">${items.map(p => thumbHtml(p.id)).join('')}</div>`;
@@ -2127,12 +2178,15 @@ function renderList() {
   for (const b of list) {
     const html = cardHtml(b);
     let el = box.querySelector(`[data-id="${CSS.escape(b.id)}"]`);
-    if (!el || (sig.get(b.id) !== html && !(focus && el.contains(focus) && focus.matches('input,textarea')))) {
+    const typing = !!(el && focus && el.contains(focus) && focus.matches('input,textarea'));
+    if (!el || (sig.get(b.id) !== html && (!typing || redraw.has(b.id)))) {
       const t = document.createElement('template'); t.innerHTML = html.trim();
       const fresh = t.content.firstElementChild;
       if (el) el.replaceWith(fresh); else box.append(fresh);
+      if (typing) refocus(fresh, focus);                       // (10 DEC 2026: drawn again with the cursor in it)
       el = fresh; sig.set(b.id, html);
     }
+    redraw.delete(b.id);
     if (prev ? prev.nextElementSibling !== el : box.firstElementChild !== el) { if (prev) prev.after(el); else box.prepend(el); }
     prev = el;
   }
@@ -2235,8 +2289,8 @@ document.addEventListener('click', e => {
       break;
     case 'print': openPrintPrompt(b); break;
     case 'printn': openPrintPrompt(b, true); break;
-    case 'lineqty': lineStep(id, +a.dataset.i, +a.dataset.d); break;
-    case 'linesame': lineSame(id, +a.dataset.i); break;
+    case 'lineqty': lineStep(id, lineAt(id, a), +a.dataset.d); break;   // (10 DEC 2026: the line by its text)
+    case 'linesame': lineSame(id, lineAt(id, a)); break;
     case 'totals': toggleTotals(id); break;
     case 'pcs': pcStep(id, +a.dataset.d); break;
     case 'upd': updateRows(); break;
@@ -2244,6 +2298,9 @@ document.addEventListener('click', e => {
     case 'del-no': S.confirmDel = null; render(); break;
     case 'del-yes': deleteBox(id); break;
   }
+});
+document.addEventListener('keydown', e => {   // (10 DEC 2026) Enter on a Photo proof line: done, not a new line
+  if (e.key === 'Enter' && e.target.matches && e.target.matches('textarea.pl')) { e.preventDefault(); e.target.blur(); }
 });
 document.addEventListener('change', e => {
   const f = e.target.closest('[data-field]'); if (!f) return;
@@ -2259,12 +2316,17 @@ document.addEventListener('change', e => {
     if (b && (b.note || '') !== was && !b.sheetRow && b.photos.length && b.id !== S.current && !S.sending.has(id)) queueRead(id);
     return;
   }
+  if (field === 'proofline') { redraw.add(card.dataset.id); editLine(card.dataset.id, +f.dataset.i, v, f.dataset.was); return; }   // (10 DEC 2026: Contents follows)
   if (field === 'tracking') v = normTrack(v);
   else if (field === 'weight') v = v.trim() === '' ? '' : roundWeight(v, /kg/i.test(v) ? 'kg' : 'lb');
-  else if (field === 'contents') v = v.split('\n').map(caps).filter(Boolean).map(l => l.replace(/\s*\/\/\/$/, '')).join(' ///\n');
+  else if (field === 'contents') v = itemsOf(v).map(caps).filter(Boolean).join(' ///\n');   // (bullets: • lines, /// or plain lines)
   else if (field === 'pieces') v = Math.min(PCS_MAX, Math.max(1, parseInt(v, 10) || 1));   // (Pieces typed)
   else v = caps(v);
-  patchBox(card.dataset.id, x => { x.row[field] = v; x.edited[field] = true; });
+  if (field === 'contents') redraw.add(card.dataset.id);   // (10 DEC 2026: Photo proof follows, drawn at once)
+  patchBox(card.dataset.id, x => {
+    x.row[field] = v; x.edited[field] = true;
+    if (field === 'contents' && (x.proof || []).length) { x.proof = reProof(x, v); x.row.contents = joinProof(x, x.proof); }   // (10 DEC 2026: Photo proof follows)
+  });
 });
 async function deleteBox(id) {
   const b = S.boxes.get(id); S.confirmDel = null; if (!b) return;
