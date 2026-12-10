@@ -1605,7 +1605,7 @@ function viewStatus(b) {
 const STATUS_TEXT = { sending: 'Sending…', unread: 'Not read', queued: 'Waiting', reading: 'Reading…', error: 'Error', wrong: 'Not in sheet', check: 'Check', ready: 'Ready', sent: 'In sheet', dirty: 'Changed' };
 /* (bullets, 10 DEC 2026) a Contents text's items: split on " ///" or a new line, a leading • · * dropped */
 const itemsOf = v => String(v ?? '').split(/\s*\/\/\/\s*|\n+|\s+•\s+/).map(s => s.replace(/^\s*[•·*]\s*/, '').trim()).filter(Boolean);
-const bulleted = v => itemsOf(v).map(s => '• ' + s).join('\n');
+const bulleted = v => itemsOf(v).map(s => '• ' + s).join('\n\n');   // (owner, 10 DEC 2026: a blank line between items)
 const sameCell = (i, a, c) => i === 6 ? itemsOf(a).map(caps).join('\n') === itemsOf(c).map(caps).join('\n') : caps(a) === caps(c);
 function cells(b, oneLine) {
   const r = b.row;
