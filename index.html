@@ -434,7 +434,7 @@ const SYS = `You read photos of packages received at the 700 Islands warehouse (
 
 function mainPrompt(nL, nI, note, today) {
   const p = [`Read these ${nL + nI} photos of ONE package. Today is ${today}.`];
-  p.push(nL ? `Images 1–${nL} show the OUTSIDE of the box: shipping label(s) or bill of lading, and carton print. That paperwork may also be the packing slip or invoice.` : 'There is no label photo for this box: leave the label fields empty.');
+  p.push(nL ? `Images 1–${nL} show the OUTSIDE of the box: shipping label(s) or bill of lading, and carton print. That paperwork may also be the packing slip or invoice.` : 'There is no shipping label photo for this box. If a packing slip, invoice or order paper is among the photos, it stands in for the label: customer = the name it ships to or is addressed to (customer rules), shipper = the store or seller (shipper rules), tracking = a carrier tracking number printed on it or "", weight_printed "". With no such paper, leave the label fields empty.');
   p.push(nI ? `Images ${nL + 1}–${nL + nI} show what was INSIDE the box: items, packing slips, invoices.` : 'There are no inside photos.');
   if (note) p.push(`The operator's note (trust it over the photos when they conflict): "${note}"`);
   p.push(`Reply with ONLY one JSON object, exactly these keys:
@@ -456,9 +456,10 @@ Reply with ONLY one JSON object, exactly these keys:
 - carton_items: products named in the carton print, or a bill of lading's description lines, if any (used only when the box has no inside photos). [] when none.` + (note ? `
 - note_items: when the operator's note says anything about what is inside the box: the box's WHOLE contents with the note applied, as "BRAND ITEM" lines in CAPS with their quantities. Start from paperwork_items (or carton_items) when there are any, change or add what the note says, and keep every line the note does not mention (use the paperwork's or carton's name for the same item). [] when the note names no contents.` : '');
 const ITEM_PROMPT = `This ONE photo shows something that was INSIDE a package: an item, a product box, a packing slip or an invoice.
-Reply with ONLY one JSON object: {"items":[{"item":"","qty":1}],"slip":false,"invoice":false,"flags":[]}
+Reply with ONLY one JSON object: {"items":[{"item":"","qty":1}],"slip":false,"invoice":false,"ship_to":"","seller":"","tracking":"","flags":[]}
 - items: what this photo shows, "BRAND ITEM" in CAPS per the rules (no SKU codes); qty = units or packs visible in THIS photo.
-- If it is a packing slip or invoice: list its lines with their quantities and set slip true; invoice true only when it shows prices.`;
+- If it is a packing slip or invoice: list its lines with their quantities and set slip true; invoice true only when it shows prices.
+- For a packing slip, invoice or order paper also give ship_to (the name it ships to or is addressed to, in CAPS, read with the customer rules), seller (the store or seller that sent it, per the shipper rules) and tracking (a carrier tracking number printed on it, else ""). Otherwise leave those three "".`;
 const MERGE_PROMPT = (photosJson, note, paper) => `The images are the INSIDE photos of ONE package, in the order they were taken (image 1 = photo n 1). Each photo was read on its own, so one item shot from two sides may have two different readings:
 ${photosJson}
 ${paper ? `The box's label paperwork is also its packing slip and lists these lines (not in the images): ${paper}\nThey count as a slip with slip true, unless a photo above has slip true: that separate slip wins.\n` : ''}${note ? `The operator's note (trust it over the photos): "${note}"\n` : ''}LOOK AT THE IMAGES and combine the readings into the box's CONTENTS, following the counting rules: count physical units, not photos. Photos that show the same unit from another angle, up close, from the back, or the outside of its box plus the product inside are ONE line, qty 1, with the clearest name, even when their readings differ. Different products, sizes, colors or flavors ALWAYS stay separate lines and no product may be dropped. Count identical units when the evidence shows it (several together in one photo, or photos clearly showing separate units); if you can't tell, qty 1 plus the flag "COUNT UNSURE — <ITEM>: SAME ITEM OR MORE?". Packs count as packs. If a photo has slip true, the slip's lines and quantities are the contents, in slip order: item photos attach to their slip line (list them in its photos) and never add to its quantity, and an item not on the slip gets its own line with the flag "NOT ON SLIP — <ITEM>". Without a slip, keep photo order.
@@ -1357,9 +1358,13 @@ async function readBox(id, opts) {
         set('weight', w);
         set('shipper', normShipper(res.shipper));
         set('invoice', !!res.invoice);
+      } else if (caps(res.customer)) {                 // 12 DEC 2026: no shipping label, the packing slip stands in for it
+        set('customer', caps(res.customer)); set('tracking', normTrack(res.tracking || '')); set('shipper', normShipper(res.shipper || ''));
+        if (res.invoice && !ed.invoice) b.row.invoice = true;
       } else if (res.invoice && !ed.invoice) b.row.invoice = true;
       if (!ed.contents && !(contents.length === 0 && keep('contents', ''))) { b.row.contents = joinProof(b, contents); b.proof = contents; }
       const wp = String(res.weight_printed || ''), extra = [];
+      if (!labels.length && caps(res.customer)) extra.push('NO SHIPPING LABEL — NAME FROM PACKING SLIP');
       if (/kg/i.test(res.weight_unit || '') && wp) extra.push(`${wp} KG = ${b.row.weight} LB`);
       else if (wp && wp !== b.row.weight && /\./.test(wp)) extra.push(`LABEL ${wp} LB — ROUNDED TO ${b.row.weight}`);
       if (b.row.weight === '0') extra.push('UNDER 0.5 LB — LOGGED 0');
@@ -1511,6 +1516,10 @@ async function readAhead(b0, labels, items) {
   const noteNoInv = /\bNO\s+INVOICE\b/i.test(b0.note || '');   // the operator said NO INVOICE: a photo read without the note doesn't overrule it
   for (const r of per) { for (const f of (r && r.flags) || []) if (caps(f)) flags.push(caps(f)); if (r && r.invoice && !noteNoInv) invoice = true; }
   const clean = r => ((r && r.items) || []).filter(x => x && x.item);
+  if (!labels.length) {                              // 12 DEC 2026: no shipping label, so the packing slip stands in for it
+    const i = per.findIndex(r => r && r.slip && caps(r.ship_to));
+    if (i >= 0) Object.assign(res, { customer: per[i].ship_to, shipper: per[i].seller || '', tracking: per[i].tracking || '' });
+  }
   const paper = (Array.isArray(res.paperwork_items) ? res.paperwork_items : []).filter(c => c && c.item);
   const noted = b0.note ? (Array.isArray(res.note_items) ? res.note_items : []).filter(c => c && c.item) : [];   // contents the operator's note gives
   const labelProof = paper.length ? [(labels[(parseInt(res.label_photo, 10) || 1) - 1] || labels[0]).id] : [];
