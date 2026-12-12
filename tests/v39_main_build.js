@@ -28,6 +28,9 @@ const REPO = process.env.REPO || path.resolve(__dirname, '..'), PY = process.env
 const tool = (name, args) => cp.spawnSync(PY, [path.join(REPO, 'tools', name), ...args], { cwd: REPO, encoding: 'utf8' });
 const gitBuf = spec => cp.execFileSync('git', ['-C', REPO, 'show', spec], { maxBuffer: 64 * 1024 * 1024 });
 const git = spec => gitBuf(spec).toString('utf8').split('\r').join('');
+// The cloud branch omits v39/. Compare with its last committed copy if the directory is absent.
+const copyFile = f => fs.existsSync(path.join(REPO, 'v39'))
+  ? fs.readFileSync(path.join(REPO, 'v39', f)) : gitBuf('19ee837:v39/' + f);
 let ok = true, why = '';
 const fail = m => { ok = false; why += m + '; '; };
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'v39main-build-'));
@@ -62,6 +65,15 @@ try {
   if (an.status) throw new Error('ANDROID: ' + (an.stderr || an.stdout));
   const ANDROID = JSON.parse(an.stdout);
   if (ANDROID.length !== 1) fail(`ANDROID has ${ANDROID.length} replacements (want 1)`);
+  // Undo POLISH first, so all the earlier checks still pin the same underlying page.
+  const ui = cp.spawnSync(PY, ['-c', 'import sys, json; sys.dont_write_bytecode = True; sys.path.insert(0, "tools"); import make_v39_main as m; print(json.dumps(m.POLISH))'], { cwd: REPO, encoding: 'utf8' });
+  if (ui.status) throw new Error('POLISH: ' + (ui.stderr || ui.stdout));
+  const POLISH = JSON.parse(ui.stdout);
+  if (POLISH.length !== 56) fail(`POLISH has ${POLISH.length} replacements (want 56)`);
+  for (const [old, now, what] of POLISH.slice().reverse()) {
+    if (pc.split(now).length !== 2) fail('POLISH text is not in the page once: ' + what);
+    else pc = pc.replace(now, () => old);
+  }
   for (const [old, now] of ANDROID.slice().reverse()) { if (pc.split(now).length !== 2) fail('ANDROID text is not in the page once: ' + JSON.stringify(now.slice(0, 60))); else pc = pc.replace(now, () => old); }
   if (!html.includes('sendable().filter(b => !S.sending.has(b.id)).length + S.sending.size') || !html.includes('Capacitor.isNativePlatform()')) fail('ANDROID pending count or native guard missing');
   for (const [old, now] of BULLETS.slice().reverse()) { if (pc.split(now).length !== 2) fail('8) a BULLETS text is not in the page once: ' + JSON.stringify(now.slice(0, 60))); else pc = pc.replace(now, () => old); }
@@ -99,7 +111,7 @@ try {
   if (added.length > 98) fail(`the page adds ${added.length} lines to v39's (want the piece count's 98 at most)`);
   // every added line is the copy's piece count (as committed in v39/), or the photo counter's own lines
   const asMain = l => l.split('oldSaves').join('photoSaves').split('oldSaving').join('photoSaving').replace('OLD VERSION COPY: ', '').replace('(copy) ', '').replace('(copy: ', '(');
-  const copyLines = new Set(lines(fs.readFileSync(path.join(REPO, 'v39', 'index.html'), 'utf8').split('\r').join('')).map(asMain));
+  const copyLines = new Set(lines(copyFile('index.html').toString('utf8').split('\r').join('')).map(asMain));
   const own = added.filter(l => !copyLines.has(l));
   if (JSON.stringify(own) !== JSON.stringify(['/* (piece count) photos on their way into this phone (phone camera, gallery, app camera): while one is saved, a tap',
     "   never asks a new box's piece count (startsBox: that photo starts or joins the box) */", 'let photoSaves = 0;']))
@@ -141,10 +153,9 @@ try {
   r = tool('make_v39_copy.py', [copy]);
   if (r.status) throw new Error('copy build failed: ' + (r.stderr || r.stdout));
   for (const f of ['index.html', 'sw.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png']) {
-    const a = path.join(REPO, 'v39', f), b = path.join(copy, f);
-    const same = f.endsWith('.png') ? () => fs.readFileSync(a).equals(fs.readFileSync(b))   // (text: git may check it out with CRLF)
-      : () => fs.readFileSync(a, 'utf8').split('\r').join('') === fs.readFileSync(b, 'utf8');
-    if (!fs.existsSync(a) || !same()) fail(`v39/${f} is no longer what tools/make_v39_copy.py builds`);
+    const a = copyFile(f), b = fs.readFileSync(path.join(copy, f));
+    const same = f.endsWith('.png') ? a.equals(b) : a.toString('utf8').replace(/\r/g, '') === b.toString('utf8');
+    if (!same) fail(`v39/${f} is no longer what tools/make_v39_copy.py builds`);
   }
 } catch (e) { fail('exception ' + String(e.stack || e.message).split('\n').slice(0, 2).join(' ')); }
 finally { fs.rmSync(tmp, { recursive: true, force: true }); }
